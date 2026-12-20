@@ -1,6 +1,8 @@
 import type enCommon from '../en/common';
 
 export default {
+  'legal_title': "版权与署名",
+  'legal_origin': "[[brand]] 是基于 ArcReel 修改的独立短视频创作工作台。",
   'language': '语言',
   'chinese': '中文',
   'english': '英文',

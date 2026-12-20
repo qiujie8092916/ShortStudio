@@ -54,10 +54,10 @@ function renderDialog(
 }
 
 describe("EndpointImportDialog", () => {
-  it("tells the user which ArcReel version the definition needs when the app is older", () => {
+  it("tells the user which ShortStudio version the definition needs when the app is older", () => {
     renderDialog(validation({ min_app_version: { required: "0.31.0", current: "0.30.0", satisfied: false } }));
 
-    expect(screen.getByText("该定义需要 ArcReel ≥ 0.31.0，当前为 0.30.0，导入后可能无法正常使用。")).toBeInTheDocument();
+    expect(screen.getByText("该定义需要 ShortStudio ≥ 0.31.0，当前为 0.30.0，导入后可能无法正常使用。")).toBeInTheDocument();
   });
 
   it("does not hold the wrapped workflow's empty bindings against it, since filling them is the next step", () => {

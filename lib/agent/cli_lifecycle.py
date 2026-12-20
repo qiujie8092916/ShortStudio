@@ -513,7 +513,7 @@ def validate_executable_path_safety(
     if real == real_data_root or real.is_relative_to(real_data_root):
         if real.is_relative_to(real_managed_cli) and real != real_managed_cli:
             return real
-        raise CliPathUnsafeError(f"Refusing executable inside unmanaged ArcReel data directory: {real}")
+        raise CliPathUnsafeError(f"Refusing executable inside unmanaged ShortStudio data directory: {real}")
 
     return real
 
@@ -563,7 +563,7 @@ def validate_literal_argv(
     """Validate a literal ``argv`` array (executable + literal args, never shell-expanded).
 
     Rejects relative path executables, NUL bytes, and any executable whose ``realpath`` falls
-    inside a project directory or unmanaged ArcReel data directory.
+    inside a project directory or unmanaged ShortStudio data directory.
     """
     if not argv:
         raise CliPathInvalidError("ACP command argv must not be empty", message_key="acp_command_required")

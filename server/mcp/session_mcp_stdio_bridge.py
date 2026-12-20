@@ -87,7 +87,7 @@ async def run_stdio_bridge(*, url: str, bearer_token: str) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="ArcReel loopback session MCP stdio-to-HTTP bridge")
+    parser = argparse.ArgumentParser(description="ShortStudio loopback session MCP stdio-to-HTTP bridge")
     parser.add_argument("--url", default=None, help="Loopback session MCP URL (defaults to ARCREEL_SESSION_MCP_URL)")
     args = parser.parse_args(argv)
 

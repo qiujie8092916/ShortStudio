@@ -7,6 +7,7 @@ RUN npm install -g pnpm@12.26.0
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
+COPY LICENSE NOTICE ../
 COPY frontend/ ./
 RUN pnpm build
 

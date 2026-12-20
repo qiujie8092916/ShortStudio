@@ -32,6 +32,8 @@ AUTH_USERNAME=admin
 AUTH_PASSWORD=replace-with-a-unique-random-password
 ```
 
+The About page shows the installed version and bundled help by default. To enable update checks, set `SHORTSTUDIO_RELEASE_REPO=owner/repository` in the private environment file and recreate the container. The page queries GitHub Releases for that public repository only. It never installs updates.
+
 From the root of this checkout, run the following commands with your private file path.
 
 ```sh

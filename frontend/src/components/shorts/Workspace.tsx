@@ -5,7 +5,6 @@ import { Link, useLocation, useSearch } from "wouter";
 import { replaceParams } from "./location";
 import {
   ChartNoAxesColumn,
-  Clapperboard,
   Maximize2,
   Minimize2,
   Pin,
@@ -36,7 +35,8 @@ import { Inspector, ConfirmRender } from "./Inspector";
 import { DeliveryHistory } from "./Deliveries";
 import { useCutEntry } from "./CutEntry";
 import { Review } from "./Review";
-import { StudioRail, StudioFooter } from "./Navigation";
+import { BRAND, brandDocumentTitle } from "@/branding";
+import { StudioRail } from "./Navigation";
 import { Shots } from "./Shots";
 import { layoutKey, arrange, defaults, readPreferences, type Preferences, type Dimension } from "./layout";
 import { useRail } from "./rail";
@@ -264,7 +264,8 @@ function Loaded({
   }, [editor]);
   const title = info.projects.find((p) => p.name === project)?.title;
   useEffect(() => {
-    document.title = (title || tr("作品")) + tr(" · 短视频工作台");
+    document.title = (title || tr("作品")) + " · " + BRAND.name;
+    return () => { document.title = brandDocumentTitle(); };
   }, [title, i18n.language]);
   useLeaveGuard({
     dirty: s.unsafe,
@@ -419,12 +420,10 @@ function Loaded({
           <Link
             href="~/app/shorts"
             className="mr-1 flex shrink-0 items-center gap-2 font-semibold"
-            aria-label={tr("短视频工作台")}
+            aria-label={BRAND.name}
           >
-            <span className="rounded-lg bg-primary p-1.5 text-primary-foreground">
-              <Clapperboard size={20} />
-            </span>
-            <span className="hidden @5xl/studio:inline">{tr("短视频工作台")}</span>
+            <img src="/favicon.svg" className="size-8" alt="" />
+            <span className="hidden @5xl/studio:inline">{BRAND.name}</span>
           </Link>
           <Projects info={info} project={project} blocked={s.unsafe} />
           <span className="hidden items-center gap-3 truncate text-sm text-muted-foreground @5xl/studio:flex">
@@ -488,6 +487,19 @@ function Loaded({
                 <X />
               </Button>
             )}
+          </div>
+        )}
+        {!warning && s.message && (
+          <div role="status" className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted px-4 py-1 text-sm">
+            <span className="min-w-0 truncate" title={s.message}>{s.message}</span>
+            <Button size="icon-sm" variant="ghost" aria-label={tr("关闭提示")} onClick={() => s.tell("")}>
+              <X />
+            </Button>
+          </div>
+        )}
+        {!warning && s.dirty && (
+          <div role="status" className="border-b px-3 py-1 text-xs text-muted-foreground @3xl/studio:hidden">
+            {tr("仅本标签页暂存，关闭前请保存")}
           </div>
         )}
         <div className="st-body flex min-h-0 flex-1">
@@ -623,11 +635,6 @@ function Loaded({
             </aside>
           )}
         </div>
-        <StudioFooter>
-          {s.busy ||
-            s.message ||
-            (s.dirty ? <span className="@3xl/studio:hidden">{tr("仅本标签页暂存，关闭前请保存")}</span> : s.target)}
-        </StudioFooter>
         <ConfirmRender s={s} />
       </div>
     </StudioContext.Provider>

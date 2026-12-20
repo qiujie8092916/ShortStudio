@@ -636,7 +636,7 @@ class CodexSessionHandle(SubprocessSessionHandleBase):
                     "-c",
                     'model_provider="arcreel_openai"',
                     "-c",
-                    'model_providers.arcreel_openai.name="ArcReel OpenAI"',
+                    'model_providers.arcreel_openai.name="ShortStudio OpenAI"',
                     "-c",
                     f"model_providers.arcreel_openai.base_url={_toml_value(base_url)}",
                     "-c",

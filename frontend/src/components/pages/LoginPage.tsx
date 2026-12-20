@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { ExternalLink, Loader2 } from "lucide-react";
+import { ProductNotice } from "@/components/shared/ProductNotice";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Loader2 } from "lucide-react";
 import { useAutoFocus } from "@/hooks/useAutoFocus";
 import { errMsg, voidPromise } from "@/utils/async";
 import { useLocation, useSearch } from "wouter";
@@ -68,14 +70,7 @@ export function LoginPage() {
       <div className="m-auto flex w-full max-w-sm flex-col gap-6 rounded-xl border bg-card p-8 shadow-overlay">
         <div className="flex flex-col items-center gap-1.5 text-center">
           <h1 className="flex items-center gap-2 font-editorial text-3xl tracking-tight">
-            <picture className="dark:hidden">
-              <source media="(prefers-reduced-motion: reduce)" srcSet="/logo-light.svg" />
-              <img src="/logo-animated-light.svg" alt="" aria-hidden className="block size-7" />
-            </picture>
-            <picture className="hidden dark:block">
-              <source media="(prefers-reduced-motion: reduce)" srcSet="/logo.svg" />
-              <img src="/logo-animated.svg" alt="" aria-hidden className="block size-7" />
-            </picture>
+            <img src="/favicon.svg" alt="" className="size-9" />
             <span>{BRAND.name}</span>
           </h1>
           <p className="text-xs font-medium text-muted-foreground">{t("auth:login_subtitle")}</p>
@@ -121,15 +116,15 @@ export function LoginPage() {
         </form>
 
         <p className="text-center text-xs text-muted-foreground">{t("auth:first_login_help")}</p>
-        <a
-          href="https://github.com/ArcReel/ArcReel"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="focus-ring -mt-2 inline-flex items-center gap-1 self-center rounded-sm text-center text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
-        >
-          Powered by ArcReel — https://github.com/ArcReel/ArcReel
-          <ExternalLink className="size-3" aria-hidden />
-        </a>
+        <Dialog>
+          <DialogTrigger render={<Button variant="link" size="sm" className="-mt-3 h-auto self-center whitespace-normal" />}>
+            {t("common:legal_title")}
+          </DialogTrigger>
+          <DialogContent>
+            <DialogTitle>{t("common:legal_title")}</DialogTitle>
+            <ProductNotice />
+          </DialogContent>
+        </Dialog>
       </div>
     </div>
   );

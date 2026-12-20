@@ -224,7 +224,7 @@ def copy_claude_thread_for_switch(
     if old == new:
         return
     if new is None or not isinstance(target, UpstreamApiBinding):
-        raise ValueError("Switching state directories requires an ArcReel-managed API provider binding")
+        raise ValueError("Switching state directories requires a ShortStudio-managed API provider binding")
     if thread_id is None and not has_history:
         return
     if not thread_id or str(uuid.UUID(thread_id)) != thread_id:

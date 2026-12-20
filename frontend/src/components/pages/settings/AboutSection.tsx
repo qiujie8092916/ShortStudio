@@ -3,7 +3,8 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, ChevronRight, ExternalLink, Loader2, RefreshCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { API } from "@/api";
-import { getDocsUrl } from "@/branding";
+import { ProductNotice } from "@/components/shared/ProductNotice";
+import { BRAND, getDocsUrl } from "@/branding";
 import { StreamMarkdown } from "@/components/copilot/StreamMarkdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -87,12 +88,14 @@ export function AboutSection() {
     );
   }
 
+  const docsUrl = getDocsUrl(i18n.language);
+  const releasesUrl = data?.releases_url;
   const latest = data?.latest ?? null;
   const checkError = error ?? data?.update_check_error;
 
   return (
     <div className="flex flex-col gap-6">
-      <FormHeading className="text-lg font-medium">{t("about")}</FormHeading>
+      <FormHeading className="text-lg font-medium">{t("about")} · {BRAND.name}</FormHeading>
 
       <section aria-labelledby={versionLabelId} className="flex flex-col rounded-lg border border-border bg-card">
         <div className="flex flex-wrap items-start justify-between gap-4 p-4">
@@ -117,17 +120,17 @@ export function AboutSection() {
                   })}
                 </p>
               )}
-              <p>
+              {data?.checked_at && <p>
                 {t("about_checked_at", {
                   date: formatDate(data?.checked_at ?? "", i18n.language, ABOUT_DATE_OPTS, "-"),
                 })}
-              </p>
+              </p>}
             </div>
           </div>
-          <Button variant="outline" onClick={() => void fetchVersion()} disabled={refreshing}>
+          {(releasesUrl || error) && <Button variant="outline" onClick={() => void fetchVersion()} disabled={refreshing}>
             <RefreshCcw className={refreshing ? "animate-spin" : undefined} aria-hidden />
             {refreshing ? t("about_checking_update") : t("about_check_update")}
-          </Button>
+          </Button>}
         </div>
 
         {checkError && (
@@ -135,14 +138,14 @@ export function AboutSection() {
             <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />
             <span className="min-w-0 break-words">
               {checkError}{" "}
-              <a className="underline" href="https://github.com/ArcReel/ArcReel/releases" target="_blank" rel="noreferrer">
+              {releasesUrl && <a className="underline" href={releasesUrl} target="_blank" rel="noreferrer">
                 {t("about_releases")}
-              </a>
+              </a>}
             </span>
           </p>
         )}
 
-        <div className="border-t border-border px-4 py-3">
+        {latest && <div className="border-t border-border px-4 py-3">
           <Collapsible>
             <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="-ml-2.5" />}>
               <ChevronRight aria-hidden className="transition-transform group-aria-expanded/button:rotate-90" />
@@ -172,20 +175,27 @@ export function AboutSection() {
               </div>
             </CollapsibleContent>
           </Collapsible>
-        </div>
+        </div>}
       </section>
 
       <section className="st-panel flex flex-col items-start gap-2 rounded-lg border border-border bg-card p-4">
         <h3 className="text-sm font-medium">{t("common:documentation")}</h3>
-        <a
-          href={getDocsUrl(i18n.language)}
+        <p className="text-sm text-muted-foreground">{t("about_start")}</p>
+        <p className="text-sm text-muted-foreground">{t("about_finish")}</p>
+        {docsUrl && <a
+          href={docsUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex w-fit items-center gap-1.5 text-sm text-primary underline-offset-4 hover:underline"
         >
           {t("about_open_docs")}
           <ExternalLink className="size-3.5" aria-hidden />
-        </a>
+        </a>}
+      </section>
+
+      <section className="flex flex-col gap-2 rounded-lg border border-border bg-card p-4">
+        <h3 className="text-sm font-medium">{t("common:legal_title")}</h3>
+        <ProductNotice />
       </section>
 
       <section className="st-panel flex flex-col items-start gap-3 rounded-lg border border-border bg-card p-4">
@@ -201,24 +211,6 @@ export function AboutSection() {
             {t("diagnostics_download_failed", { error: downloadError })}
           </p>
         )}
-      </section>
-
-      <section className="flex flex-col gap-2 rounded-lg border border-border bg-card p-4">
-        <h3 className="text-sm font-medium">{t("about_legal_title")}</h3>
-        <div className="flex flex-col gap-1 text-sm text-muted-foreground">
-          <p>Copyright © 2026 Pollo3470 and ArcReel contributors</p>
-          <p>
-            Powered by ArcReel —{" "}
-            <a
-              href="https://github.com/ArcReel/ArcReel"
-              target="_blank"
-              rel="noreferrer"
-              className="break-all text-primary underline-offset-4 hover:underline"
-            >
-              https://github.com/ArcReel/ArcReel
-            </a>
-          </p>
-        </div>
       </section>
     </div>
   );

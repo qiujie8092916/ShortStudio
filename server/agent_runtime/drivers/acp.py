@@ -1036,7 +1036,7 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
                 result = await self._handle_question_request(params)
                 await self._send_rpc_result(req_id, result)
                 return
-            await self._send_rpc_error(req_id, -32601, f"Method not supported by ArcReel ACP client: {method}")
+            await self._send_rpc_error(req_id, -32601, f"Method not supported by ShortStudio ACP client: {method}")
         except asyncio.CancelledError:
             with contextlib.suppress(EngineError, OSError, TimeoutError, RuntimeError):
                 if method == "session/request_permission":

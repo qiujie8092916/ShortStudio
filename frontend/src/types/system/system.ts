@@ -136,7 +136,8 @@ export interface GetSystemVersionResponse {
   current: { version: string };
   latest: SystemVersionReleaseInfo | null;
   has_update: boolean;
-  checked_at: string;
+  releases_url?: string | null;
+  checked_at: string | null;
   update_check_error: string | null;
 }
 

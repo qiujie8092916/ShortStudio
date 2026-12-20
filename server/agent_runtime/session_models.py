@@ -224,7 +224,7 @@ def build_append_system_prompt(*, project_name: str, project_cwd: Path, data_roo
     del data_root
     mem_dir = project_memory_dir(project_cwd)
     parts = [
-        f"Current ArcReel project: `{project_name}` (workspace directory: `{project_cwd}`).",
+        f"Current ShortStudio project: `{project_name}` (workspace directory: `{project_cwd}`).",
         f"Project memory directory: `{mem_dir}`.",
         f"Preferred user response locale: `{locale}`.",
         "Use the bound `arcreel` MCP tools to inspect and update project assets, scripts, storyboards, timelines, generation tasks, and dual-scope LLM Wiki memory (`list/search/read/write/delete_project_memory` and `list/search/read/write/delete_user_memory`).",

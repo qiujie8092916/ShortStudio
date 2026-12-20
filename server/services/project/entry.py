@@ -84,7 +84,7 @@ class CreateProjectToolRequest(BaseModel):
         default=POST_PRODUCTION,
         description=(
             "旁白交付方式：post_production 后期配音（画外音文字随字幕交付，创作者自行配音）、"
-            "use_tts 由 ArcReel 生成 TTS 旁白配音；创建后用户可在项目设置里修改"
+            "use_tts 由 ShortStudio 生成 TTS 旁白配音；创建后用户可在项目设置里修改"
         ),
     )
     audio_backend: str | SkipJsonSchema[None] = Field(

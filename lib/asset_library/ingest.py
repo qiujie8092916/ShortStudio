@@ -75,7 +75,7 @@ from lib.project.project_manager import get_project_manager
 logger = logging.getLogger(__name__)
 
 ASSET_GROUP_NAME = "ArcReel"
-_ASSET_GROUP_DESCRIPTION = "ArcReel 上传的图片素材"
+_ASSET_GROUP_DESCRIPTION = "ShortStudio 上传的图片素材"
 
 CHECK_INITIAL_DELAY = timedelta(seconds=5)
 CHECK_MAX_INTERVAL = timedelta(minutes=5)

@@ -14,7 +14,7 @@ from server.services.runtime import NoArguments
 
 LIST_PROJECTS = UnscopedToolDeclaration(
     name="list_projects",
-    description="列出当前项目根下可寻址的 ArcReel 项目（name、标题、内容模式与生成模式）。只读，无副作用。",
+    description="列出当前项目根下可寻址的 ShortStudio 项目（name、标题、内容模式与生成模式）。只读，无副作用。",
     request_model=NoArguments,
     domain_key="projects",
     handler=list_projects,
@@ -25,7 +25,7 @@ LIST_PROJECTS = UnscopedToolDeclaration(
 CREATE_PROJECT = UnscopedToolDeclaration(
     name="create_project",
     description=(
-        "新建 ArcReel 项目并写入 project.json，返回规范化 name 供后续工具寻址。"
+        "新建 ShortStudio 项目并写入 project.json，返回规范化 name 供后续工具寻址。"
         "同名存在时返回 project_exists。使用短视频项目，时长按镜头设置。"
     ),
     request_model=CreateProjectToolRequest,

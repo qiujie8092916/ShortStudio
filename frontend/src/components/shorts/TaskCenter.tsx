@@ -1,3 +1,4 @@
+import { BRAND } from "@/branding";
 import { useNowTick } from "@/hooks/useNowTick";
 import { useSearch } from "wouter";
 import { replaceParams } from "./location";
@@ -332,7 +333,7 @@ export function TaskCenter({
                 <Cell field="end">{formatTableDateTime(t.finished_at)}</Cell>
                 <Cell field="provider">{t.provider_id || "—"}</Cell>
                 <Cell field="target">{t.resource_id || "—"}</Cell>
-                <Cell field="source">{t.source === "webui" ? tr("短视频工作台") : tr("AI 会话")}</Cell>
+                <Cell field="source">{t.source === "webui" ? BRAND.name : tr("AI 会话")}</Cell>
                 <Cell field="actions">
                   <div className="flex flex-wrap gap-1">
                     <Button variant="outline" size="sm" onClick={() => replaceParams({ calls: t.task_id })}>

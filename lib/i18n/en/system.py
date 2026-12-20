@@ -1,5 +1,5 @@
 MESSAGES = {
-    "system_start": "Starting ArcReel system...",
+    "system_start": "Starting ShortStudio system...",
     "worker_start": "Starting GenerationWorker...",
     "summary_branch_header": "[Branched from the conversation summary of session {session_id}]",
     "summary_branch_empty": "(No prior text messages recorded.)",

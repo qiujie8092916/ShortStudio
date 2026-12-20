@@ -1,5 +1,7 @@
 
 export default {
+  'legal_title': "Copyright & Attribution",
+  'legal_origin': "[[brand]] is an independent short video workspace adapted from ArcReel.",
   'language': 'Language',
   'chinese': 'Chinese',
   'english': 'English',

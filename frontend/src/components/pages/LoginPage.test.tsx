@@ -83,12 +83,16 @@ describe("LoginPage first-login guidance", () => {
     if (i18n.language !== "zh") await i18n.changeLanguage("zh");
   });
 
-  it("identifies the local workspace and its upstream attribution", () => {
+  it("identifies the local workspace and its upstream attribution", async () => {
     renderLoginAt("/login");
 
     expect(screen.getByRole("heading")).toHaveTextContent(BRAND.name);
     expect(screen.getByText(/请使用部署时设置/)).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: /Powered by ArcReel/ });
+    expect(screen.queryByText(/Powered by ArcReel/)).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "版权与署名" }));
+    const link = await screen.findByRole("link", { name: /Powered by ArcReel/ });
+    expect(screen.getByText("GNU AGPL v3")).toHaveAttribute("download", "LICENSE.txt");
+    expect(screen.getByText("NOTICE")).toHaveAttribute("download", "NOTICE.txt");
     expect(link).toHaveAttribute("href", "https://github.com/ArcReel/ArcReel");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
@@ -105,7 +109,7 @@ describe("LoginPage first-login guidance", () => {
     expect(screen.getByText(label)).toBeInTheDocument();
   });
 
-  it("keeps the username field focused first and reaches the docs link after the submit button", async () => {
+  it("keeps the username field focused first and reaches the attribution button after the submit button", async () => {
     const user = userEvent.setup();
     renderLoginAt("/login");
 
@@ -115,6 +119,6 @@ describe("LoginPage first-login guidance", () => {
     await user.tab();
     expect(screen.getByRole("button", { name: "登录" })).toHaveFocus();
     await user.tab();
-    expect(screen.getByRole("link", { name: /Powered by ArcReel/ })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "版权与署名" })).toHaveFocus();
   });
 });

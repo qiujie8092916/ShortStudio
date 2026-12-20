@@ -64,7 +64,7 @@ _OPERATION = "generate_narration_audio"
 
 _NARRATION_CONFIG_DETAILS = {
     "narration_delivery_post_production": (
-        "项目的旁白交付方式是后期配音，ArcReel 不为它生成旁白配音；用户要 TTS 配音时请其在项目设置里改为 TTS 配音"
+        "项目的旁白交付方式是后期配音，ShortStudio 不为它生成旁白配音；用户要 TTS 配音时请其在项目设置里改为 TTS 配音"
     ),
     "narration_tts_model_required": "项目选了 TTS 配音但没有 TTS 模型，请用户在项目设置里选择 TTS 模型",
     "narration_tts_voice_required": "项目选了 TTS 配音但没有旁白音色，请用户在项目设置里填写音色",

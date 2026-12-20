@@ -73,7 +73,7 @@ test("object storage config persists across reload, passes 5-step S3 probe, swit
         { step: "delete_object", status: "passed" },
       ],
     });
-    await expect(page.getByText("ArcReel 实例侧存储测试通过")).toBeVisible();
+    await expect(page.getByText("ShortStudio 实例侧存储测试通过")).toBeVisible();
 
     // 4. Switch new-image target to object storage and verify persistence across full page reload.
     const targetReply = page.waitForResponse(

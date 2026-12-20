@@ -5,12 +5,12 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   type LucideIcon,
-  Clapperboard,
   FolderOpen,
   LayoutGrid,
   ChartNoAxesColumn,
   Settings2,
 } from "lucide-react";
+import { BRAND } from "@/branding";
 import { tr } from "@/i18n/studioText";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useViewport } from "./Resize";
@@ -87,23 +87,9 @@ export function StudioRail({
 export function StudioBrand() {
   return (
     <span className="flex min-w-0 items-center gap-2 font-semibold">
-      <span className="rounded-lg bg-primary p-1.5 text-primary-foreground">
-        <Clapperboard size={20} />
-      </span>
-      <span className="truncate">{tr("短视频工作台")}</span>
+      <img src="/favicon.svg" className="size-8" alt="" />
+      <span className="truncate">{BRAND.name}</span>
     </span>
-  );
-}
-export function StudioFooter({ children }: { children?: ReactNode }) {
-  return (
-    <footer className="flex shrink-0 items-center justify-between gap-2 border-t bg-card px-3 py-1 text-xs text-muted-foreground">
-      <span className="truncate" role="status">
-        {children}
-      </span>
-      <a className="shrink-0 hover:underline" href="https://github.com/ArcReel/ArcReel" rel="noreferrer">
-        Powered by ArcReel<span className="hidden @2xl/studio:inline"> — https://github.com/ArcReel/ArcReel</span>
-      </a>
-    </footer>
   );
 }
 export function LibraryLayout({ area, children }: { area: Area; children: ReactNode }) {
@@ -130,7 +116,6 @@ export function LibraryLayout({ area, children }: { area: Area; children: ReactN
         />
         <div className="st-tool flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</div>
       </div>
-      <StudioFooter />
     </div>
   );
 }

@@ -8,6 +8,8 @@ is managed by the providers router.
 
 import asyncio
 import logging
+import os
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -64,10 +66,11 @@ from server.services.project.model_references import project_model_references
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-_GITHUB_RELEASE_LATEST_URL = "https://api.github.com/repos/ArcReel/ArcReel/releases/latest"
-_GITHUB_USER_AGENT = "ArcReel"
+_GITHUB_USER_AGENT = "ShortStudio"
+_RELEASE_REPO = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}")
 _VERSION_CACHE_TTL_SECONDS = 300
-_latest_release_cache: dict[str, datetime | dict[str, str] | None] = {
+_latest_release_cache: dict[str, str | datetime | dict[str, str] | None] = {
+    "repo": None,
     "expires_at": None,
     "payload": None,
     "fetched_at": None,
@@ -112,7 +115,7 @@ def _parse_version(raw: str) -> Version | None:
 
 
 def _build_latest_release_payload(data: dict[str, Any]) -> dict[str, str]:
-    raw_version = str(data.get("name") or data.get("tag_name") or "").strip()
+    raw_version = str(data.get("tag_name") or data.get("name") or "").strip()
     return {
         "version": raw_version.removeprefix("v"),
         "tag_name": str(data.get("tag_name") or ""),
@@ -124,6 +127,7 @@ def _build_latest_release_payload(data: dict[str, Any]) -> dict[str, str]:
 
 
 async def _get_latest_release(
+    repo: str,
     *,
     http_client: httpx2.AsyncClient | None = None,
     now: datetime | None = None,
@@ -140,7 +144,8 @@ async def _get_latest_release(
     payload = _latest_release_cache.get("payload")
     fetched_at = _latest_release_cache.get("fetched_at")
     if (
-        isinstance(expires_at, datetime)
+        _latest_release_cache.get("repo") == repo
+        and isinstance(expires_at, datetime)
         and expires_at > now
         and isinstance(payload, dict)
         and isinstance(fetched_at, datetime)
@@ -149,13 +154,14 @@ async def _get_latest_release(
 
     client = http_client or get_http_client()
     response = await client.get(
-        _GITHUB_RELEASE_LATEST_URL,
+        f"https://api.github.com/repos/{repo}/releases/latest",
         headers={"Accept": "application/vnd.github+json", "User-Agent": _GITHUB_USER_AGENT},
         timeout=5.0,
     )
     raise_for_status_redacted(response)
     payload = _build_latest_release_payload(response.json())
 
+    _latest_release_cache["repo"] = repo
     _latest_release_cache["payload"] = payload
     _latest_release_cache["fetched_at"] = now
     _latest_release_cache["expires_at"] = now + timedelta(seconds=_VERSION_CACHE_TTL_SECONDS)
@@ -844,22 +850,30 @@ async def get_system_version(
     latest: dict[str, str] | None = None
     has_update = False
     update_check_error: str | None = None
-    checked_at: datetime = datetime.now(UTC)
-    try:
-        latest, checked_at = await _get_latest_release()
-        latest_v = _parse_version(latest["version"])
-        current_v = _parse_version(current_version)
-        if latest_v is not None and current_v is not None:
-            has_update = latest_v > current_v
-    except Exception as exc:
-        logger.warning("Failed to fetch latest release: %s", exc)
+    checked_at: datetime | None = None
+    releases_url: str | None = None
+    repo = os.getenv("SHORTSTUDIO_RELEASE_REPO", "").strip()
+    if repo and not _RELEASE_REPO.fullmatch(repo):
+        logger.warning("Invalid SHORTSTUDIO_RELEASE_REPO, expected owner/repository")
         update_check_error = _t("about_update_check_failed")
+    elif repo:
+        releases_url = f"https://github.com/{repo}/releases"
+        try:
+            latest, checked_at = await _get_latest_release(repo)
+            latest_v = _parse_version(latest["version"])
+            current_v = _parse_version(current_version)
+            if latest_v is not None and current_v is not None:
+                has_update = latest_v > current_v
+        except Exception as exc:
+            logger.warning("Failed to fetch latest release: %s", exc)
+            update_check_error = _t("about_update_check_failed")
 
     return {
         "current": {"version": current_version},
         "latest": latest,
         "has_update": has_update,
-        "checked_at": checked_at.isoformat(),
+        "checked_at": checked_at.isoformat() if checked_at else None,
+        "releases_url": releases_url,
         "update_check_error": update_check_error,
     }
 

@@ -1,5 +1,5 @@
 MESSAGES = {
-    "system_start": "正在启动 ArcReel 系统…",
+    "system_start": "正在启动 ShortStudio 系统…",
     "worker_start": "正在启动 GenerationWorker…",
     "summary_branch_header": "[由会话 {session_id} 的对话摘要创建的分支]",
     "summary_branch_empty": "（此前没有可用的文字消息。）",

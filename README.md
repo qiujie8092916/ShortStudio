@@ -32,6 +32,8 @@ AUTH_USERNAME=admin
 AUTH_PASSWORD=replace-with-a-unique-random-password
 ```
 
+默认只显示本机版本，帮助随应用提供。如需在「设置 → 关于」检查更新，可在私有环境文件设置 `SHORTSTUDIO_RELEASE_REPO=owner/repository`，重新创建容器后生效。该页面只查询所指定公开仓库的 GitHub Releases，不会安装更新。
+
 从本分支源码根目录运行，替换私有文件路径。
 
 ```sh

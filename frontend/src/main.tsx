@@ -1,8 +1,8 @@
 import { createRoot } from "react-dom/client";
 import { AppRoutes } from "./router";
 import { useAuthStore } from "@/stores/auth-store";
-import { i18nReady } from "@/i18n";
-import { BRAND, BRAND_DOCUMENT_TITLE } from "@/branding";
+import i18n, { i18nReady } from "@/i18n";
+import { BRAND, brandDocumentTitle } from "@/branding";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { initTheme } from "@/theme";
 
@@ -16,7 +16,11 @@ import "./index.css";
 // driver 默认皮肤之后加载，覆盖生效
 import "./css/onboarding.css";
 
-document.title = BRAND_DOCUMENT_TITLE;
+function refreshTitle() {
+  document.title = brandDocumentTitle();
+}
+i18n.on("languageChanged", refreshTitle);
+void i18nReady.then(refreshTitle, refreshTitle);
 const metaDescription = document.querySelector<HTMLMetaElement>('meta[name="description"]');
 if (metaDescription) {
   metaDescription.content = BRAND.description;

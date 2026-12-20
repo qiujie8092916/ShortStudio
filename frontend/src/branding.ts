@@ -1,7 +1,9 @@
 
+import { tr } from "@/i18n/studioText";
+
 const env = import.meta.env as Record<string, string | undefined>;
 
-const DEFAULT_DOCS_URL = "https://docs.arc-reel.com";
+const DEFAULT_DOCS_URL = "";
 
 function fallback(value: string | undefined, defaultValue: string): string {
   if (typeof value !== "string") return defaultValue;
@@ -16,7 +18,7 @@ function normalizeBaseUrl(value: string | undefined, defaultValue: string): stri
 
 export const BRAND = {
   name: fallback(env.VITE_BRAND_NAME, "ShortStudio"),
-  tagline: fallback(env.VITE_BRAND_TAGLINE, "短视频创作工作台"),
+  tagline: fallback(env.VITE_BRAND_TAGLINE, ""),
   description: fallback(
     env.VITE_BRAND_DESCRIPTION,
     "集中管理作品与素材，完成短视频创作、版本审看、剪辑和导出。",
@@ -24,10 +26,13 @@ export const BRAND = {
   docsUrl: normalizeBaseUrl(env.VITE_BRAND_DOCS_URL, DEFAULT_DOCS_URL),
 } as const;
 
-export const BRAND_DOCUMENT_TITLE = `${BRAND.name} · ${BRAND.tagline}`;
+export function brandDocumentTitle(): string {
+  return `${BRAND.name} · ${BRAND.tagline || tr("短视频工作台")}`;
+}
 
 export function getDocsUrl(language: string | undefined, baseUrl: string = BRAND.docsUrl): string {
   const base = normalizeBaseUrl(baseUrl, DEFAULT_DOCS_URL);
+  if (!base) return "";
   const normalizedLanguage = (language ?? "").trim().toLowerCase();
   if (
     normalizedLanguage === "zh"
@@ -37,8 +42,4 @@ export function getDocsUrl(language: string | undefined, baseUrl: string = BRAND
     return `${base}/`;
   }
   return `${base}/en/`;
-}
-
-export function getDocsPageUrl(language: string | undefined, pagePath: string): string {
-  return `${getDocsUrl(language)}${pagePath.replace(/^\/+/, "")}`;
 }

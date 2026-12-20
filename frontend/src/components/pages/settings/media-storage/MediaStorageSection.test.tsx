@@ -247,7 +247,7 @@ describe("MediaStorageSection", () => {
     expect(await screen.findByText("new-relay")).toBeInTheDocument();
 
     await act(async () => probe.resolve(ALL_PASSED_PROBE));
-    expect(screen.queryByText("ArcReel 实例侧存储测试通过")).not.toBeInTheDocument();
+    expect(screen.queryByText("ShortStudio 实例侧存储测试通过")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "测试连接" })).toBeEnabled();
   });
 

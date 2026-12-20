@@ -1,5 +1,5 @@
 MESSAGES = {
-    "system_start": "Đang khởi động hệ thống ArcReel...",
+    "system_start": "Đang khởi động hệ thống ShortStudio...",
     "worker_start": "Đang khởi động GenerationWorker...",
     "summary_branch_header": "[Nhánh tạo từ bản tóm tắt cuộc trò chuyện của phiên {session_id}]",
     "summary_branch_empty": "(Chưa có tin nhắn văn bản nào trước đó.)",

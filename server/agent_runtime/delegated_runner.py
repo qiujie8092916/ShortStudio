@@ -81,7 +81,7 @@ class DriverDelegatedSessionRunner:
             "Do NOT attempt to modify files or enqueue paid generation."
             if spec.role == "review"
             else "You are a managed general child agent for a bounded subtask. "
-            "Complete the assigned task using the provided ArcReel MCP tools and return a concise summary."
+            "Complete the assigned task using the provided ShortStudio MCP tools and return a concise summary."
         )
         child_mcp_servers: tuple[ResolvedMcpServer, ...] = ()
         if spec.role != "review":

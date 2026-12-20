@@ -9,6 +9,8 @@ const api = { "GET /api/v1/shorts": { status: 200, body: { ...overview, projects
 const create = (page: Page) => page.getByRole("button", { name: "新作品", exact: true });
 async function ready(page: Page) {
   await expect(create(page)).toBeVisible();
+  await expect(page.getByText("ShortStudio", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Powered by/)).toHaveCount(0);
 }
 
 defineRegionScenarios("首次使用", [
@@ -40,6 +42,11 @@ defineRegionScenarios("首次使用", [
     act: async (page) => {
       await page.getByRole("link", { name: /演示项目/ }).press("Enter");
       await expect(page.getByRole("button", { name: "选择已有角色" })).toBeEnabled();
+      await expect(page).toHaveTitle(/演示项目 · ShortStudio/);
+      await expect(page.getByText(/Powered by/)).toHaveCount(0);
+      await page.getByRole("link", { name: "ShortStudio" }).click();
+      await expect(page).toHaveTitle(/^ShortStudio · /);
+      await page.getByRole("link", { name: /演示项目/ }).press("Enter");
       await expect(page.getByRole("button", { name: "写创作描述" })).toBeVisible();
     },
   },

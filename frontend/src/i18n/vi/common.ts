@@ -1,6 +1,8 @@
 import type enCommon from "@/i18n/en/common";
 
 export default {
+  'legal_title': "Bản quyền và ghi công",
+  'legal_origin': "[[brand]] là không gian sáng tạo video ngắn độc lập được phát triển từ ArcReel.",
   'language': 'Ngôn ngữ',
   'chinese': 'Tiếng Trung',
   'english': 'Tiếng Anh',

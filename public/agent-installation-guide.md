@@ -1,8 +1,8 @@
-# ArcReel 外部 Agent 接入任务
+# ShortStudio 外部 Agent 接入任务
 
-你正在协助用户将当前 Agent 宿主连接到 ArcReel。请先完成以下步骤再结束任务；后续的项目创作、质检与剪辑流程由安装好的共享 skills 与 MCP 工具说明提供。
+你正在协助用户将当前 Agent 宿主连接到 ShortStudio。请先完成以下步骤再结束任务；后续的项目创作、质检与剪辑流程由安装好的共享 skills 与 MCP 工具说明提供。
 
-## 1. 安装 ArcReel skills
+## 1. 安装兼容的 ArcReel skills
 
 在当前 Agent 的工作目录中运行：
 
@@ -10,11 +10,11 @@
 npx skills add ArcReel/skills
 ```
 
-确认安装结果包含 `setup-arcreel-skills`、`video-workflow` 及配套创作与审阅技能（与内嵌 ArcReel Agent 单源共享）。
+确认安装结果包含 `setup-arcreel-skills`、`video-workflow` 及配套创作与审阅技能（与内嵌 ShortStudio Agent 单源共享）。
 
-## 2. 接入 ArcReel
+## 2. 接入 ShortStudio
 
-请立即按 `setup-arcreel-skills` 配置同一实例的宿主 MCP 服务与工作区连接；若已有连接符合 skill 的复用条件，直接复用即可。需要新令牌时，引导用户前往 [ArcReel 设置页的「访问令牌」]({{BASE_URL}}/app/settings?section=access-tokens) 创建一个以 `arc-` 开头的访问令牌（完整令牌仅显示一次，由用户提供给所选 Agent）。按宿主与工作区的本地配置惯例持久化这一连接。
+请立即按 `setup-arcreel-skills` 配置同一实例的宿主 MCP 服务与工作区连接；若已有连接符合 skill 的复用条件，直接复用即可。需要新令牌时，引导用户前往 [ShortStudio 设置页的「访问令牌」]({{BASE_URL}}/app/settings?section=access-tokens) 创建一个以 `arc-` 开头的访问令牌（完整令牌仅显示一次，由用户提供给所选 Agent）。按宿主与工作区的本地配置惯例持久化这一连接。
 
 MCP 端点：
 

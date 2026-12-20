@@ -30,5 +30,13 @@ export default defineConfig({
     build: {
         outDir: "dist",
         emptyOutDir: true,
+        // Give extensionless legal documents a portable filename on Windows as well as Linux.
+        rolldownOptions: {
+            output: {
+                assetFileNames: ({ names }) => names.some((name) => name === "LICENSE" || name === "NOTICE")
+                    ? "assets/[name]-[hash].txt"
+                    : "assets/[name]-[hash][extname]",
+            },
+        },
     },
 });
