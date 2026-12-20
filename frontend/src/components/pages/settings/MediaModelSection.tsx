@@ -1,8 +1,12 @@
+import { FormHeading } from "@/components/shared/page-shell/FormSurface";
+import {ChannelPanel} from "@/components/shared/page-shell/FormSurface";
 
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "wouter";
 import { Loader2 } from "lucide-react";
 import { API } from "@/api";
+import { settingsSectionPath } from "@/app-routes";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -30,7 +34,7 @@ import { ConfigIssueNotice } from "./ConfigIssueNotice";
 import { RecommendationNotice } from "./RecommendationNotice";
 import { NarrationVoiceInput } from "@/components/shared/model-config/NarrationVoiceInput";
 import { SaveBar } from "@/components/shared/edit-unit/SaveBar";
-import { PageFooter } from "@/components/shared/page-shell/PageBody";
+import { PageShellFooter } from "@/components/shared/page-shell/PageShell";
 import { useEditUnit } from "@/components/shared/edit-unit/useEditUnit";
 import { useAppStore } from "@/stores/app-store";
 import { useConfigStatusStore, useSectionConfigIssues } from "@/stores/config-status-store";
@@ -91,28 +95,16 @@ function changedFields(fields: MediaModelFields, saved: MediaModelFields): Syste
   return patch;
 }
 
-function ChannelCard({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="flex flex-col gap-4 border-t border-border pt-5">
-      <div className="flex flex-col gap-1">
-        <h3 className="text-sm font-medium">{title}</h3>
-        {description && <p className="text-sm text-muted-foreground">{description}</p>}
-      </div>
-      {children}
-    </section>
-  );
-}
-
 function NoProviders({ message }: { message: string }) {
-  return <p className="text-sm text-muted-foreground">{message}</p>;
+  const { t } = useTranslation("dashboard");
+  return (
+    <p className="rounded-md border border-dashed border-border px-3 py-2.5 text-sm text-muted-foreground">
+      {message}{" "}
+      <Link href={settingsSectionPath("providers")} className="text-primary underline underline-offset-4">
+        {t("default_models_configure_providers")}
+      </Link>
+    </p>
+  );
 }
 
 function FieldHint({ id, children }: { id?: string; children: React.ReactNode }) {
@@ -392,12 +384,12 @@ export function MediaModelSection() {
   return (
     <div className="flex flex-col gap-6">
       <header className="flex flex-col gap-1">
-        <h2 className="text-lg font-medium">{t("settings_default_models")}</h2>
+        <FormHeading className="text-lg font-medium">{t("settings_default_models")}</FormHeading>
         <p className="text-sm text-muted-foreground">{t("model_selection_desc")}</p>
       </header>
       <ConfigIssueNotice issues={issues} />
 
-      <ChannelCard title={t("default_models_channel_video")}>
+      <ChannelPanel channel="video" title={t("default_models_channel_video")}>
         {videoBackends.length > 0 ? (
           <LayeredModelFields
             defaultLabel={t("default_video_model")}
@@ -488,9 +480,9 @@ export function MediaModelSection() {
           />
           <FieldHint id="video-poll-timeout-hint">{t("video_poll_timeout_hint")}</FieldHint>
         </div>
-      </ChannelCard>
+      </ChannelPanel>
 
-      <ChannelCard title={t("default_models_channel_image")}>
+      <ChannelPanel channel="image" title={t("default_models_channel_image")}>
         {imageBackends.length > 0 ? (
           <LayeredModelFields
             defaultLabel={t("default_image_model")}
@@ -510,9 +502,9 @@ export function MediaModelSection() {
           <NoProviders message={t("no_image_providers_hint")} />
         )}
         {recommendationNotice("image")}
-      </ChannelCard>
+      </ChannelPanel>
 
-      <ChannelCard title={t("default_models_channel_text")} description={t("text_models_desc")}>
+      <ChannelPanel channel="text" title={t("default_models_channel_text")} description={t("text_models_desc")}>
         {textBackends.length > 0 ? (
           <TextTierFields
             value={textTierValue}
@@ -544,9 +536,9 @@ export function MediaModelSection() {
           <NoProviders message={t("no_text_providers_hint")} />
         )}
         {recommendationNotice("text")}
-      </ChannelCard>
+      </ChannelPanel>
 
-      <ChannelCard title={t("default_models_channel_audio")} description={t("global_tts_inheritance_hint")}>
+      <ChannelPanel channel="audio" title={t("default_models_channel_audio")} description={t("global_tts_inheritance_hint")}>
         {audioBackends.length > 0 ? (
           <div className="flex flex-col gap-3">
             <ProviderModelSelect
@@ -613,11 +605,11 @@ export function MediaModelSection() {
           />
           <FieldHint id="narration-speed-hint">{t(capabilities?.supportsSpeed === false ? "project_narration_speed_unsupported" : "narration_speed_hint")}</FieldHint>
         </div>
-      </ChannelCard>
+      </ChannelPanel>
 
-      <PageFooter>
+      <PageShellFooter>
         <SaveBar unit={unit} />
-      </PageFooter>
+      </PageShellFooter>
     </div>
   );
 }

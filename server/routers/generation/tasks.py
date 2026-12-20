@@ -9,7 +9,9 @@ from typing import Any
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel
 
+from lib.db import async_session_factory
 from lib.db.repositories.task_repo import TaskNotCancellableError
+from lib.db.repositories.usage_repo import UsageRepository
 from lib.generation.generation_queue import get_generation_queue
 from lib.generation.generation_worker import WorkerStoppingError
 from lib.infra.api_errors import BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError
@@ -54,6 +56,15 @@ async def get_task_stats(project_name: str | None = None):
     return {"stats": stats}
 
 
+async def _attach_usage(items: list[dict[str, Any]]) -> None:
+    async with async_session_factory() as session:
+        by_id = await UsageRepository(session).task_usage([item["task_id"] for item in items])
+    for item in items:
+        usage = by_id[item["task_id"]]
+        item["model"] = usage.pop("model", None) or item.get("model")
+        item["usage"] = usage
+
+
 @router.get("/tasks")
 async def list_tasks(
     _t: Translator,
@@ -63,7 +74,12 @@ async def list_tasks(
     task_type: str | None = None,
     resource_id: str | None = None,
     source: str | None = None,
+    include_usage: bool = False,
     page: int = Query(default=1, ge=1),
+    usd_cny: float = Query(7, gt=0, le=1000000, allow_inf_nan=False),
+    sort: str | None = Query(
+        None, pattern="^-?(cost|id|queued|start|end|duration|calls|project|status|source|provider|type|target|model)$"
+    ),
     page_size: int = Query(default=50, ge=1, le=500),
 ):
     queue = get_task_queue()
@@ -74,11 +90,14 @@ async def list_tasks(
         resource_id=resource_id,
         source=source,
         page=page,
+        **({"sort": sort, "usd_cny": usd_cny} if sort else {}),
         page_size=page_size,
     )
     result["items"] = await _with_resource_refs(
         [localize_task(task, _t, names) for task in result.get("items", [])], _t
     )
+    if include_usage:
+        await _attach_usage(result["items"])
     return result
 
 
@@ -207,10 +226,13 @@ async def get_task(
     task_id: str,
     _t: Translator,
     names: DisplayNamesCatalog,
+    include_usage: bool = False,
 ):
     queue = get_task_queue()
     task = await queue.get_task(task_id)
     if not task:
         raise NotFoundError("task_not_found", id=task_id)
     [localized] = await _with_resource_refs([localize_task(task, _t, names)], _t)
+    if include_usage:
+        await _attach_usage([localized])
     return {"task": localized}

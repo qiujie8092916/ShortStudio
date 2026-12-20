@@ -39,6 +39,7 @@ function fromPickerValue(draft: StylePickerValue, current: ProjectStyle): Projec
   }
   if (draft.uploadedFile) {
     if (current.kind === "image" && current.file === draft.uploadedFile) return current;
+    // react-doctor-disable-next-line react-doctor/no-create-object-url-without-revoke -- 地址经 onChange 存入表单值，ProjectSettingsPage 的 effect 在换图、放弃、保存或卸载时 revoke
     return { kind: "image", preview: URL.createObjectURL(draft.uploadedFile), description: "", file: draft.uploadedFile };
   }
   return draft.uploadedPreview && current.kind === "image" ? current : null;
@@ -88,7 +89,7 @@ export function StyleTab({ value: style, onChange }: { value: ProjectStyle; onCh
     <div className="flex flex-col gap-6">
       <TabHeader title={t("project_settings_tab_style")} description={t("project_style_desc")} />
 
-      <div className="flex items-center justify-between gap-4">
+      <div className="st-panel flex flex-wrap items-center justify-between gap-4">
         <CurrentStyle value={style} />
         <div className="flex shrink-0 items-center gap-2">
           {style.kind !== "none" && (

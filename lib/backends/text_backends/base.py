@@ -56,7 +56,7 @@ class TextOutputTruncatedError(NonRetryableError):
     """文本模型输出被输出上限截断，结果不完整、不可直接使用。
 
     backend 只在请求带 response_schema（结构化输出诉求）时抛出；自由文本截断只告警并在结果上
-    标记 ``truncated``，调用方要求完整输出时由
+    标记 ``truncated``（见 docs/adr/0044），调用方要求完整输出时由
     :meth:`lib.backends.text_generator.TextGenerator.generate` 升级为本异常。
 
     继承 NonRetryableError（而非直接 RuntimeError）：消息内嵌的 output_tokens 是任意
@@ -104,38 +104,40 @@ _THINK_CLOSE = "</think>"
 
 
 class StreamingBodyCounter:
-    """逐片识别正文，让进度计数和消费回调使用同一段文本。"""
+    """Count answer characters while a leading inline reasoning block arrives in fragments."""
 
     def __init__(self) -> None:
         self.state = "prefix"
         self.fragment = ""
+        self.leading_spaces = 0
 
-    def consume(self, text: str) -> tuple[str, bool]:
+    def consume(self, text: str) -> tuple[int, bool]:
         if self.state == "body":
-            return text, False
+            return len(text), False
         value = self.fragment + text
         self.fragment = ""
         if self.state == "prefix":
             trimmed = value.lstrip()
+            self.leading_spaces += len(value) - len(trimmed)
             if len(trimmed) < len(_THINK_OPEN) and _THINK_OPEN.startswith(trimmed):
-                self.fragment = value
-                return "", False
+                self.fragment = trimmed
+                return 0, False
             if not trimmed.startswith(_THINK_OPEN):
                 self.state = "body"
-                return value, False
+                return self.leading_spaces + len(trimmed), False
             self.state = "thinking"
             value = trimmed[len(_THINK_OPEN) :]
         if self.state == "thinking":
             end = value.find(_THINK_CLOSE)
             if end < 0:
                 self.fragment = value[-(len(_THINK_CLOSE) - 1) :]
-                return "", True
+                return 0, True
             value = value[end + len(_THINK_CLOSE) :]
             self.state = "after"
         body = value.lstrip()
         if body:
             self.state = "body"
-        return body, not body
+        return len(body), not body
 
 
 def strip_leading_think_block(text: str) -> str:
@@ -195,7 +197,7 @@ def check_truncation(
     ``structured=True`` 显式传下来。
 
     截断即抛 :class:`TextOutputTruncatedError`，天然短路调用方的校验重试循环——重发同一份
-    必然再截断的请求没有意义。
+    必然再截断的请求没有意义（见 docs/adr/0044）。
     """
     truncated = warn_if_truncated(
         finish_reason,
@@ -229,7 +231,7 @@ class TextTaskTier(StrEnum):
     """文本任务档位。
 
     调用点在代码里固定归档（见 TEXT_TASK_TIERS），用户只配置「每档用哪个文本 backend」，
-    不配置映射本身（ADR 0015）。
+    不配置映射本身（docs/adr/0051）。
     """
 
     SIMPLE = "simple"
@@ -281,7 +283,6 @@ class TextGenerationRequest:
     on_usage: Callable[[RequestTokens], None] | None = field(default=None, repr=False)
     on_progress: Callable[[TextProgress], None] | None = field(default=None, repr=False)
     task_type: str | None = None
-    on_body: Callable[[str], Awaitable[None]] | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -291,7 +292,7 @@ class TextGenerationResult:
     ``truncated`` 标明自由文本输出被模型输出上限截断（结构化输出截断直接抛
     :class:`TextOutputTruncatedError`，不会带着这个标记返回）。
 
-    用量按用量契约上报（ADR 0016）：``input_tokens`` 是总输入，含缓存读与缓存写；``cache_read_tokens``、
+    用量按用量契约上报（docs/adr/0100）：``input_tokens`` 是总输入，含缓存读与缓存写；``cache_read_tokens``、
     ``cache_write_5m_tokens``、``cache_write_1h_tokens`` 是其中缓存读与两档缓存写的部分，未缓存输入由总输入减去
     这三项得出。各家 usage 的语义差异（缓存是否计入输入）由各 backend 在填这些字段前处理。
 

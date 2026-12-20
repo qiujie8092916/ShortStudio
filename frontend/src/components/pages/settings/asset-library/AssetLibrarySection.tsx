@@ -1,3 +1,4 @@
+import { FormHeading } from "@/components/shared/page-shell/FormSurface";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -46,7 +47,7 @@ export function AssetLibrarySection() {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex min-w-0 flex-col gap-1">
-        <h2 className="text-lg font-medium">{t("settings_asset_library")}</h2>
+        <FormHeading className="text-lg font-medium">{t("settings_asset_library")}</FormHeading>
         <p className="max-w-[40em] text-sm text-muted-foreground">{t("asset_library_section_desc")}</p>
       </div>
 

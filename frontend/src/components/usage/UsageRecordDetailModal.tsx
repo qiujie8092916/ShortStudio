@@ -1,3 +1,4 @@
+import { tr } from "@/i18n/studioText";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
@@ -16,10 +17,17 @@ import { cn } from "cn";
 import { providerSettingsPath } from "@/app-routes";
 import { Button } from "@/components/ui/button";
 import { InfoTip, InfoTipContent, InfoTipTrigger } from "@/components/ui/info-tip";
-import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import type { UsageRecordDetail } from "@/types";
-import { formatUsageAmount } from "./usage-cost";
-import { formatShortDateTime } from "@/utils/date-format";
+import { formatCurrencyAmount } from "@/utils/providers/cost-format";
+import { formatTableDateTime } from "@/utils/date-format";
 import { isPositionedItemId } from "@/utils/episode-item";
 import { itemIdWithinEpisode, itemIdsInEpisodeText } from "@/utils/episode-display";
 import {
@@ -43,6 +51,7 @@ interface UsageRecordDetailModalProps {
   failed: boolean;
   providerLabel: ReturnType<typeof providerLabelResolver>;
   onClose: () => void;
+  taskAction?: (taskId: string) => ReactNode;
 }
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -61,7 +70,15 @@ function providerModelPath(provider: string, model: string): string {
     : providerSettingsPath({ preset: provider, model });
 }
 
-function ProviderModelLink({ provider, model, linkable }: { provider: string; model: string; linkable: boolean }) {
+function ProviderModelLink({
+  provider,
+  model,
+  linkable,
+}: {
+  provider: string;
+  model: string;
+  linkable: boolean;
+}) {
   const { t } = useTranslation("dashboard");
   if (!linkable) return model;
   return (
@@ -91,14 +108,25 @@ function Field({
       <span className={cn("w-24 shrink-0 text-muted-foreground", indent && "pl-3")}>
         {hint ? (
           <InfoTip>
-            <InfoTipTrigger render={<button type="button" className="cursor-help underline decoration-dotted underline-offset-4" />}>{label}</InfoTipTrigger>
+            <InfoTipTrigger
+              render={
+                <button
+                  type="button"
+                  className="cursor-help underline decoration-dotted underline-offset-4"
+                />
+              }
+            >
+              {label}
+            </InfoTipTrigger>
             <InfoTipContent title={label}>{hint}</InfoTipContent>
           </InfoTip>
         ) : (
           label
         )}
       </span>
-      <span className="num min-w-0 flex-1 text-xs break-words whitespace-pre-wrap text-subtle-foreground">{value}</span>
+      <span className="num min-w-0 flex-1 text-xs break-words whitespace-pre-wrap text-subtle-foreground">
+        {value}
+      </span>
     </div>
   );
 }
@@ -141,7 +169,11 @@ function Thumbnail({
           />
         </ThumbnailPreviewButton>
       )}
-      {caption && <figcaption className="truncate text-xs text-muted-foreground">{itemIdsInEpisodeText(caption)}</figcaption>}
+      {caption && (
+        <figcaption className="truncate text-xs text-muted-foreground">
+          {itemIdsInEpisodeText(caption)}
+        </figcaption>
+      )}
     </figure>
   );
 }
@@ -209,23 +241,30 @@ function InputsGroup({ detail }: { detail: UsageRecordDetail }) {
             value={referenceAudio.map(itemIdsInEpisodeText).join("\n")}
           />
         )}
-        {detail.resolution && (
-          <Field label={t("usage_field_resolution")} value={detail.resolution} />
+        {detail.requested_frames && detail.requested_fps ? (
+          <RenderSpecs detail={detail} />
+        ) : (
+          detail.resolution && <Field label={t("usage_field_resolution")} value={detail.resolution} />
         )}
-        {detail.aspect_ratio && (
-          <Field label={t("usage_field_aspect_ratio")} value={detail.aspect_ratio} />
-        )}
-        {detail.duration_seconds !== null && (
+        {detail.aspect_ratio && <Field label={t("usage_field_aspect_ratio")} value={detail.aspect_ratio} />}
+        {!detail.requested_frames &&
+          (detail.generated_seconds != null ? (
+            <Field label={t("usage_generated_length")} value={`${detail.generated_seconds.toFixed(3)} s`} />
+          ) : (
+            detail.duration_seconds !== null && (
+              <Field label={t("usage_field_duration_seconds")} value={`${detail.duration_seconds} s`} />
+            )
+          ))}
+        {detail.exported_seconds != null && (
           <Field
-            label={t("usage_field_duration_seconds")}
-            value={`${detail.duration_seconds} s`}
+            label={t("usage_exported_length")}
+            value={[`${detail.exported_seconds.toFixed(3)} s`, detail.exported_size]
+              .filter(Boolean)
+              .join(" · ")}
           />
         )}
         {params && Object.keys(params).length > 0 && (
-          <Field
-            label={t("usage_field_params")}
-            value={JSON.stringify(params, null, 2)}
-          />
+          <Field label={t("usage_field_params")} value={JSON.stringify(params, null, 2)} />
         )}
       </div>
     </div>
@@ -286,6 +325,7 @@ export function UsageRecordDetailModal({
   failed,
   providerLabel,
   onClose,
+  taskAction,
 }: UsageRecordDetailModalProps) {
   const { t, i18n } = useTranslation(["dashboard", "common", "errors"]);
   const [rawOpen, setRawOpen] = useState(false);
@@ -298,36 +338,56 @@ export function UsageRecordDetailModal({
     detail?.error_code && (detail.error_params || detail.error_code === "text_wait_timeout")
       ? registeredErrorKey(detail.error_code)
       : undefined;
-  const messageIsDomainKey = detail?.error_message ? registeredErrorKey(detail.error_message) !== undefined : false;
+  const messageIsDomainKey = detail?.error_message
+    ? registeredErrorKey(detail.error_message) !== undefined
+    : false;
   const domainParams = { ...detail?.error_params };
   const { limit, count } = domainParams;
-  if ((detail?.error_code === "image_reference_images_exceeded" || detail?.error_code === "video_reference_images_exceeded")
-    && !domainParams.names && typeof limit === "number" && typeof count === "number") {
+  if (
+    (detail?.error_code === "image_reference_images_exceeded" ||
+      detail?.error_code === "video_reference_images_exceeded") &&
+    !domainParams.names &&
+    typeof limit === "number" &&
+    typeof count === "number"
+  ) {
     domainParams.names = count === limit + 1 ? `#${count}` : `#${limit + 1}–#${count}`;
   }
-  const previousStoryboardHint = detail?.error_code === "image_reference_images_exceeded" && domainParams.previous_storyboard
-    ? t("errors:previous_storyboard_limit_hint", domainParams)
-    : null;
+  const previousStoryboardHint =
+    detail?.error_code === "image_reference_images_exceeded" && domainParams.previous_storyboard
+      ? t("errors:previous_storyboard_limit_hint", domainParams)
+      : null;
   const nested = domainParams.detail;
-  if (nested && typeof nested === "object" && "key" in nested && "params" in nested
-    && typeof nested.key === "string" && nested.params && typeof nested.params === "object") {
+  if (
+    nested &&
+    typeof nested === "object" &&
+    "key" in nested &&
+    "params" in nested &&
+    typeof nested.key === "string" &&
+    nested.params &&
+    typeof nested.params === "object"
+  ) {
     domainParams.detail = t(`errors:${nested.key}`, { ...nested.params });
   }
-  if (detail?.error_code === "comfyui_output_type_mismatch" || detail?.error_code === "comfyui_output_container_mismatch") {
+  if (
+    detail?.error_code === "comfyui_output_type_mismatch" ||
+    detail?.error_code === "comfyui_output_container_mismatch"
+  ) {
     const mediaType = domainParams.media_type;
-    domainParams.expected = typeof mediaType === "string" ? COMFYUI_EXPECTED_SUFFIXES[mediaType] ?? "" : "";
+    domainParams.expected = typeof mediaType === "string" ? (COMFYUI_EXPECTED_SUFFIXES[mediaType] ?? "") : "";
   }
   const retryAfter = detail?.error_params?.retry_after_seconds;
   const failureStatus = detail?.error_params?.status;
   const providerErrorCode = detail?.error_params?.error_code;
   const purpose = purposeKey(detail?.purpose ?? null);
   const segmentId = detail?.segment_id;
-  const unresolved = segmentId && (
-    detail.segment_ref
+  const unresolved =
+    segmentId &&
+    (detail.segment_ref
       ? detail.segment_ref.item_position === null && isPositionedItemId(segmentId)
-      : itemIdWithinEpisode(segmentId) !== segmentId
-  );
-  const target = detail ? targetParts(detail.segment_id, detail.segment_ref ?? null, detail.purpose, t) : null;
+      : itemIdWithinEpisode(segmentId) !== segmentId);
+  const target = detail
+    ? targetParts(detail.segment_id, detail.segment_ref ?? null, detail.purpose, t)
+    : null;
 
   return (
     <Dialog
@@ -374,163 +434,242 @@ export function UsageRecordDetailModal({
               </span>
             </DialogDescription>
           ) : (
-            <DialogDescription className="sr-only">{t("dashboard:usage_detail_title", { id: recordId })}</DialogDescription>
+            <DialogDescription className="sr-only">
+              {t("dashboard:usage_detail_title", { id: recordId })}
+            </DialogDescription>
           )}
         </DialogHeader>
 
         <DialogBody>
           <ThumbnailPreviewGroup side="top">
             <div className="flex flex-col gap-4">
-            {unresolved && (
-              <div className="flex min-w-0 items-center gap-1 text-sm text-muted-foreground">
-                <span className="min-w-0 break-all">{t("dashboard:usage_target_unresolved", { id: segmentId })}</span>
-                <CopyButton text={segmentId} label={t("dashboard:usage_target_copy_id")} />
-              </div>
-            )}
-            {loading && <p className="text-sm text-muted-foreground">{t("common:loading")}</p>}
-            {failed && <p className="text-sm text-destructive">{t("dashboard:usage_load_failed")}</p>}
+              {unresolved && (
+                <div className="flex min-w-0 items-center gap-1 text-sm text-muted-foreground">
+                  <span className="min-w-0 break-all">
+                    {t("dashboard:usage_target_unresolved", { id: segmentId })}
+                  </span>
+                  <CopyButton text={segmentId} label={t("dashboard:usage_target_copy_id")} />
+                </div>
+              )}
+              {loading && <p className="text-sm text-muted-foreground">{t("common:loading")}</p>}
+              {failed && <p className="text-sm text-destructive">{t("dashboard:usage_load_failed")}</p>}
 
-            {detail && (
-              <>
-                {detail.status === "failed" && (
-                  <Group title={t("dashboard:usage_detail_group_failure")}>
-                    <div className="flex flex-col gap-1 rounded-md border border-destructive/20 bg-destructive/10 p-3">
-                      <p className="text-sm text-destructive">
-                        {detail.error_code === "text_wait_timeout" && domainKey
-                          ? t(domainKey)
-                          : phraseKey
-                            ? t(`dashboard:${phraseKey}`)
-                            : domainKey
-                              ? [t(domainKey, domainParams), previousStoryboardHint].filter(Boolean).join(" ")
-                              : (detail.error_message ?? t("dashboard:usage_detail_empty"))}
-                      </p>
-                      {phraseKey && detail.error_code !== "text_wait_timeout" && detail.error_message && !messageIsDomainKey && (
-                        <p className="num text-xs break-words text-muted-foreground">{detail.error_message}</p>
-                      )}
-                      {typeof retryAfter === "number" && (
-                        <Field label={t("dashboard:usage_field_retry_after")} value={`${retryAfter} s`} />
-                      )}
-                      {typeof failureStatus === "number" && (
-                        <Field label={t("dashboard:usage_field_http_status")} value={failureStatus} />
-                      )}
-                      {typeof providerErrorCode === "string" && (
-                        <Field label={t("dashboard:usage_field_provider_error_code")} value={providerErrorCode} />
-                      )}
-                    </div>
-                  </Group>
-                )}
-
-                <Group title={t("dashboard:usage_detail_group_inputs")}>
-                  <InputsGroup detail={detail} />
-                </Group>
-
-                <Group title={t("dashboard:usage_detail_group_call")}>
-                  <div>
-                    <Field label={t("dashboard:usage_col_provider")} value={providerLabel(detail.provider)} />
-                    <Field
-                      label={t("dashboard:usage_col_model")}
-                      value={
-                        detail.model ? (
-                          <ProviderModelLink
-                            provider={detail.provider}
-                            model={detail.model}
-                            linkable={detail.provider_in_settings}
+              {detail && (
+                <>
+                  {detail.task_id && taskAction?.(detail.task_id)}
+                  {detail.status === "failed" && (
+                    <Group title={t("dashboard:usage_detail_group_failure")}>
+                      <div className="flex flex-col gap-1 rounded-md border border-destructive/20 bg-destructive/10 p-3">
+                        <p className="text-sm text-destructive">
+                          {detail.error_code === "text_wait_timeout" && domainKey
+                            ? t(domainKey)
+                            : phraseKey
+                              ? t(`dashboard:${phraseKey}`)
+                              : domainKey
+                                ? [t(domainKey, domainParams), previousStoryboardHint]
+                                    .filter(Boolean)
+                                    .join(" ")
+                                : (detail.error_message ?? t("dashboard:usage_detail_empty"))}
+                        </p>
+                        {phraseKey &&
+                          detail.error_code !== "text_wait_timeout" &&
+                          detail.error_message &&
+                          !messageIsDomainKey && (
+                            <p className="num text-xs break-words text-muted-foreground">
+                              {detail.error_message}
+                            </p>
+                          )}
+                        {typeof retryAfter === "number" && (
+                          <Field label={t("dashboard:usage_field_retry_after")} value={`${retryAfter} s`} />
+                        )}
+                        {typeof failureStatus === "number" && (
+                          <Field label={t("dashboard:usage_field_http_status")} value={failureStatus} />
+                        )}
+                        {typeof providerErrorCode === "string" && (
+                          <Field
+                            label={t("dashboard:usage_field_provider_error_code")}
+                            value={providerErrorCode}
                           />
-                        ) : (
-                          "—"
-                        )
-                      }
-                    />
-                    <Field
-                      label={t("dashboard:usage_field_purpose")}
-                      value={purpose ? t(`dashboard:${purpose}`) : "—"}
-                    />
-                    <Field label={t("dashboard:usage_field_task")} value={detail.task_type ?? "—"} />
-                    <Field
-                      label={t("dashboard:usage_field_started")}
-                      value={formatShortDateTime(detail.started_at) ?? "—"}
-                    />
-                    <Field
-                      label={t("dashboard:usage_field_finished")}
-                      value={formatShortDateTime(detail.finished_at) ?? "—"}
-                    />
-                    <Field label={t("dashboard:usage_col_duration")} value={formatDurationMs(detail.duration_ms, t)} />
-                  </div>
-                </Group>
-
-                <Group title={t("dashboard:usage_detail_group_output")}>
-                  {detail.output_path ? (
-                    <div className="flex items-start gap-3">
-                      {detail.media_type === "image" && (
-                        <Thumbnail projectName={detail.project_name} path={detail.output_path} />
-                      )}
-                      <Field label={t("dashboard:usage_field_file")} value={itemIdsInEpisodeText(detail.output_path)} />
-                    </div>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">{t("dashboard:usage_detail_empty")}</p>
+                        )}
+                      </div>
+                    </Group>
                   )}
-                </Group>
 
-                {detail.media_type === "text" && (
-                  <Group title={t("dashboard:usage_detail_group_usage")}>
-                    <UsageGroup detail={detail} />
+                  <Group title={t("dashboard:usage_detail_group_inputs")}>
+                    <InputsGroup detail={detail} />
                   </Group>
-                )}
 
-                <Group title={t("dashboard:usage_col_cost")}>
-                  {detail.billing_mode === "subscription" ? (
-                    <>
-                      <p className="text-xl text-foreground">{t("dashboard:usage_cost_subscription_included")}</p>
-                      <p className="text-xs text-muted-foreground">{t("dashboard:usage_cost_subscription_note")}</p>
-                    </>
-                  ) : detail.cost_amount === null ? (
-                    <>
-                      <p className="text-xl text-foreground">{t("dashboard:usage_cost_unpriced")}</p>
+                  <Group title={t("dashboard:usage_detail_group_call")}>
+                    <div>
                       <Field
-                        label={t("dashboard:usage_field_unpriced_reason")}
-                        value={t(`dashboard:${unpricedReasonKey(detail.unpriced_reason)}`)}
+                        label={t("dashboard:usage_col_provider")}
+                        value={providerLabel(detail.provider)}
                       />
-                    </>
-                  ) : (
-                    <>
-                      <p className="num text-xl text-foreground">
-                        {formatUsageAmount(detail.currency, detail.cost_amount)}
-                        <span className="ml-1.5 text-xs text-muted-foreground">{detail.currency}</span>
-                      </p>
-                      <p className="text-xs text-muted-foreground">{t("dashboard:usage_detail_cost_hint")}</p>
-                    </>
-                  )}
-                </Group>
+                      <Field
+                        label={t("dashboard:usage_col_model")}
+                        value={
+                          detail.model ? (
+                            <ProviderModelLink
+                              provider={detail.provider}
+                              model={detail.model}
+                              linkable={detail.provider_in_settings}
+                            />
+                          ) : (
+                            "—"
+                          )
+                        }
+                      />
+                      <Field
+                        label={t("dashboard:usage_field_purpose")}
+                        value={purpose ? t(`dashboard:${purpose}`) : "—"}
+                      />
+                      <Field label={t("dashboard:usage_field_task")} value={detail.task_type ?? "—"} />
+                      <Field
+                        label={t("dashboard:usage_field_started")}
+                        value={formatTableDateTime(detail.started_at) ?? "—"}
+                      />
+                      <Field
+                        label={t("dashboard:usage_field_finished")}
+                        value={formatTableDateTime(detail.finished_at) ?? "—"}
+                      />
+                      <Field
+                        label={t("dashboard:usage_col_duration")}
+                        value={formatDurationMs(detail.duration_ms, t)}
+                      />
+                    </div>
+                  </Group>
 
-                <section className="flex flex-col gap-2 border-t border-border pt-3">
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    className="self-start"
-                    aria-expanded={rawOpen}
-                    onClick={() => setRawOpen((prev) => !prev)}
-                  >
-                    <ChevronRight
-                      aria-hidden="true"
-                      data-icon="inline-start"
-                      className={cn("transition-transform", rawOpen && "rotate-90")}
-                    />
-                    {t("dashboard:usage_detail_group_raw")}
-                  </Button>
-                  {rawOpen && (
-                    <pre className="relative max-h-64 overflow-auto rounded-md border border-border p-3 text-xs leading-normal text-muted-foreground">
-                      {detail.last_provider_response
-                        ? JSON.stringify(detail.last_provider_response, null, 2)
-                        : t("dashboard:usage_detail_empty")}
-                    </pre>
+                  <Group title={t("dashboard:usage_detail_group_output")}>
+                    {detail.output_path ? (
+                      <div className="flex items-start gap-3">
+                        {detail.media_type === "image" && (
+                          <Thumbnail projectName={detail.project_name} path={detail.output_path} />
+                        )}
+                        <Field
+                          label={t("dashboard:usage_field_file")}
+                          value={itemIdsInEpisodeText(detail.output_path)}
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">{t("dashboard:usage_detail_empty")}</p>
+                    )}
+                  </Group>
+
+                  {detail.media_type === "text" && (
+                    <Group title={t("dashboard:usage_detail_group_usage")}>
+                      <UsageGroup detail={detail} />
+                    </Group>
                   )}
-                </section>
-              </>
-            )}
+
+                  <Group title={t("dashboard:usage_col_cost")}>
+                    {detail.billing_mode === "subscription" ? (
+                      <>
+                        <p className="text-xl text-foreground">
+                          {t("dashboard:usage_cost_subscription_included")}
+                        </p>
+                        {detail.api_equivalent_cost != null && (
+                          <Field
+                            label={t("dashboard:usage_subscription_api_equivalent")}
+                            value={
+                              <>
+                                {formatCurrencyAmount(detail.currency, detail.api_equivalent_cost, {
+                                  maximumFractionDigits: 4,
+                                })}
+                                <span className="ml-1 text-muted-foreground">{detail.currency}</span>
+                              </>
+                            }
+                          />
+                        )}
+                        <p className="text-xs text-muted-foreground">
+                          {t("dashboard:usage_subscription_equivalent_disclaimer")}
+                        </p>
+                      </>
+                    ) : detail.cost_amount === null ? (
+                      <>
+                        <p className="text-xl text-foreground">{t("dashboard:usage_cost_unpriced")}</p>
+                        <Field
+                          label={t("dashboard:usage_field_unpriced_reason")}
+                          value={t(`dashboard:${unpricedReasonKey(detail.unpriced_reason)}`)}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <p className="num text-xl text-foreground">
+                          {formatCurrencyAmount(detail.currency, detail.cost_amount, {
+                            maximumFractionDigits: 4,
+                          })}
+                          <span className="ml-1.5 text-xs text-muted-foreground">{detail.currency}</span>
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {t("dashboard:usage_detail_cost_hint")}
+                        </p>
+                      </>
+                    )}
+                  </Group>
+
+                  <section className="flex flex-col gap-2 border-t border-border pt-3">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="self-start"
+                      aria-expanded={rawOpen}
+                      onClick={() => setRawOpen((prev) => !prev)}
+                    >
+                      <ChevronRight
+                        aria-hidden="true"
+                        data-icon="inline-start"
+                        className={cn("transition-transform", rawOpen && "rotate-90")}
+                      />
+                      {t("dashboard:usage_detail_group_raw")}
+                    </Button>
+                    {rawOpen && (
+                      <pre className="relative max-h-64 overflow-auto rounded-md border border-border p-3 text-xs leading-normal text-muted-foreground">
+                        {detail.last_provider_response
+                          ? JSON.stringify(detail.last_provider_response, null, 2)
+                          : t("dashboard:usage_detail_empty")}
+                      </pre>
+                    )}
+                  </section>
+                </>
+              )}
             </div>
           </ThumbnailPreviewGroup>
         </DialogBody>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RenderSpecs({ detail: d }: { detail: UsageRecordDetail }) {
+  const spec = (size?: string | null, frames?: number | null, fps?: number | null, seconds?: number | null) =>
+    [size, frames && frames + " " + tr("帧"), fps && fps + " fps", seconds && seconds.toFixed(3) + " s"]
+      .filter(Boolean)
+      .join(" · ");
+  const changed =
+    (d.generated_size &&
+      d.resolution &&
+      d.generated_size.replace("×", "x") !== d.resolution.replace("×", "x")) ||
+    (d.generated_frames && d.requested_frames !== d.generated_frames) ||
+    (d.generated_fps && Math.abs(d.generated_fps - (d.requested_fps ?? 0)) > 0.001);
+  return (
+    <>
+      <Field
+        label={tr("请求规格")}
+        value={spec(
+          d.resolution,
+          d.requested_frames,
+          d.requested_fps,
+          d.requested_frames! / d.requested_fps!,
+        )}
+      />
+      <Field
+        label={tr("实际产出")}
+        value={
+          spec(d.generated_size, d.generated_frames, d.generated_fps, d.generated_seconds) ||
+          tr("暂无实测数据")
+        }
+      />
+      {changed ? <p className="text-xs text-warn">{tr("实际产出与请求规格不同，请以实测为准。")}</p> : null}
+    </>
   );
 }

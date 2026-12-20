@@ -675,3 +675,20 @@ async def test_editor_header_with_default_reaches_claude(session_factory, tmp_pa
     reference = config["mcpServers"]["docs"]["headers"]["Authorization"]
     assert env[reference[2:-1]] == "Bearer fixture"
     assert "private" not in config["mcpServers"]
+
+
+async def test_cc_switch_import_stays_disabled_and_does_not_overwrite(session_factory: Any) -> None:
+    test_app = _build_test_app(session_factory)
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=test_app), base_url="http://test") as client:
+        path = "/api/v1/mcp-servers/cc-switch"
+        item = {"name": "tool", "transport": "stdio", "command": "example", "missing": ["API_KEY"], "enabled": True}
+        created = await client.post(path, json=item)
+        assert created.status_code == 200, created.text
+        assert created.json()["enabled"] is False
+        assert created.json()["missing_secret_keys"] == ["API_KEY"]
+        assert (await client.post(path, json=item)).status_code == 409
+        http = await client.post(
+            path, json={"name": "example", "transport": "http", "url": "https://example.invalid/mcp"}
+        )
+        assert http.status_code == 200
+        assert http.json()["enabled"] is False

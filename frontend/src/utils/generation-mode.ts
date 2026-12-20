@@ -1,3 +1,4 @@
+
 export type GenerationRoute = "storyboard" | "reference_video";
 
 const ROUTES: readonly string[] = ["storyboard", "reference_video"];

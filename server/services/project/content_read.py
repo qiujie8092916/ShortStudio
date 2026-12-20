@@ -1,26 +1,35 @@
-"""项目只读内容读取服务：项目配置、单集剧本与受白名单约束的业务文本文件。"""
+"""项目只读内容读取服务：项目配置、单集剧本、脚本规划与受白名单约束的业务文本文件。"""
 
 import asyncio
 import hashlib
 import json
 import os
+import re
 import stat
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from lib.episode.episode_paths import (
+    REFERENCE_VIDEO_SCRIPT_PLAN_FILENAME,
+    REFERENCE_VIDEO_SCRIPT_PLAN_LEGACY_FILENAME,
+    SCRIPT_PLAN_FILENAMES,
+    SCRIPT_PLAN_LEGACY_FILENAMES,
+)
 from lib.infra.content_digest import prefixed, prefixed_canonical_json_digest
 from lib.infra.path_safety import safe_join
 from lib.infra.schema_guards import is_str
-from lib.project.pending_items import PendingItem, PendingItemsReader
 from lib.project.project_manager import ProjectManager
 from lib.project.project_migration_guard import project_migration_failure
-from lib.project.revision_store import RevisionSummary
-from lib.script.script_history import ScriptRevisionNotFound, read_history, script_revision
+from lib.script.script_batch_edit import script_revision
+from lib.script.script_review import script_plan_kind
+from server.services.project.script_review import ScriptPlanContent, ScriptReviewError, ScriptReviewService
 from server.services.runtime import (
+    EPISODE_ID_DESCRIPTION,
     CallerContext,
     NoArguments,
+    PositiveEpisode,
     ProjectScope,
     Services,
     ToolOutcome,
@@ -35,16 +44,20 @@ class ListProjectFilesRequest(BaseModel):
 
     scope: Literal["all", "source"] = Field(
         default="all",
-        description="列出范围：all 列出全部业务文本文件（project.json、source/、scripts/），source 仅列出 source/ 源文",
+        description="列出范围：all 列出全部业务文本文件（project.json、source/、scripts/、drafts/），source 仅列出 source/ 源文",
     )
 
 
 class EpisodeScriptRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    history: bool = False
-    revision: int | None = Field(default=None, ge=1, strict=True)
     script: str = Field(description="剧本纯文件名（不含目录），如 episode_1.json")
+
+
+class ScriptPlanContentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    episode_id: PositiveEpisode = Field(description=EPISODE_ID_DESCRIPTION)
 
 
 class ProjectFileRequest(BaseModel):
@@ -61,8 +74,7 @@ class ProjectContent(BaseModel):
 
 
 class EpisodeScriptContent(BaseModel):
-    history: tuple[RevisionSummary, ...] = ()
-    revision: int
+    revision: str
     script_filename: str
     script: dict[str, Any]
 
@@ -86,7 +98,16 @@ class ProjectFileContent(BaseModel):
     content: Any
 
 
+_EPISODE_DIR_RE = re.compile(r"episode_[1-9][0-9]*\Z")
 BUSINESS_FILE_MAX_BYTES = 50 * 1024 * 1024
+_SCRIPT_PLAN_BUSINESS_FILENAMES = frozenset(
+    {
+        *SCRIPT_PLAN_FILENAMES.values(),
+        *(name for names in SCRIPT_PLAN_LEGACY_FILENAMES.values() for name in names),
+        REFERENCE_VIDEO_SCRIPT_PLAN_FILENAME,
+        REFERENCE_VIDEO_SCRIPT_PLAN_LEGACY_FILENAME,
+    }
+)
 
 
 def _business_path_parts(value: str) -> tuple[str, ...]:
@@ -100,6 +121,12 @@ def _business_path_parts(value: str) -> tuple[str, ...]:
         parts == ("project.json",)
         or (len(parts) == 2 and parts[0] == "source" and pure.suffix.lower() in {".txt", ".md"})
         or (len(parts) == 2 and parts[0] == "scripts" and pure.suffix.lower() == ".json")
+        or (
+            len(parts) == 3
+            and parts[0] == "drafts"
+            and _EPISODE_DIR_RE.fullmatch(parts[1]) is not None
+            and parts[2] in _SCRIPT_PLAN_BUSINESS_FILENAMES
+        )
     )
     if not allowed:
         raise ValueError("path 不在业务文件白名单内")
@@ -160,7 +187,7 @@ def _read_business_file(project_dir: Path, relative: str) -> tuple[bytes, Path]:
     return raw, path
 
 
-def decode_business_file(project_dir: Path, relative: str) -> tuple[Any, str, str, int]:
+def _decode_business_file(project_dir: Path, relative: str) -> tuple[Any, str, str, int]:
     raw, path = _read_business_file(project_dir, relative)
     etag = prefixed(hashlib.sha256(raw).hexdigest())
     text = raw.decode("utf-8")
@@ -183,6 +210,12 @@ def _business_file_entries(
         directory = project_dir / dirname
         if directory.is_dir() and not directory.is_symlink():
             candidates.extend(directory.iterdir())
+    drafts = project_dir / "drafts"
+    if not source_only and drafts.is_dir() and not drafts.is_symlink():
+        for episode_dir in drafts.iterdir():
+            if episode_dir.is_dir() and not episode_dir.is_symlink() and _EPISODE_DIR_RE.fullmatch(episode_dir.name):
+                candidates.extend(episode_dir.iterdir())
+
     entries: list[ProjectFileEntry] = []
     for candidate in candidates:
         try:
@@ -210,7 +243,7 @@ def file_problem(name: str, exc: BaseException) -> ToolProblem:
     if isinstance(exc, (TypeError, ValueError)):
         return ToolProblem(
             "unsafe_path",
-            f"{exc}；仅允许读取 list_project_files 范围内的项目业务文本文件（project.json、source/、scripts/）",
+            f"{exc}；仅允许读取 list_project_files 范围内的项目业务文本文件（project.json、source/、scripts/、drafts/episode_N/script_plan*.json）",
             action="list_project_files",
         )
     return ToolProblem("internal_error", f"{name} 失败: {exc}")
@@ -219,24 +252,6 @@ def file_problem(name: str, exc: BaseException) -> ToolProblem:
 def _get_project_content_sync(project_name: str, projects: ProjectManager) -> ProjectContent:
     project = projects.load_project(project_name)
     return ProjectContent(revision=prefixed_canonical_json_digest(project), project=project)
-
-
-async def get_pending_items(
-    _request: ToolRequest[NoArguments],
-    scope: ProjectScope,
-    _caller: CallerContext,
-    services: Services,
-) -> ToolOutcome[list[PendingItem]]:
-    try:
-        return ToolOutcome(
-            value=await asyncio.to_thread(PendingItemsReader(services.projects).read, scope.project_name)
-        )
-    except FileNotFoundError:
-        return ToolOutcome(problem=ToolProblem("project_not_found", "项目未找到", action="list_projects"))
-    except Exception:
-        return ToolOutcome(
-            problem=ToolProblem("internal_error", "无法读取待处理清单，请检查项目后重试", action="get_project_content")
-        )
 
 
 async def get_project_content(
@@ -268,29 +283,12 @@ async def get_episode_script(
         failure = await asyncio.to_thread(project_migration_failure, scope.project_name, services.projects)
         if failure is not None:
             return ToolOutcome(problem=migration_tool_problem(failure))
-
-        def read():
-            pm = services.projects
-            with pm.script_lock(scope.project_name, filename):
-                script = pm.load_script_readonly(scope.project_name, filename)
-                if request.value.history or request.value.revision is not None:
-                    return read_history(pm.get_project_path(scope.project_name), script, request.value.revision)
-                return script, ()
-
-        script, history = await asyncio.to_thread(read)
-    except ScriptRevisionNotFound:
-        return ToolOutcome(
-            problem=ToolProblem(
-                "script_revision_not_found",
-                f"找不到脚本修订 {request.value.revision}。请省略 revision 并传入 history=true 查看可用修订。",
-                action="get_episode_script",
-            )
-        )
+        script = await asyncio.to_thread(services.projects.load_script_readonly, scope.project_name, filename)
     except FileNotFoundError:
         return ToolOutcome(
             problem=ToolProblem(
                 "file_not_found",
-                f"剧本文件 {filename!r} 不存在；请先核对集号或新建空白脚本。",
+                f"剧本文件 {filename!r} 不存在；请先调用 get_workflow_plan 或完成脚本规划并转为正式剧本后再读取。",
             )
         )
     except (TypeError, ValueError) as exc:
@@ -298,13 +296,50 @@ async def get_episode_script(
     except Exception as exc:
         return ToolOutcome(problem=ToolProblem("internal_error", f"get_episode_script 失败: {exc}"))
     return ToolOutcome(
-        value=EpisodeScriptContent(
-            revision=request.value.revision or script_revision(script),
-            history=history if request.value.history else (),
-            script_filename=filename,
-            script=script,
-        )
+        value=EpisodeScriptContent(revision=script_revision(script), script_filename=filename, script=script)
     )
+
+
+def _get_script_plan_content_sync(project_dir: Path, project: dict[str, Any], episode: int) -> ScriptPlanContent:
+    kind = script_plan_kind(project)
+    if kind is None:
+        raise FileNotFoundError
+    names = (
+        (REFERENCE_VIDEO_SCRIPT_PLAN_FILENAME, REFERENCE_VIDEO_SCRIPT_PLAN_LEGACY_FILENAME)
+        if kind == "reference_video"
+        else (SCRIPT_PLAN_FILENAMES[kind], *SCRIPT_PLAN_LEGACY_FILENAMES.get(kind, ()))
+    )
+    for name in names:
+        relative = f"drafts/episode_{episode}/{name}"
+        try:
+            content, revision, etag, _size = _decode_business_file(project_dir, relative)
+        except FileNotFoundError:
+            continue
+        return ScriptPlanContent(revision=revision, etag=etag, episode=episode, path=relative, content=content)
+    raise FileNotFoundError
+
+
+async def get_script_plan_content(
+    request: ToolRequest[ScriptPlanContentRequest],
+    scope: ProjectScope,
+    _caller: CallerContext,
+    services: Services,
+) -> ToolOutcome[ScriptPlanContent]:
+    episode = request.value.episode_id
+    try:
+        service = ScriptReviewService(services.projects, config_resolver=services.capabilities)
+        result = await service.read_agent_content(
+            scope.project_name,
+            episode,
+            lambda path, project: _get_script_plan_content_sync(path, project, episode),
+        )
+        if result is None:
+            return ToolOutcome(problem=ToolProblem("script_plan_not_applicable", "当前项目没有 script_plan 中间态"))
+        return ToolOutcome(value=result)
+    except ScriptReviewError as exc:
+        return ToolOutcome(problem=ToolProblem(exc.code, exc.message))
+    except Exception as exc:
+        return ToolOutcome(problem=file_problem("get_script_plan_content", exc))
 
 
 async def list_project_files(
@@ -336,7 +371,7 @@ async def read_project_file(
     path = request.value.path
     try:
         content, revision, etag, _size = await asyncio.to_thread(
-            lambda: decode_business_file(services.projects.get_project_path(scope.project_name), path)
+            lambda: _decode_business_file(services.projects.get_project_path(scope.project_name), path)
         )
         return ToolOutcome(value=ProjectFileContent(revision=revision, etag=etag, path=path, content=content))
     except Exception as exc:
@@ -353,11 +388,12 @@ __all__ = [
     "ProjectFileEntry",
     "ProjectFileRequest",
     "ProjectFilesContent",
-    "decode_business_file",
+    "ScriptPlanContent",
+    "ScriptPlanContentRequest",
     "file_problem",
     "get_episode_script",
-    "get_pending_items",
     "get_project_content",
+    "get_script_plan_content",
     "list_project_files",
     "read_project_file",
 ]

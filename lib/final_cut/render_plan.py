@@ -11,13 +11,14 @@
   切点两侧仍按硬切分段。
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from pathlib import Path
 
-from lib.edit_timeline.model import MICROSECONDS_PER_SECOND
+from lib.edit_timeline.model import MICROSECONDS_PER_SECOND, EditClip, Transition
+from lib.edit_timeline.readout import effective_source_range_us
 from lib.edit_timeline.transitions import transition_preset
-from lib.jianying_draft.placement import PlacedClip
 
 FINAL_CUT_FPS = 30
 """成片固定帧率：不同帧率的素材一律规整到这一帧率。"""
@@ -41,8 +42,10 @@ class OutputProfile:
         return frames / self.fps
 
 
-def output_profile_for_aspect_ratio(aspect_ratio: str) -> OutputProfile:
-    """按项目画幅取成片画布：短边 1080，长边按比例取偶数；无法解析的比例按 16:9。"""
+def output_profile_for_aspect_ratio(
+    aspect_ratio: str, *, short_edge: int = _SHORT_EDGE, fps: int = FINAL_CUT_FPS
+) -> OutputProfile:
+    """按项目画幅取成片画布：默认短边 1080，长边按比例取偶数；无法解析的比例按 16:9。"""
     width_part, _, height_part = aspect_ratio.partition(":")
     try:
         ratio = Fraction(int(width_part), int(height_part))
@@ -51,10 +54,65 @@ def output_profile_for_aspect_ratio(aspect_ratio: str) -> OutputProfile:
     if ratio <= 0:
         ratio = Fraction(16, 9)
     if ratio >= 1:
-        width, height = round(_SHORT_EDGE * ratio / 2) * 2, _SHORT_EDGE
+        width, height = round(short_edge * ratio / 2) * 2, short_edge
     else:
-        width, height = _SHORT_EDGE, round(_SHORT_EDGE / ratio / 2) * 2
-    return OutputProfile(width=width, height=height, fps=FINAL_CUT_FPS)
+        width, height = short_edge, round(short_edge / ratio / 2) * 2
+    return OutputProfile(width=width, height=height, fps=fps)
+
+
+@dataclass(frozen=True, slots=True)
+class RenderMedia:
+    """一个视频单元 current 视频的渲染素材：路径、版本、实测时长与是否带音频流。"""
+
+    path: Path
+    video_version: int
+    duration_us: int
+    has_audio: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RenderClip:
+    """一个剪辑片段实际取用的素材：源区间已按截取规则解析。"""
+
+    clip_id: str
+    unit_id: str
+    video_path: Path
+    source_in_us: int
+    source_duration_us: int
+    hold_us: int
+    source_volume: float
+    has_audio: bool
+    transition_to_next: Transition | None
+    media_duration_us: int
+
+    @property
+    def source_out_us(self) -> int:
+        return self.source_in_us + self.source_duration_us
+
+
+def render_clips(clips: Sequence[EditClip], media: Mapping[str, RenderMedia]) -> tuple[RenderClip, ...]:
+    """按修订的片段顺序解析每个剪辑片段的素材；没有渲染素材的片段（视频单元已删除）跳过。"""
+    resolved: list[RenderClip] = []
+    for clip in clips:
+        unit_media = media.get(clip.media_key)
+        if unit_media is None:
+            continue
+        source_in, source_out = effective_source_range_us(clip, unit_media.video_version, unit_media.duration_us)
+        resolved.append(
+            RenderClip(
+                clip_id=clip.id,
+                unit_id=clip.unit_id,
+                video_path=unit_media.path,
+                source_in_us=source_in,
+                source_duration_us=source_out - source_in,
+                hold_us=clip.hold_us,
+                source_volume=clip.source_volume,
+                has_audio=unit_media.has_audio,
+                transition_to_next=clip.transition_to_next,
+                media_duration_us=unit_media.duration_us,
+            )
+        )
+    return tuple(resolved)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +150,7 @@ class PlannedClip:
     前后非重叠型转场的淡入、淡出；它们都不改变片段在时间线上的帧边界。
     """
 
-    clip: PlacedClip
+    clip: RenderClip
     start_frame: int
     source_frames: int
     hold_frames: int
@@ -155,28 +213,28 @@ class RenderPlan:
         return self.profile.seconds(self.total_frames)
 
 
-def _window_frames(clip: PlacedClip, profile: OutputProfile) -> tuple[int, int]:
-    assert clip.transition_to_next
-    cut = clip.hold_start_us + clip.hold_us
-    before = profile.frame_at(cut) - profile.frame_at(cut - clip.fade_out_us)
-    after = profile.frame_at(cut + clip.transition_to_next.duration_us - clip.fade_out_us) - profile.frame_at(cut)
-    return before, after
+def _window_frames(transition: Transition, profile: OutputProfile) -> tuple[int, int]:
+    """转场窗口在切点之前、之后各占的帧数。"""
+    frames = max(profile.frame_at(transition.duration_us), 1)
+    before = frames // 2
+    return before, frames - before
 
 
-def _lay_out(clips: Sequence[PlacedClip], profile: OutputProfile) -> tuple[list[PlannedClip], int]:
+def _lay_out(clips: Sequence[RenderClip], profile: OutputProfile) -> tuple[list[PlannedClip], int]:
     planned: list[PlannedClip] = []
-    end = 0
+    cursor_us = 0
     for clip in clips:
-        start = profile.frame_at(clip.start_us)
-        source_end = profile.frame_at(clip.hold_start_us)
-        end = profile.frame_at(clip.hold_start_us + clip.hold_us)
+        start = profile.frame_at(cursor_us)
+        source_end = profile.frame_at(cursor_us + clip.source_duration_us)
+        cursor_us += clip.source_duration_us + clip.hold_us
+        end = profile.frame_at(cursor_us)
         if end > start:
             planned.append(
                 PlannedClip(
                     clip=clip, start_frame=start, source_frames=source_end - start, hold_frames=end - source_end
                 )
             )
-    return planned, end
+    return planned, profile.frame_at(cursor_us)
 
 
 def _join(previous: PlannedClip, following: PlannedClip, profile: OutputProfile) -> tuple[PlannedClip, PlannedClip]:
@@ -185,7 +243,7 @@ def _join(previous: PlannedClip, following: PlannedClip, profile: OutputProfile)
     if transition is None:
         return previous, following
     preset = transition_preset(transition.type)
-    before, after = _window_frames(previous.clip, profile)
+    before, after = _window_frames(transition, profile)
     if preset.fade_color is not None:
         return (
             replace(previous, fade_out=Fade(min(before, previous.frames), preset.fade_color)),
@@ -203,7 +261,7 @@ def _overlaps(planned: PlannedClip) -> bool:
     return transition is not None and transition_preset(transition.type).overlaps
 
 
-def plan_render(clips: Sequence[PlacedClip], profile: OutputProfile) -> RenderPlan:
+def plan_render(clips: Sequence[RenderClip], profile: OutputProfile) -> RenderPlan:
     """把片段首尾相接地排到帧网格上，展开转场，再按硬切边界分段；不足半帧的片段不进入成片。
 
     转场只作用于到下一个进入成片的片段之间的切点，最后一个片段上的转场没有效果。
@@ -218,7 +276,7 @@ def plan_render(clips: Sequence[PlacedClip], profile: OutputProfile) -> RenderPl
         current.append(item)
         transition = item.clip.transition_to_next
         if transition is not None and _overlaps(item) and index + 1 < len(planned):
-            before, after = _window_frames(item.clip, profile)
+            before, after = _window_frames(transition, profile)
             crossfades.append(
                 Crossfade(
                     effect=transition_preset(transition.type).xfade,
@@ -239,9 +297,12 @@ __all__ = [
     "Fade",
     "OutputProfile",
     "PlannedClip",
+    "RenderClip",
+    "RenderMedia",
     "RenderPlan",
     "RenderSegment",
     "borrow_frames",
     "output_profile_for_aspect_ratio",
     "plan_render",
+    "render_clips",
 ]

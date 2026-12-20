@@ -1,3 +1,5 @@
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { Workflow } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileJson2, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -34,7 +36,6 @@ import {
   workflowNodes,
   type ComfyuiSaveBlocker,
 } from "./comfyui-bindings";
-import { isComfyuiDefinition } from "./comfyui-import";
 import { ComfyuiBindingTable } from "./ComfyuiBindingTable";
 import { ComfyuiEndpointTestSection } from "./ComfyuiEndpointTestSection";
 import { EndpointHeader, type EndpointBackTarget } from "./EndpointHeader";
@@ -52,11 +53,11 @@ const SAVED_DISPLAY_MS = 2000;
 function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   const headingId = useId();
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
+    <section aria-labelledby={headingId} className="st-panel flex flex-col gap-3">
       <div className="flex flex-col gap-1">
-        <h3 id={headingId} className="text-base font-medium">
+        <FormLabel icon={Workflow} id={headingId} className="text-base font-medium">
           {title}
-        </h3>
+        </FormLabel>
         {description && <p className="max-w-[40em] text-sm text-muted-foreground">{description}</p>}
       </div>
       {children}
@@ -72,7 +73,7 @@ export interface ComfyuiEndpointDetailProps {
   usages: EndpointUsage[];
   back: EndpointBackTarget | null;
   providers: CustomProviderInfo[];
-  onSaved: (record: CustomEndpointInfo) => void | Promise<void>;
+  onSaved: (record: CustomEndpointInfo) => void;
   onReimport: (current: ComfyuiEndpointDefinition) => void;
   onDiscard: () => void;
   onUpdateFromMarket: (
@@ -85,14 +86,22 @@ export interface ComfyuiEndpointDetailProps {
   submissionBadge?: ReactNode;
 }
 
-type WorkflowReviewProps = Pick<ComfyuiEndpointDetailProps,
-  "record" | "definition" | "initialInference" | "onSaved" | "onDiscard"
-> & { scope: string };
-
-export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | WorkflowReviewProps) {
-  const { record, definition: initialDefinition, initialInference, onSaved, onDiscard } = props;
-  const page = "scope" in props ? null : props;
-  const marketUpdatePending = page?.marketUpdatePending ?? false;
+export function ComfyuiEndpointDetail({
+  record,
+  definition: initialDefinition,
+  sourceFileName,
+  initialInference,
+  usages,
+  back,
+  providers,
+  onSaved,
+  onReimport,
+  onDiscard,
+  onUpdateFromMarket,
+  marketUpdatePending,
+  menuItems,
+  submissionBadge,
+}: ComfyuiEndpointDetailProps) {
   const { t } = useTranslation(["dashboard", "common"]);
   const nameId = useId();
   const mediaLabelId = useId();
@@ -100,22 +109,20 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
 
   const [definition, setDefinition] = useState(initialDefinition);
   const [bindings, setBindings] = useState<ComfyuiBindings>(() =>
-    initialInference
-      ? bindingsFromInference(initialInference, initialDefinition.media_type, initialDefinition.bindings)
-      : initialDefinition.bindings,
+    initialInference ? bindingsFromInference(initialInference, initialDefinition.media_type) : {},
   );
   const [touched, setTouched] = useState<ReadonlySet<ComfyuiBindingKey>>(() => new Set());
   const [inference, setInference] = useState<ComfyuiInferResponse | null>(initialInference);
-  const [inferError, setInferError] = useState<{ message: string; key: ComfyuiBindingKey | null; restore: boolean } | null>(null);
+  const [inferError, setInferError] = useState<string | null>(null);
   const [reinferring, setReinferring] = useState<ComfyuiBindingKey | null>(null);
   const [saveState, setSaveState] = useState<{ status: SaveStatus; error: string | null }>({
     status: "idle",
     error: null,
   });
   const saving = saveState.status === "saving";
-  const [testEpoch, setTestEpoch] = useState(0);
-  const [persisted, setPersisted] = useState(record?.definition);
-  const savedJson = useMemo(() => persisted && definitionFingerprint(persisted), [persisted]);
+  const [savedJson, setSavedJson] = useState<string | null>(() =>
+    record ? definitionFingerprint(record.definition) : null,
+  );
 
   const inferRef = useRef<AbortController | null>(null);
   const manualSeq = useRef(new Map<ComfyuiBindingKey, number>());
@@ -123,10 +130,12 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
   const load = useCallback(
     async (
       payload: ComfyuiEndpointDefinition,
-      focusKey: ComfyuiBindingKey | null = null,
-      restore = false,
+      {
+        focusKey = null,
+        keep = {},
+        sinceEdit = 0,
+      }: { focusKey?: ComfyuiBindingKey | null; keep?: ComfyuiBindings; sinceEdit?: number } = {},
     ) => {
-      const sinceEdit = focusKey && manualSeq.current.get(focusKey);
       inferRef.current?.abort();
       const controller = new AbortController();
       inferRef.current = controller;
@@ -134,12 +143,10 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
         const result = await API.inferComfyuiBindings(payload, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setInference(result);
-        // 放弃修改时只恢复候选列表，不能再次把刚放弃的推断写入草稿。
-        if (restore) return;
-        const inferred = bindingsFromInference(result, payload.media_type, payload.bindings);
+        const inferred = bindingsFromInference(result, payload.media_type);
         if (focusKey === null) {
-          setBindings(inferred);
-        } else if (manualSeq.current.get(focusKey) === sinceEdit) {
+          setBindings({ ...inferred, ...keep });
+        } else if ((manualSeq.current.get(focusKey) ?? 0) === sinceEdit) {
           setBindings((current) => {
             const next = { ...current };
             const fresh = inferred[focusKey];
@@ -154,7 +161,7 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
           });
         }
       } catch (e) {
-        if (!controller.signal.aborted) setInferError({ message: errMsg(e), key: focusKey, restore });
+        if (!controller.signal.aborted) setInferError(errMsg(e));
       } finally {
         if (inferRef.current === controller) {
           inferRef.current = null;
@@ -207,7 +214,9 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
       delete without[key];
       setReinferring(key);
       setInferError(null);
-      voidCall(load({ ...definition, bindings: without }, key));
+      voidCall(
+        load({ ...definition, bindings: without }, { focusKey: key, sinceEdit: manualSeq.current.get(key) ?? 0 }),
+      );
     },
     [bindings, definition, load],
   );
@@ -220,7 +229,7 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
       setBindings(kept);
       setInference(null);
       setInferError(null);
-      voidCall(load({ ...definition, media_type: next, bindings: kept }));
+      voidCall(load({ ...definition, media_type: next, bindings: kept }, { keep: kept }));
     },
     [bindings, definition, load, touched],
   );
@@ -248,21 +257,21 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
 
   const saveDefinition = useCallback(async (): Promise<boolean> => {
     if (!dirty) return true;
-    if (pending) return false;
     setSaveState({ status: "saving", error: null });
     try {
+      if (inference === null || reinferring !== null) throw new Error(t("ce_cf_inferring"));
       if (blockers.length > 0) throw new Error(t("ce_cf_save_blocked"));
       const saved =
         record === null ? await API.createCustomEndpoint(draft) : await API.updateCustomEndpoint(record.id, draft);
-      setPersisted(saved.definition);
-      await onSaved(saved);
+      setSavedJson(definitionFingerprint(saved.definition));
       setSaveState({ status: "saved", error: null });
+      onSaved(saved);
       return true;
     } catch (e) {
       setSaveState({ status: "error", error: errMsg(e, t("ce_save_failed")) });
       return false;
     }
-  }, [dirty, pending, blockers.length, record, draft, onSaved, t]);
+  }, [dirty, inference, reinferring, blockers.length, record, draft, onSaved, t]);
 
   useEffect(() => {
     if (saveState.status !== "saved") return;
@@ -270,28 +279,7 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
     return () => clearTimeout(timer);
   }, [saveState.status]);
 
-  const discard = () => {
-    if (initialInference !== null || !isComfyuiDefinition(persisted)) {
-      onDiscard();
-      return;
-    }
-    setTestEpoch((epoch) => epoch + 1);
-    setDefinition(persisted);
-    setBindings(persisted.bindings);
-    setTouched(new Set());
-    setSaveState({ status: "idle", error: null });
-    setInference(null);
-    setInferError(null);
-    voidCall(load(persisted, null, true));
-  };
-
-  useLeaveGuard({
-    scope: "scope" in props ? props.scope : undefined,
-    dirty,
-    saving,
-    save: pending ? null : saveDefinition,
-    discard: onDiscard,
-  });
+  useLeaveGuard({ dirty, saving, save: saveDefinition, discard: onDiscard });
 
   const controls = {
     dirty,
@@ -299,14 +287,14 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
     error: saveState.error,
     externallyUpdated: false,
     save: saveDefinition,
-    discard,
+    discard: onDiscard,
   };
 
   return (
     <DetailPane
-      header={page && (
+      header={
         <EndpointHeader
-          back={page.back}
+          back={back}
           title={definition.meta.name || t("ce_unnamed")}
           badges={
             <>
@@ -315,7 +303,7 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
                 {t(definition.media_type === "image" ? "endpoint_image_group" : "endpoint_video_group")}
               </Badge>
               <EndpointInstallBadges installation={installation} />
-              {page.submissionBadge}
+              {submissionBadge}
             </>
           }
           meta={
@@ -325,7 +313,7 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
                   {record.key}
                 </span>
               )}
-              {page.sourceFileName && <span className="min-w-0 break-all">{t("ce_cf_source_file", { file: page.sourceFileName })}</span>}
+              {sourceFileName && <span className="min-w-0 break-all">{t("ce_cf_source_file", { file: sourceFileName })}</span>}
               <span>{t("ce_cf_node_count", { n: nodes.length })}</span>
               <MarketOrigin installation={installation} />
             </>
@@ -336,9 +324,9 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
                 installation={installation}
                 pending={marketUpdatePending}
                 disabled={pending}
-                onUpdate={(target) => page.onUpdateFromMarket(target, draft, dirty)}
+                onUpdate={(target) => onUpdateFromMarket(target, draft, dirty)}
               />
-              <Button variant="outline" onClick={() => page.onReimport(draft)} disabled={marketUpdatePending}>
+              <Button variant="outline" onClick={() => onReimport(draft)} disabled={marketUpdatePending}>
                 <FileJson2 aria-hidden data-icon="inline-start" />
                 {t("ce_cf_reimport")}
               </Button>
@@ -349,19 +337,62 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
               <DropdownMenuItem onClick={() => exportEndpointDefinition(draft, record?.installation?.slug)}>
                 {t("ce_export_json")}
               </DropdownMenuItem>
-              {page.menuItems(dirty, pending)}
+              {menuItems(dirty, pending)}
             </>
           }
         />
-      )}
+      }
       footer={
         <fieldset disabled={marketUpdatePending}>
-          <SaveBar unit={controls} saveDisabled={pending} className="max-w-178" />
+          <SaveBar unit={controls} className="max-w-178" />
         </fieldset>
       }
     >
-      <fieldset disabled={marketUpdatePending || saving} className="flex min-w-0 max-w-190 flex-col gap-8 px-6 py-6">
-        {page && record && <EndpointUsageList usages={page.usages} />}
+      <fieldset disabled={marketUpdatePending} className="flex min-w-0 max-w-190 flex-col gap-8 px-6 py-6">
+        {record && <EndpointUsageList usages={usages} />}
+
+        <Section title={t("ce_cf_bindings_title")}>
+          {inferError !== null && (
+            <p role="alert" className="text-sm text-warn">
+              {t("ce_cf_infer_failed", { reason: inferError })}
+            </p>
+          )}
+          {inference === null ? (
+            inferError === null && (
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 aria-hidden className="size-4 animate-spin text-primary" />
+                {t("ce_cf_inferring")}
+              </p>
+            )
+          ) : (
+            <>
+              {blockers.length > 0 && (
+                <Alert>
+                  <AlertTitle>{t("ce_cf_blockers_title")}</AlertTitle>
+                  <AlertDescription>
+                    <ul aria-live="polite" className="flex list-disc flex-col gap-0.5 pl-4">
+                      {blockers.map((blocker) => (
+                        <li key={`${blocker.code}:${blocker.key ?? ""}:${blocker.otherKey ?? ""}`}>
+                          {blockerText(blocker)}
+                        </li>
+                      ))}
+                    </ul>
+                  </AlertDescription>
+                </Alert>
+              )}
+              <ComfyuiBindingTable
+                nodes={nodes}
+                mediaType={definition.media_type}
+                inference={inference}
+                bindings={bindings}
+                touched={touched}
+                onChange={changeBinding}
+                onReinfer={reinfer}
+                reinferring={reinferring}
+              />
+            </>
+          )}
+        </Section>
 
         <Section title={t("ce_cf_definition_title")}>
           <div className="flex flex-col gap-1.5">
@@ -401,95 +432,39 @@ export function ComfyuiEndpointDetail(props: ComfyuiEndpointDetailProps | Workfl
             </ToggleGroup>
             <p className="text-xs text-muted-foreground">{t("ce_cf_media_type_note")}</p>
           </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium">{t("ce_cf_auth_label")}</span>
+            <pre
+              role="region"
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- 只读的滚动区域需要键盘聚焦才能滚动
+              tabIndex={0}
+              aria-label={t("ce_cf_auth_label")}
+              className="relative overflow-x-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-xs text-subtle-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {authPreview(definition)}
+            </pre>
+            <p className="text-xs text-muted-foreground">
+              {t(definition.auth ? "ce_cf_auth_blank_note" : "ce_cf_auth_empty")}
+            </p>
+          </div>
         </Section>
 
-        <Section title={t("ce_cf_bindings_title")}>
-          {inferError !== null && (
-            <div role="alert" className="flex items-center gap-2 text-sm text-warn">
-              {t("ce_cf_infer_failed", { reason: inferError.message })}
-              <Button variant="outline" onClick={() => {
-                if (inferError.key !== null) reinfer(inferError.key);
-                else {
-                  setInferError(null);
-                  voidCall(load(draft, null, inferError.restore));
-                }
-              }}>{t("common:retry")}</Button>
-            </div>
-          )}
-          {inference === null ? (
-            inferError === null && (
-              <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 aria-hidden className="size-4 animate-spin text-primary" />
-                {t("ce_cf_inferring")}
-              </p>
-            )
-          ) : (
-            <>
-              {blockers.length > 0 && (
-                <Alert>
-                  <AlertTitle>{t("ce_cf_blockers_title")}</AlertTitle>
-                  <AlertDescription>
-                    <ul aria-live="polite" className="flex list-disc flex-col gap-0.5 pl-4">
-                      {blockers.map((blocker) => (
-                        <li key={`${blocker.code}:${blocker.key ?? ""}:${blocker.otherKey ?? ""}`}>
-                          {blockerText(blocker)}
-                        </li>
-                      ))}
-                    </ul>
-                  </AlertDescription>
-                </Alert>
-              )}
-              <ComfyuiBindingTable
-                nodes={nodes}
-                mediaType={definition.media_type}
-                inference={inference}
-                bindings={bindings}
-                touched={touched}
-                onChange={changeBinding}
-                onReinfer={reinfer}
-                reinferring={reinferring}
-              />
-            </>
-          )}
+        <Section title={t("ce_cf_workflow_title")} description={t("ce_cf_workflow_desc")}>
+          <ul className="flex flex-wrap gap-1.5">
+            {chips.map((chip) => (
+              <li key={chip.classType}>
+                <Badge variant="outline" translate="no">
+                  <span className="font-mono">{chip.classType}</span>
+                  <span className="tabular-nums">×{chip.count}</span>
+                </Badge>
+              </li>
+            ))}
+          </ul>
         </Section>
 
-        {page && (
-          <>
-            <Section title={t("ce_cf_auth_label")}>
-              <div className="flex flex-col gap-1.5">
-                <pre
-                  role="region"
-                  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- 只读的滚动区域需要键盘聚焦才能滚动
-                  tabIndex={0}
-                  aria-label={t("ce_cf_auth_label")}
-                  className="relative overflow-x-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-xs text-subtle-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  {authPreview(definition)}
-                </pre>
-                <p className="text-xs text-muted-foreground">
-                  {t(definition.auth ? "ce_cf_auth_blank_note" : "ce_cf_auth_empty")}
-                </p>
-              </div>
-            </Section>
-
-            <Section title={t("ce_cf_workflow_title")} description={t("ce_cf_workflow_desc")}>
-              <ul className="flex flex-wrap gap-1.5">
-                {chips.map((chip) => (
-                  <li key={chip.classType}>
-                    <Badge variant="outline" translate="no">
-                      <span className="font-mono">{chip.classType}</span>
-                      <span className="tabular-nums">×{chip.count}</span>
-                    </Badge>
-                  </li>
-                ))}
-              </ul>
-            </Section>
-
-            <Section title={t("ce_cf_test_title")} description={t("ce_cf_test_desc")}>
-              <ComfyuiEndpointTestSection key={testEpoch} definition={draft} providers={page.providers} blocked={testRefused(blockers)} />
-            </Section>
-          </>
-        )}
+        <Section title={t("ce_cf_test_title")} description={t("ce_cf_test_desc")}>
+          <ComfyuiEndpointTestSection definition={draft} providers={providers} blocked={testRefused(blockers)} />
+        </Section>
       </fieldset>
     </DetailPane>
   );

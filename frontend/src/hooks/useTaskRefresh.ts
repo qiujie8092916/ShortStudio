@@ -18,7 +18,6 @@ export function useTaskRefresh(projectName?: string | null, enabled = true): voi
 
   useEffect(() => {
     if (!enabled) {
-      setRefreshScope(null);
       pendingVisiblePollRef.current = false;
       return;
     }

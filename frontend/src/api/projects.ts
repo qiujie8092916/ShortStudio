@@ -3,24 +3,22 @@ import type {
   ProjectData,
   ProjectSummary,
   WorkspaceResponse,
-  PendingItem,
   ImportConflictPolicy,
   ImportProjectResponse,
   ExportDiagnostics,
   FinalCutStatus,
   JianyingDraftStatus,
-  RenderDownload,
+  JianyingVersion,
   RenderOptions,
-  StoryboardExportStatus,
-  StoryboardFormat,
   RenderSubmission,
   SubtitleMode,
   ImportFailureDiagnostics,
+  EpisodeScript,
   ProjectChangeBatchPayload,
   ProjectEventSnapshotPayload,
   ProjectDeletedPayload,
   TaskProgress,
-  AssistantSessionActivityPayload,
+  AssistantSessionResumedPayload,
 } from "@/types";
 import type {
   PresentationReadModel,
@@ -34,20 +32,23 @@ import type {
   TrashListing,
   TrashRecord,
 } from "@/types/file-view";
-import type { WorkflowMigrationReport } from "@/types/workflow";
+import type {
+  WorkflowMigrationReport,
+  WorkflowPlan,
+  WorkflowPlanRequest,
+  WorkflowStatus,
+} from "@/types/workflow";
 import type {
   EditTimelinePreviewMedia,
   EditTimelineReadout,
-  EditTimelineRequest,
-  EditTimelineResult,
   EditTimelineSummary,
   ProjectBgm,
   TimelineNarration,
 } from "@/types/edit-timeline";
 import type {
+  SourceFileChangeResponse,
   SourceKind,
 } from "@/types/projects/episodes-view";
-import { isSessionAttention, isSessionStatus } from "@/types/agent/assistant";
 import i18n from "@/i18n";
 import {
   openSseStream,
@@ -83,17 +84,6 @@ export type FileUrlWidth = 160 | 320 | 640 | 1280;
 
 export interface FileUrlOptions {
   width?: FileUrlWidth;
-}
-
-function parseSessionActivity(
-  payload: Record<string, unknown>,
-  projectName: string,
-): AssistantSessionActivityPayload | null {
-  const { project_name, session_id, status, attention, resumed } = payload;
-  if (project_name !== projectName || typeof session_id !== "string" || !session_id.trim()) return null;
-  if (!isSessionStatus(status) || !isSessionAttention(attention)) return null;
-  if (typeof resumed !== "boolean") return null;
-  return { project_name, session_id, status, attention, resumed };
 }
 
 function versionsResourcePath(projectName: string, resourceType: string, resourceId: string): string {
@@ -173,10 +163,6 @@ export const projectsApi = {
     });
   },
 
-  async getPendingItems(name: string, signal?: AbortSignal): Promise<{ pending_items: PendingItem[] }> {
-    return apiTransport.request(`/projects/${encodeURIComponent(name)}/pending-items`, { signal });
-  },
-
   async getWorkspace(
     name: string,
     options: { signal?: AbortSignal; episodes?: readonly number[]; includeEpisodes?: boolean } = {}
@@ -186,6 +172,17 @@ export const projectsApi = {
     if (options.includeEpisodes === false) params.set("include_episodes", "false");
     const query = params.size ? `?${params}` : "";
     return apiTransport.request(`/projects/${encodeURIComponent(name)}/workspace${query}`, { signal: options.signal });
+  },
+
+  async getProject(
+    name: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<{
+    project: ProjectData;
+    scripts: Record<string, EpisodeScript>;
+    asset_fingerprints?: Record<string, number>;
+  }> {
+    return apiTransport.request(`/projects/${encodeURIComponent(name)}`, { signal: options.signal });
   },
 
   async locateItems(
@@ -242,7 +239,7 @@ export const projectsApi = {
   ): Promise<Blob> {
     const query = new URLSearchParams({ path, ...(options.download ? { download: "true" } : {}) }).toString();
     const url = `/projects/${encodeURIComponent(projectName)}/file-view/content?${query}`;
-    const response = await fetch(`${API_BASE}${url}`, withAuth({ signal: options.signal }));
+    const response = await fetch(`${API_BASE}${url}`, withAuth(url, { signal: options.signal }));
     await throwIfNotOk(response, i18n.t("errors:file_view_load_failed"));
     return response.blob();
   },
@@ -266,7 +263,7 @@ export const projectsApi = {
   async downloadTrashRecordFile(projectName: string, recordId: string, path: string): Promise<Blob> {
     const query = new URLSearchParams({ path }).toString();
     const url = `/projects/${encodeURIComponent(projectName)}/trash/${encodeURIComponent(recordId)}/files?${query}`;
-    const response = await fetch(`${API_BASE}${url}`, withAuth());
+    const response = await fetch(`${API_BASE}${url}`, withAuth(url));
     await throwIfNotOk(response, i18n.t("errors:file_view_load_failed"));
     return response.blob();
   },
@@ -328,10 +325,10 @@ export const projectsApi = {
     return `${API_BASE}/projects/${encodeURIComponent(projectName)}/export?download_token=${encodeURIComponent(downloadToken)}&scope=${encodeURIComponent(scope)}`;
   },
 
-  async createEditTimeline(projectName: string, episode: number, name: string): Promise<EditTimelineReadout> {
+  async createEditTimeline(projectName: string, episode: number, name: string, availableOnly = false, unitIds?: string[]): Promise<EditTimelineReadout> {
     return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/episodes/${episode}/edit-timelines`, {
       method: "POST",
-      body: JSON.stringify({ from: "script", name }),
+      body: JSON.stringify({ from: "script", name, ...(availableOnly ? { available_only: true } : {}), ...(unitIds ? { unit_ids: unitIds } : {}) }),
     });
   },
 
@@ -350,7 +347,7 @@ export const projectsApi = {
   },
 
   /**
-   * 入队渲染成片（默认最新修订）。组件经 actions/render 调用。
+   * 入队渲染成片（最新修订）。组件经 actions/render 调用。
    * @enqueue
    */
   async renderFinalCut(
@@ -376,13 +373,13 @@ export const projectsApi = {
   },
 
   /**
-   * 入队导出剪映草稿（默认最新修订，旁白版本省略时按项目默认）。组件经 actions/render 调用。
+   * 入队导出剪映草稿（最新修订，旁白版本省略时按项目默认）。组件经 actions/render 调用。
    * @enqueue
    */
   async exportJianyingDraft(
     projectName: string,
     timelineId: string,
-    options: { narration?: TimelineNarration; revision?: number } = {}
+    options: { narration?: TimelineNarration } = {}
   ): Promise<RenderSubmission> {
     return apiTransport.request(`${editTimelinePath(projectName, timelineId)}/jianying-draft`, {
       method: "POST",
@@ -390,36 +387,21 @@ export const projectsApi = {
     });
   },
 
-  async getStoryboardExportStatus(
-    project: string, timeline: string, kind: StoryboardFormat, revision: number, signal: AbortSignal,
-  ): Promise<StoryboardExportStatus> {
-    return apiTransport.request(`${editTimelinePath(project, timeline)}/storyboards/${kind}?revision=${revision}`, { signal });
-  },
-
-  /** @enqueue */
-  async exportStoryboards(
-    project: string, timeline: string, kind: StoryboardFormat, revision: number,
-  ): Promise<RenderSubmission> {
-    return apiTransport.request(`${editTimelinePath(project, timeline)}/storyboards/${kind}?revision=${revision}`, { method: "POST" });
-  },
-
-  async requestRenderToken(
-    project: string, timeline: string, file: RenderDownload,
-  ): Promise<{ download_token: string; expires_in: number }> {
-    return apiTransport.request(`${editTimelinePath(project, timeline)}/download/token`, {
-      method: "POST",
-      body: JSON.stringify(file),
+  getJianyingDraftDownloadUrl(
+    projectName: string,
+    timelineId: string,
+    draftPath: string,
+    downloadToken: string,
+    jianyingVersion: JianyingVersion,
+    narration?: TimelineNarration
+  ): string {
+    const query = new URLSearchParams({
+      draft_path: draftPath,
+      download_token: downloadToken,
+      jianying_version: jianyingVersion,
+      ...(narration ? { narration } : {}),
     });
-  },
-
-  getRenderDownloadUrl(project: string, timeline: string, file: RenderDownload, token: string): string {
-    const { kind, ...options } = file;
-    const path = kind === "final_cut" ? "final-cut" : kind === "jianying_draft" ? "jianying-draft" : `storyboards/${kind}`;
-    const query = new URLSearchParams({ download_token: token });
-    for (const [key, value] of Object.entries(options)) {
-      if (value !== null) query.set(key, String(value));
-    }
-    return `${API_BASE}${editTimelinePath(project, timeline)}/${path}/download?${query}`;
+    return `${API_BASE}${editTimelinePath(projectName, timelineId)}/jianying-draft/download?${query.toString()}`;
   },
 
   async getPresentation(
@@ -439,7 +421,7 @@ export const projectsApi = {
     options: PresentationRequestOptions = {},
   ): Promise<{ blob: Blob; filename: string }> {
     const endpoint = presentationEndpoint(projectName, resourceType, resourceId, options, "/bundle");
-    const response = await fetch(`${API_BASE}${endpoint}`, withAuth());
+    const response = await fetch(`${API_BASE}${endpoint}`, withAuth(endpoint));
     await throwIfNotOk(response, `HTTP ${response.status}`);
     const disposition = response.headers.get("Content-Disposition") ?? "";
     const filename = disposition.match(/filename="?([^";]+)"?/)?.[1] ?? `${resourceId}_presentation.zip`;
@@ -460,20 +442,22 @@ export const projectsApi = {
   async getEditTimeline(
     projectName: string,
     timelineId: string,
-    options: { signal?: AbortSignal; revision?: number } = {},
+    options: { signal?: AbortSignal } = {},
   ): Promise<EditTimelineReadout> {
-    const suffix = options.revision === undefined ? "" : `?revision=${options.revision}`;
     return apiTransport.request(
-      editTimelinePath(projectName, timelineId) + suffix,
+      editTimelinePath(projectName, timelineId),
       { signal: options.signal },
     );
   },
 
-  async editTimeline(projectName: string, timelineId: string, draft: EditTimelineRequest): Promise<EditTimelineResult> {
-    return apiTransport.request(`${editTimelinePath(projectName, timelineId)}/edit`, {
-      method: "POST",
-      body: JSON.stringify(draft),
+  async applyTimelineChanges(projectName: string, id: string, revision: number, operations: Record<string, unknown>[]): Promise<void> {
+    await apiTransport.request(editTimelinePath(projectName, id) + "/operations", {
+      method: "POST", body: JSON.stringify({ base_revision: revision, operations }),
     });
+  },
+
+  async listTimelineMusic(projectName: string): Promise<{bgm: ProjectBgm[]}> {
+    return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/bgm`);
   },
 
   async renameEditTimeline(
@@ -497,17 +481,12 @@ export const projectsApi = {
   async getEditTimelinePreviewMedia(
     projectName: string,
     timelineId: string,
-    options: { signal?: AbortSignal; revision?: number } = {},
+    options: { signal?: AbortSignal } = {},
   ): Promise<EditTimelinePreviewMedia> {
-    const suffix = options.revision === undefined ? "" : `?revision=${options.revision}`;
     return apiTransport.request(
-      `${editTimelinePath(projectName, timelineId)}/preview-media${suffix}`,
+      `${editTimelinePath(projectName, timelineId)}/preview-media`,
       { signal: options.signal },
     );
-  },
-
-  async listProjectBgm(projectName: string, options: { signal?: AbortSignal } = {}): Promise<{ bgm: ProjectBgm[] }> {
-    return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/bgm`, { signal: options.signal });
   },
 
   async uploadBgm(projectName: string, file: File): Promise<{ success: boolean; bgm: ProjectBgm }> {
@@ -517,16 +496,17 @@ export const projectsApi = {
   async importProject(
     file: File,
     conflictPolicy: ImportConflictPolicy = "prompt",
-    options: { confirmReport?: boolean } = {},
+    options: { confirmReport?: boolean; shortsOnly?: boolean } = {},
   ): Promise<ImportProjectResponse> {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("conflict_policy", conflictPolicy);
+    if (options.shortsOnly) formData.append("shorts_only", "true");
     if (options.confirmReport) formData.append("confirm_report", "true");
 
     const response = await fetch(
       `${API_BASE}/projects/import`,
-      withAuth({
+      withAuth("/projects/import", {
         method: "POST",
         body: formData,
       })
@@ -586,17 +566,21 @@ export const projectsApi = {
     options: {
       onConflict?: "fail" | "replace" | "rename";
       role?: "whole_source" | "episode";
+      insertAt?: number;
       sourceKind?: SourceKind;
+      revision?: string;
       signal?: AbortSignal;
     } = {}
   ): Promise<{
     success: boolean;
     path?: string;
+    status?: SourceFileChangeResponse["status"];
+    impact?: SourceFileChangeResponse["impact"];
+    revision?: string;
     url?: string;
     filename?: string;
     episode?: number;
     normalized?: boolean;
-    overview_error?: string;
     original_kept?: boolean;
     original_filename?: string;
     used_encoding?: string | null;
@@ -613,13 +597,19 @@ export const projectsApi = {
     if (uploadType === "source" && options.role) {
       qsParts.push(`role=${encodeURIComponent(options.role)}`);
     }
+    if (uploadType === "source" && options.insertAt !== undefined) {
+      qsParts.push(`insert_at=${options.insertAt}`);
+    }
     if (uploadType === "source" && options.sourceKind) {
       qsParts.push(`source_kind=${options.sourceKind}`);
+    }
+    if (uploadType === "source" && options.revision) {
+      qsParts.push(`revision=${encodeURIComponent(options.revision)}`);
     }
     const qs = qsParts.join("&");
     const url = `/projects/${encodeURIComponent(projectName)}/upload/${uploadType}${qs ? "?" + qs : ""}`;
 
-    const response = await fetch(`${API_BASE}${url}`, withAuth({
+    const response = await fetch(`${API_BASE}${url}`, withAuth(url, {
       method: "POST",
       body: formData,
       signal: options.signal,
@@ -647,15 +637,38 @@ export const projectsApi = {
     return (await response.json()) as {
       success: boolean;
       path?: string;
+      status?: SourceFileChangeResponse["status"];
+      impact?: SourceFileChangeResponse["impact"];
+      revision?: string;
       url: string;
       filename?: string;
       normalized?: boolean;
-      overview_error?: string;
-    original_kept?: boolean;
+      original_kept?: boolean;
       original_filename?: string;
       used_encoding?: string | null;
       chapter_count?: number;
     };
+  },
+
+  async getWorkflowPlan(
+    projectName: string,
+    request: WorkflowPlanRequest = {},
+    options: { signal?: AbortSignal } = {}
+  ): Promise<WorkflowPlan> {
+    return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/workflow-plan`, {
+      method: "POST",
+      body: JSON.stringify(request),
+      signal: options.signal,
+    });
+  },
+
+  async getWorkflowStatus(
+    projectName: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<WorkflowStatus> {
+    return apiTransport.request(`/projects/${encodeURIComponent(projectName)}/workflow-status`, {
+      signal: options.signal,
+    });
   },
 
   async retryProjectMigration(projectName: string): Promise<{ success: boolean }> {
@@ -720,11 +733,9 @@ export const projectsApi = {
           case "task_progress":
             options.onTaskProgress?.(payload as unknown as TaskProgress);
             break;
-          case "assistant_session_activity": {
-            const activity = parseSessionActivity(payload, options.projectName);
-            if (activity) options.onAssistantSessionActivity?.(activity);
+          case "assistant_session_resumed":
+            options.onAssistantSessionResumed?.(payload as unknown as AssistantSessionResumedPayload);
             break;
-          }
           default:
             break;
         }
@@ -776,7 +787,7 @@ export const projectsApi = {
     const url = `/projects/${encodeURIComponent(projectName)}/style-image`;
     const response = await fetch(
       `${API_BASE}${url}`,
-      withAuth({
+      withAuth(url, {
         method: "POST",
         body: formData,
       })

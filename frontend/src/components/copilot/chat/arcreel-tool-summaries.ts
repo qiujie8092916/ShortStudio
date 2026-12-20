@@ -3,21 +3,12 @@ import type { SummaryFormat, ToolInput } from "./work-label-types";
 
 type Summarize = (input: ToolInput, f: SummaryFormat) => string;
 
-const episode: Summarize = (i, f) => f.episode(i.episode_id);
-const videoTargets: Summarize = (i, f) => f.items(f.record(i.target).ids) || f.script(i.script);
-const generation: Summarize = (i, f) =>
-  f.join(
-    f.enumLabel("generation_action", i.action),
-    (i.action === "asset" ? f.list(i.unit_ids) : f.items(i.unit_ids)) ||
-      f.episode(i.episode_id) ||
-      f.enumLabel("generation_scope", i.scope),
-  );
-
 export const ARCREEL_TOOL_SUMMARIES: Record<string, Summarize> = {
   list_projects: () => "",
   create_project: (i, f) => f.text(i.title) || f.text(i.name),
   upload_source: (i, f) => f.text(i.filename),
-  edit_source_text: episode,
+  edit_source_text: (i, f) => f.text(i.filename) || f.episode(i.episode_id),
+  get_workflow_plan: (i, f) => f.episode(i.episode_id),
   get_model_capabilities: (i, f) => f.enumLabel("media_type", i.media_type),
   get_prompt_preview: (i, f) => f.item(i.target_id) || f.script(i.script),
   get_generation_batch: () => "",
@@ -25,13 +16,12 @@ export const ARCREEL_TOOL_SUMMARIES: Record<string, Summarize> = {
   retry_task_download: () => "",
   list_active_tasks: () => "",
   cancel_task: () => "",
-  get_project_cost: (i, f) => f.enumLabel("cost_view", i.view ?? "summary"),
-  get_pending_items: () => "",
+  get_project_cost: (i, f) => f.enumLabel("cost_view", i.view),
   get_project_content: () => "",
   get_episode_script: (i, f) => f.script(i.script),
+  get_script_plan_content: (i, f) => f.episode(i.episode_id),
   list_project_files: (i, f) => f.enumLabel("file_scope", i.scope),
   read_project_file: (i, f) => f.path(i.path),
-  keep_asset_sheet: (i, f) => f.text(i.unit_id).split("/").slice(1).join(" / "),
   get_asset_sheet_status: (i, f) => f.episode(i.episode_id) || f.assetType(i.type),
   generate_assets: (i, f) => f.list(i.names) || f.episode(i.episode_id) || f.assetType(i.type),
   generate_storyboards: (i, f) => f.items(i.segment_ids) || f.script(i.script),
@@ -40,10 +30,7 @@ export const ARCREEL_TOOL_SUMMARIES: Record<string, Summarize> = {
   generate_narration_audio: (i, f) => f.items(i.segment_ids) || f.script(i.script),
   generate_character_voice_sample: (i, f) => f.join(f.text(i.character_name), f.text(i.voice)),
   confirm_character_voice_sample: (i, f) => f.text(i.character_name),
-  estimate_generation: generation,
-  submit_generation: generation,
-  preview_video_generation: videoTargets,
-  submit_video_generation: videoTargets,
+  generate_videos: (i, f) => f.items(f.record(i.target).ids) || f.script(i.script),
   list_grids: (i, f) => f.episode(i.episode) || f.script(i.script),
   generate_grid: (i, f) => f.items(i.scene_ids) || f.script(i.script),
   regenerate_grid: () => "",
@@ -62,27 +49,27 @@ export const ARCREEL_TOOL_SUMMARIES: Record<string, Summarize> = {
     f.join(f.enumLabel("provider_assets_view", i.view), f.assetType(i.resource_type), f.text(i.resource_id)),
   upload_to_provider_asset_library: (i, f) => f.join(f.assetType(i.resource_type), f.text(i.resource_id)),
   select_provider_library_asset: (i, f) => f.join(f.assetType(i.resource_type), f.text(i.resource_id)),
-  recheck_provider_asset_link: () => "",
   release_provider_asset_link: () => "",
   get_timeline: (i, f) => f.join(f.enumLabel("timeline_view", i.view), f.episode(i.episode)),
-  create_timeline: (i, f) => f.join(f.episode(i.episode), f.quote(i.name), f.revision(i.revision)),
-  rename_timeline: (i, f) => f.quote(i.name),
-  restore_timeline_revision: (i, f) => f.revision(i.revision),
-  delete_timeline: () => "",
+  manage_timeline: (i, f) =>
+    f.join(f.enumLabel("timeline_action", i.action), f.episode(i.episode), f.quote(i.name), f.revision(i.revision)),
   edit_timeline: (i, f) => f.text(i.summary),
   render_final_cut: (i, f) => f.revision(i.revision),
   export_jianying_draft: (i, f) => f.revision(i.revision),
+  generate_episode_script: (i, f) => f.items(i.entry_ids) || f.episode(i.episode_id),
+  generate_script_plan: (i, f) => f.episode(i.episode_id),
+  confirm_script_review: (i, f) => f.episode(i.episode_id),
   patch_project: (i, f) => f.list(Object.keys(f.record(i.entries))) || f.projectFields(i),
   patch_episode_meta: (i, f) => f.join(f.script(i.script), f.quote(i.value)),
   rename_asset: (i, f) => f.arrow(i.old_name, i.new_name),
   merge_asset: (i, f) => f.arrow(i.source, i.target),
   retry_project_migration: () => "",
+  patch_script_plan: (i, f) => f.join(f.episode(i.episode_id), f.count("tool_summary_operations", i.operations)),
   patch_episode_script: (i, f) => f.join(f.script(i.script), f.count("tool_summary_operations", i.operations)),
   plan_episodes: () => "",
-  get_episode_source: episode,
-  write_script: episode,
-  redo_script: episode,
+  reset_episode_planning: (i, f) => f.episode(i.episode_id),
   manage_episode: (i, f) => f.join(f.enumLabel("episode_action", i.action), f.episode(i.episode_id), f.quote(i.title)),
+  complete_script_plan_rebuild: (i, f) => f.episode(i.episode_id),
   delete_project_file: (i, f) => f.path(i.path),
   list_trash_records: () => "",
   restore_trash_record: () => "",

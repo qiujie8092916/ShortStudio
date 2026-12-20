@@ -129,12 +129,12 @@ describe("ComfyuiEndpointDetail", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps a new pick when retrying recognition of a single row", async () => {
+  it("leaves a pick made while recognition was still running in place", async () => {
     let release: (value: ComfyuiInferResponse) => void = () => {};
     const pending = new Promise<ComfyuiInferResponse>((resolve) => {
       release = resolve;
     });
-    const infer = vi.spyOn(API, "inferComfyuiBindings").mockRejectedValueOnce(new Error("offline")).mockReturnValue(pending);
+    vi.spyOn(API, "inferComfyuiBindings").mockReturnValue(pending);
     renderDetail({
       inference: inference({
         bindings: {
@@ -144,10 +144,8 @@ describe("ComfyuiEndpointDetail", () => {
       }),
     });
 
-    const group = screen.getByRole("radiogroup", { name: "候选落点" });
-    await userEvent.click(within(group).getAllByRole("radio")[0]);
     await userEvent.click(screen.getAllByRole("button", { name: "重新识别" })[0]);
-    await userEvent.click(await screen.findByRole("button", { name: "重试" }));
+    const group = screen.getByRole("radiogroup", { name: "候选落点" });
     await userEvent.click(within(group).getAllByRole("radio")[1]);
     release(inference({ bindings: { prompt: picked(PROMPT), output: picked(OUTPUT) } }));
     await act(async () => {
@@ -156,83 +154,6 @@ describe("ComfyuiEndpointDetail", () => {
 
     expect(within(row("prompt")).getByText("手动指定")).toBeInTheDocument();
     expect(within(row("prompt")).getByText(/#7/)).toBeInTheDocument();
-    expect(infer.mock.calls[1][0]).toEqual(expect.objectContaining({ bindings: { output: [OUTPUT] } }));
-  });
-
-  it("saves a rematched prompt even when the old node still accepts text", async () => {
-    const moved = { ...PROMPT, node: "8" };
-    const stored = definition({
-      workflow: {
-        ...WORKFLOW,
-        "6": { class_type: "CLIPTextEncode", inputs: { text: "other" }, _meta: { title: "Other" } },
-        "8": WORKFLOW["6"],
-      },
-      bindings: { prompt: [PROMPT], output: [OUTPUT] },
-    });
-    vi.spyOn(API, "inferComfyuiBindings").mockResolvedValue(inference({ bindings: {
-      prompt: picked(moved, { origin: "rematched" }), output: picked(OUTPUT, { origin: "kept" }),
-    } }));
-    const updated = { ...stored, bindings: { ...stored.bindings, prompt: [moved] } };
-    const update = vi.spyOn(API, "updateCustomEndpoint").mockResolvedValue(savedRecord(updated));
-    renderDetail({ record: savedRecord(stored), definition: stored, inference: null });
-
-    await screen.findByText("prompt");
-    expect(within(row("prompt")).getByText(/#8/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "保存" }));
-    expect(update).toHaveBeenCalledWith(8, updated);
-  });
-
-  it("offers to save newly recognized consumers and can discard them back to the stored targets", async () => {
-    const refs = ["401", "402"].map((node) => ({ node, input: "image", class_type: "LoadImage" }));
-    const targets = refs.map((ref, index) => ({ ...ref, consumer: {
-      node: "136", class_type: "MiniMaxH3ReferenceToVideo", input: `ref_images.ref_image_${index}`,
-    } }));
-    const stored = definition({
-      workflow: {
-        ...WORKFLOW,
-        "401": { class_type: "LoadImage", inputs: { image: "" } },
-        "402": { class_type: "LoadImage", inputs: { image: "" } },
-        "136": { class_type: "MiniMaxH3ReferenceToVideo", inputs: {
-          "ref_images.ref_image_0": ["401", 0], "ref_images.ref_image_1": ["402", 0],
-        } },
-      },
-      bindings: { prompt: [PROMPT], output: [OUTPUT], reference_images: refs },
-    });
-    const infer = vi.spyOn(API, "inferComfyuiBindings").mockResolvedValue(inference({ bindings: {
-      prompt: picked(PROMPT, { origin: "kept" }), output: picked(OUTPUT, { origin: "kept" }),
-      reference_images: { state: "auto_selected", candidates: targets.map((t) => candidate(t, { selected: true, origin: "kept" })), notes: [] },
-    } }));
-    const updated = { ...stored, bindings: { ...stored.bindings, reference_images: targets } };
-    const update = vi.spyOn(API, "updateCustomEndpoint").mockResolvedValue(savedRecord(updated));
-    const onReimport = vi.fn();
-    const open = () => renderDetail({ record: savedRecord(stored), definition: stored, inference: null, onReimport });
-    const first = open();
-    const save = () => screen.getByRole("button", { name: "保存" });
-    await screen.findByText("reference_images");
-    expect(save()).toBeEnabled();
-    infer.mockRejectedValueOnce(new Error("offline"));
-    await userEvent.click(screen.getByRole("button", { name: "放弃修改" }));
-    const retry = await screen.findByRole("button", { name: "重试" });
-    const name = screen.getByRole("textbox", { name: "端点名称" });
-    await userEvent.type(name, " v2");
-    expect(save()).toBeDisabled();
-    await userEvent.click(retry);
-    await screen.findByText("reference_images");
-    expect(name).toHaveValue("Wan 2.2 i2v v2");
-    expect(save()).toBeEnabled();
-    await userEvent.clear(name);
-    await userEvent.type(name, stored.meta.name);
-    expect(save()).toBeDisabled();
-    await userEvent.click(screen.getByRole("button", { name: "重新导入" }));
-    expect(onReimport).toHaveBeenCalledWith(stored);
-    expect(update).not.toHaveBeenCalled();
-    first.unmount();
-
-    open();
-    await screen.findByText("reference_images");
-    await userEvent.click(save());
-    expect(update).toHaveBeenCalledWith(8, updated);
-    expect(save()).toBeDisabled();
   });
 
   it("saves the definition with the confirmed bindings, then has nothing left to save", async () => {

@@ -1,0 +1,351 @@
+{
+  "method": "GET",
+  "path": "/api/v1/prompt-templates/text/reference_video_script_plan",
+  "status": 200,
+  "body": {
+    "template": {
+      "id": "text/reference_video_script_plan",
+      "category": "text",
+      "title": "参考生视频 · 单元拆分",
+      "description": "把源文拆分为参考生视频单元表，每个单元含时长、原文锚与引用语法正文。",
+      "stage": "script_plan",
+      "invoked_by": {
+        "kind": "agent_tool",
+        "name": "generate_script_plan"
+      },
+      "applies_to": {
+        "content_mode": [
+          "drama",
+          "narration"
+        ],
+        "generation_mode": [
+          "reference_video"
+        ],
+        "source_kind": [
+          "novel",
+          "screenplay"
+        ]
+      },
+      "slots": {
+        "source_kind": "源文类型；只有剧情演绎会取 screenplay",
+        "target_language": "输出语言",
+        "project_overview": "项目概述，键齐全的对象 {synopsis, genre, theme, world_setting}；缺值传 null",
+        "assets": "已登记资产，对象 {characters, scenes, props}，每项是 [{name, aliases, appearance}] 列表（尖括号已中和；衍生写作「本体/衍生」）",
+        "character_names": "角色候选引用名列表（含 本体/衍生）",
+        "scene_names": "场景候选引用名列表",
+        "prop_names": "道具候选引用名列表",
+        "novel_text": "逐字源文",
+        "episode_outline": "本集大纲，键齐全的对象 {title, story_beats, hook, next_episode_teaser}；无有效内容时传 null",
+        "next_episode_outline": "下集大纲，形状同上；无有效内容时传 null",
+        "episode": "当前集号",
+        "durations": "排序去重后的合法秒数档位，已格式化为文本",
+        "duration_tiers": "「参考图↔时长」两套档位，对象 {with_references, without_references, default_with_references_only, default_without_references_only}，档位已格式化为文本，后两项表示默认秒数只落在其中一套档位内；两套相同或型号未声明时传 null",
+        "default_duration": "默认秒数偏好；未设置时传 null",
+        "speech_rate": "口播语速（阅读单位 / 秒），已格式化为文本",
+        "speech_unit": "阅读单位量词（字 / 词）",
+        "max_duration": "单次生成的时长上限（秒）",
+        "max_reference_images": "单个视频单元的参考图上限；不限时传 null",
+        "max_speakers": "两桶相同时的单个视频单元说话人数上限；不约束或两桶不同时传 null",
+        "reference_max_speakers": "两桶不同时带可用参考图的视频单元的说话人数上限；不约束或两桶相同时传 null",
+        "text_max_speakers": "两桶不同时无可用参考图的视频单元的说话人数上限；不约束或两桶相同时传 null",
+        "episode_target_duration": "单集目标秒数；未设置时传 null",
+        "instructions": "附加指令正文；缺值传 null"
+      },
+      "protected": false,
+      "output_schema": "lib.script.script_models:ReferenceScriptPlanFlatDraft"
+    },
+    "source": "# 角色与任务\n\n{{ variant(\"text/reference_video_script_plan/task\", source_kind) }}\n每个 video_unit 对应**一次视频生成调用**，正文是一段连续的画面描述，一次生成完整覆盖它。\n本阶段定的是**结构与内容契约**：unit 边界、时长、台词落位、核心资产指认——用户会逐 unit 审阅确认这份契约。\n视觉编排（景别 / 构图 / 运镜扩写）由后续 prompt_authoring 以你的拆分为基底生成，本阶段不写。\n\n**输出语言**：所有字符串值必须使用 {{ target_language }}；JSON 键名保持英文。\n例外（逐字保留、不翻译）：`@[名称]` 中的资产名须逐字等于下方候选表中的登记名或 `new_assets` 里的称呼；`source_text` 须逐字复制源文。\n**结构约束**：字段 / 枚举 / 必填项由 response_schema 强制；本提示只解释**如何写好每个字段的内容**。\n\n# 上下文\n\n{{ partial(\"shared/overview_block\") }}\n\n{{ partial(\"shared/lists/asset_registry_blocks\") }}\n\n{{ variant(\"text/reference_video_script_plan/source_heading\", source_kind) }}\n\n<{{ source_kind }}>\n{{ novel_text }}\n</{{ source_kind }}>\n\n{% if episode_outline %}\n<episode_outline>\n{% if episode_outline.title %}\n标题：{{ episode_outline.title }}\n{% endif %}\n{{ partial(\"shared/lists/episode_outline_lines\", outline=episode_outline) }}\n</episode_outline>\n\n{% endif %}\n{% if next_episode_outline %}\n<next_episode_outline>\n{% if next_episode_outline.title %}\n标题：{{ next_episode_outline.title }}\n{% endif %}\n{{ partial(\"shared/lists/episode_outline_lines\", outline=next_episode_outline) }}\n</next_episode_outline>\n\n{% endif %}\n# 拆分规则\n\n当前正在生成第 {{ episode }} 集。请覆盖全部源文情节，按叙事顺序逐 unit 产出。\n\n- **unit 边界**：{{ variant(\"text/reference_video_script_plan/unit_rule\", source_kind) }}\n- **source_text**：该 unit 所依据的源文片段，**逐字复制**（可截断首尾，但中间不得删字、改写、翻译或概括）。\n  它是追溯锚，用于把生成结果对回原文；不逐字复制会被机械校验拒绝。\n- **时长决策序**（自上而下，高优先级是硬边界，低优先级在其内做优化）：\n  1. 硬约束：`duration_seconds` 是 unit 时长（一次生成调用一个时长），必须取支持档位（{{ durations }}）中的值。\n     叙事需要的时长放不下时，把该 unit 按叙事顺序重拆为多个 unit，**不得违约时长**。\n{% if duration_tiers %}\n     本型号下该档位还随「有无参考图」分两套，按该 unit **画面描述里有没有 `@` 资产引用**取用（台词记号 `@[角色]{台词}` 的说话人不计入——它不生成参考图，只驱动音色声明）：带 `@` 引用取（{{ duration_tiers.with_references }}），不带取（{{ duration_tiers.without_references }}）。服务端按该 unit 此刻**可用的参考图**定档：引用的资产还没有生成参考图时，该 unit 按不带引用的那套档位执行。两者取其一：要么改取该 unit 引用状态对应档位内的值，要么调整引用——把次要资产融入描述文字、不用 `@` 引用，从而适用不带引用的那套档位。\n{% endif %}\n  2. 台词下界：先估算该 unit 全部台词与画外音念完约需的秒数（口播语速约 {{ speech_rate }} {{ speech_unit }}/秒），\n     取**不低于**这个秒数的档位。这是单向下界——台词永不压进念不完的短档；无台词的 unit 没有此下界。\n     台词量超过最长档（{{ max_duration }} 秒）时把该 unit 拆开，不要把台词硬塞进一个 unit。\n  3. 默认偏好：{% if default_duration %}unit 默认取 {{ default_duration }} 秒{% if duration_tiers and duration_tiers.default_with_references_only %}（该默认值只落在带 `@` 引用的 unit 的档位内，另一种状态的 unit 按上面的硬约束取值）{% endif %}{% if duration_tiers and duration_tiers.default_without_references_only %}（该默认值只落在不带 `@` 引用的 unit 的档位内，另一种状态的 unit 按上面的硬约束取值）{% endif %}，叙事需要更长时可取更长档（偏好可被内容需要覆盖，硬约束不可）{% else %}按叙事需要从档位中取值，不强制默认值{% endif %}。\n  4. 打包效率：在 1-3 之内组织正文内容，{% if episode_target_duration %}按本集目标时长打包——{{ partial(\"shared/episode_target_duration_rule\") }}；单个 unit 在目标之内可长可短，不必贴近单次上限 {{ max_duration }} 秒，也{% else %}使 unit 时长贴近 {{ max_duration }} 秒；{% endif %}不要默认选最短 / 保守值。\n{% if max_reference_images %}\n- **references 上限**：一个 unit 的**画面描述里** `@` 引用的资产名（去重后）不超过 {{ max_reference_images }} 个（台词记号 `@[角色]{台词}` 的说话人不计入——它不生成参考图）；超出时把次要角色融入背景描述（不用 `@` 引用），不要压缩主体资产。\n{% endif %}\n{% if max_speakers %}\n- **参考音频上限**：一个视频单元的说话人数（按角色本体去重，衍生共享本体声音）不超过 {{ max_speakers }}；超出时按说话人拆分镜头，分到不同视频单元。角色未设参考音频时仍计入说话人数。\n{% endif %}\n{% if reference_max_speakers %}\n- **参考音频上限**：带可用参考图的视频单元的说话人数（按角色本体去重，衍生共享本体声音）不超过 {{ reference_max_speakers }}；超出时按说话人拆分镜头，分到不同视频单元。角色未设参考音频时仍计入说话人数。\n{% endif %}\n{% if text_max_speakers %}\n- **参考音频上限**：无可用参考图的视频单元的说话人数（按角色本体去重，衍生共享本体声音）不超过 {{ text_max_speakers }}；超出时按说话人拆分镜头，分到不同视频单元。角色未设参考音频时仍计入说话人数。\n{% endif %}\n\n# 正文书写语法\n\n{{ partial(\"shared/writing_syntax\") }}\n\n# 本阶段的正文写作指引\n\n- 画面描述聚焦当下瞬间的**可见动作**：谁做了什么、物件互动、环境动态；动词描述物理可观察动作\n  （伸手 / 转身 / 推门 / 投向），避免「陷入 / 回忆 / 意识到 / 决定」等内心动词。\n- 资产名逐字取自下列候选；候选里没有的写原文称呼，并列进 `new_assets`（见下文），台词记号的说话人同样如此：\n  - character: {{ partial(\"shared/asset_name_candidates\", names=character_names) }}\n  - scene: {{ partial(\"shared/asset_name_candidates\", names=scene_names) }}\n  - prop: {{ partial(\"shared/asset_name_candidates\", names=prop_names) }}\n{{ variant(\"text/reference_video_script_plan/dialogue_rule\", source_kind) }}\n- 每个 unit 的正文都要 `@` 引用它发生地的场景资产；地点切换到新 unit 时换成新地点的场景，\n  地点不变的连续 unit 逐条重复引用同一个场景（候选表里没有匹配的场景时才用文字写地点）。\n- 本阶段不写景别 / 构图 / 运镜（prompt_authoring 补），把叙事内容与动作过程写清楚即可。\n\n{{ partial(\"shared/new_assets_rule\") }}\n{% if instructions %}\n\n{{ partial(\"shared/additional_instructions\") }}\n{% endif %}\n",
+    "partials": [
+      {
+        "name": "text/reference_video_script_plan/task/novel",
+        "source": "你是一位视频单元架构师，本任务是把源文拆分为适配多模态参考生视频模型的 video_unit 表（script_plan 脚本规划）。",
+        "protected": false,
+        "referenced_by": [
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "text/reference_video_script_plan/task/screenplay",
+        "source": "你是一位视频单元架构师，本任务是从作者已写好的剧本中**提取**适配多模态参考生视频模型的 video_unit 表（script_plan 脚本规划）。\n这是成品剧本、不是待加工的素材：台词与画外音逐字照搬，作者的场次切分照用，只做提取、不做再创作。",
+        "protected": false,
+        "referenced_by": [
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "shared/overview_block",
+        "source": "<overview>\n{{ project_overview.synopsis or \"\" }}\n\n题材：{{ project_overview.genre or \"\" }}\n主题：{{ project_overview.theme or \"\" }}\n世界观：{{ project_overview.world_setting or \"\" }}\n</overview>",
+        "protected": true,
+        "referenced_by": [
+          "text/ad_storyboard_prompt_authoring",
+          "text/ad_storyboard_script",
+          "text/drama_prompt_authoring",
+          "text/narration_prompt_authoring",
+          "text/narration_script_plan",
+          "text/reference_video_prompt_authoring",
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "shared/lists/asset_registry_blocks",
+        "source": "<characters>\n{% for entry in assets.characters %}\n- {{ entry.name }}{% if entry.aliases %}（别名：{{ entry.aliases | join(\"、\") }}）{% endif %}{% if entry.appearance %}：{{ entry.appearance | indent(2, blank=True) }}{% endif %}\n\n{% else %}\n（暂无）\n{% endfor %}\n</characters>\n\n<scenes>\n{% for entry in assets.scenes %}\n- {{ entry.name }}{% if entry.aliases %}（别名：{{ entry.aliases | join(\"、\") }}）{% endif %}{% if entry.appearance %}：{{ entry.appearance | indent(2, blank=True) }}{% endif %}\n\n{% else %}\n（暂无）\n{% endfor %}\n</scenes>\n\n<props>\n{% for entry in assets.props %}\n- {{ entry.name }}{% if entry.aliases %}（别名：{{ entry.aliases | join(\"、\") }}）{% endif %}{% if entry.appearance %}：{{ entry.appearance | indent(2, blank=True) }}{% endif %}\n\n{% else %}\n（暂无）\n{% endfor %}\n</props>",
+        "protected": true,
+        "referenced_by": [
+          "text/ad_reference_video_script",
+          "text/ad_storyboard_script",
+          "text/drama_script_plan",
+          "text/narration_script_plan",
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "text/reference_video_script_plan/source_heading/novel",
+        "source": "## 小说原文",
+        "protected": false,
+        "referenced_by": [
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "text/reference_video_script_plan/source_heading/screenplay",
+        "source": "## 剧本原文",
+        "protected": false,
+        "referenced_by": [
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "shared/lists/episode_outline_lines",
+        "source": "{% if outline.story_beats %}\n故事节点：\n{% for beat in outline.story_beats %}\n- {{ beat }}\n{% endfor %}\n{% endif %}\n{% if outline.hook %}\n集尾钩子：{{ outline.hook }}\n{% endif %}\n{% if outline.next_episode_teaser %}\n下集预告语：{{ outline.next_episode_teaser }}\n{% endif %}",
+        "protected": false,
+        "referenced_by": [
+          "text/drama_script_plan",
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "text/reference_video_script_plan/unit_rule/novel",
+        "source": "每个 unit 对应一个连贯的视频生成片段——同一时间、同一地点、主体动作连续；\n  时间 / 空间 / 情节重大切换点开新 unit。",
+        "protected": false,
+        "referenced_by": [
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "text/reference_video_script_plan/unit_rule/screenplay",
+        "source": "每个 unit 对应一个连贯的视频生成片段——同一时间、同一地点、主体动作连续。\n  沿用剧本原有的场次划分：场次变更（地点 / 时间 / 场景切换）处必须新开 unit，不可将两个场次合并为同一个 unit；场次内部再按动作与时长细分。",
+        "protected": false,
+        "referenced_by": [
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "shared/episode_target_duration_rule",
+        "source": "本集成片目标时长约 {{ episode_target_duration }} 秒：据此决定本集的单元数与拆分粒度，让各单元时长合计向该目标靠拢。这是软目标、不是硬上限：不要靠注水 / 切碎凑满，也不要为压进目标删减必要情节",
+        "protected": false,
+        "referenced_by": [
+          "text/drama_script_plan",
+          "text/narration_script_plan",
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "shared/writing_syntax",
+        "source": "每个视频单元的正文是一段**自由书写的文本**，按行书写即可。\n\n记号只有三种，与输出语言无关，可出现在正文任意位置：\n\n1. `@[名称]`——引用一件登记资产（商品 / 角色 / 场景 / 道具），表示它出现在画面里。\n   名称逐字取自候选表，不要发明表外的名称。\n   角色带**衍生**（同一角色的另一套外观，候选表里写作 `本体/衍生`）时，按该 unit 的剧情状态选其一：\n   此刻穿着 / 处于该形态就写 `@[本体/衍生]`，回到候选表里本体那条描述的常态就写 `@[本体]`。\n2. `@[角色名]{台词内容}`——该角色说这句话。花括号 `{}` 里是逐字台词；角色名必须是已登记的\n   角色资产名。`@[名称]` 与 `{` 之间允许有空白或一个冒号，`@[李明]{…}`、`@[李明] {…}`、\n   `@[李明]：{…}` 三种写法等价。说话人位同样可写 `@[本体/衍生]{台词}`——声音仍绑本体，外观取衍生。\n3. `{台词内容}`——画外音（不指定说话人）。花括号前没有紧邻的 `@[名称]` 即为此形。\n   这类无归属旁白不下发视频模型，由 TTS / 后期配音承担；正文里照常写，它只是不进画面生成。\n\n台词记号紧跟它所对应的那句动作：写在同一行末尾（`@[李明] 推开门。@[李明]{我来了。}`）或紧接的下一行。\n一行可以有多个记号。不进画面参考图的只有台词记号里的说话人位；某个角色若全文只出现在说话人位上，\n它就只提供声音。写在记号之外的 `@[名称]` 照常进入画面参考图，与同一行有没有台词无关。\n\n结构标记不随输出语言变化：`@[]` 与花括号 `{}` 是解析器识别的语法记号，任何语言的项目都逐字\n保持这两个记号，只有记号之间的画面描述与台词内容用项目语言书写。\n\n硬性约束（违反即整份产出被拒）：\n\n- 花括号只用于台词与画外音，必须成对闭合、不嵌套、内容非空；\n  **画面描述里不得出现游离的 `{` 或 `}`**——没被识别成台词记号的花括号会原样进入画面描述。\n- 正文必须有画面描述，不能只有台词与画外音。\n- 语法记号一律半角：`@[名称]` 的方括号成对闭合且名称非空，台词的花括号写 `{}` 不写 `｛｝`。\n- 每个 `@[名称]` 都必须是候选表中已登记的资产名，台词的角色名同样如此。\n- 画面描述不写外貌 / 服装 / 场景陈设 / 色调光影——静态外观由参考图承担；\n  泛指群演（老人甲 / 村民若干）直接写进描述即可，不用 `@` 引用。\n\n场景引用（逐个视频单元判定，不是整份产出判一次）：\n\n- 每个视频单元的画面描述必须 `@` 引用该单元发生地的场景资产：没有引用时画面地点由模型自由决定，\n  室内外交替的相邻单元会各自发挥、对不上。\n- 相邻单元地点变化时，改引用新地点的场景资产。\n- 同一地点的连续单元**逐条重复引用**同一个场景资产，不能只在第一个单元写一次。\n- 只有候选表里没有匹配该地点的场景资产时，才改用文字描述地点；这种情况下同一地点的各单元\n  保持同一句地点描述。\n\n示例（一个视频单元的正文）：\n\n```\n@[李明] 推开 @[酒馆] 的木门，侧身跨过门槛。@[李明]{这地方比我想的还热闹。}\n他走向柜台，把 @[长剑] 横放在台面上，指节在剑鞘上叩了两下。\n{他知道，今晚不会太平。}\n```",
+        "protected": true,
+        "referenced_by": [
+          "text/ad_reference_video_prompt_authoring",
+          "text/ad_reference_video_script",
+          "text/reference_video_prompt_authoring",
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "shared/asset_name_candidates",
+        "source": "{% if names %}{{ names | join(\", \") }}{% else %}（暂无）{% endif %}",
+        "protected": false,
+        "referenced_by": [
+          "text/narration_script_plan",
+          "text/reference_video_prompt_authoring",
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "text/reference_video_script_plan/dialogue_rule/novel",
+        "source": "- 原文里的人物对白写成台词记号（`@[角色]{台词}`），旁白 / 心声写成画外音记号（`{台词}`），逐字保留原文措辞；\n  台词是内容契约的一部分，prompt_authoring 不会再改动它。",
+        "protected": false,
+        "referenced_by": [
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "text/reference_video_script_plan/dialogue_rule/screenplay",
+        "source": "- 作者写下的台词写成台词记号（`@[角色]{台词}`），画外音 / 旁白写成画外音记号（`{台词}`），**逐字照搬**：\n  不改写、不润色、不删减、不补写。泛指群演（老人甲 / 村民若干）不是登记角色，他们的台词写成画外音记号，\n  说话人写进画面描述。台词是内容契约的一部分，prompt_authoring 不会再改动它。\n- 运镜、景别、舞台提示里可见的动作转写为画面描述；排版符号（markdown、△、各类标签、表格、emoji）一律剥离。",
+        "protected": false,
+        "referenced_by": [
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "shared/new_assets_rule",
+        "source": "# 本集新增资产（new_assets）\n\n上方资产表列出全部已登记资产，括号里是别名。本集原文出场的资产，先对照表里的名字、别名与描述认人：认得出就直接引用登记名。认不出的角色 / 场景 / 道具，在引用处写原文称呼，并在 `new_assets` 里为它列一项；列进 `new_assets` 的称呼与登记名一样可以引用。同类同名的称呼只列一项，没有新增资产时写空数组 `[]`。\n\n每项写 `type`、`name`（引用处写的称呼）、`decision` 和一句 `reason`（依据，如「第 3 段首次出场，有台词」）。`decision` 取以下四种之一：\n\n- `register`：登记为新资产。`description` 依据原文写外观（角色写长相与服装，场景写空间与陈设，道具写形制与材质）；原文里的其他称呼写进 `aliases`；需要比称呼更正式的登记名时填 `asset_name`。\n- `merge`：已登记资产的另一种称呼（如「将军」指的是已登记的「裴与」）。`target` 填同类登记名，或本次另一项新增资产的称呼；确认后称呼记为该资产的别名。\n- `derivative`：仅限角色，指已登记角色的另一套外观（如少年时期、换装）。`target` 填本体登记名，`asset_name` 填衍生名（如「少年」），`description` 只写相对本体的变化。\n- `skip`：一次性出场、无需固定外观的人或物，只用文字描述，确认后不登记。\n\n`name` 与 `asset_name` 都是单个名字，衍生关系由 `target` 表达。已登记资产的描述保持原样，`merge` 与 `skip` 的 `description` 留空。",
+        "protected": false,
+        "referenced_by": [
+          "text/drama_script_plan",
+          "text/narration_script_plan",
+          "text/reference_video_script_plan"
+        ]
+      },
+      {
+        "name": "shared/additional_instructions",
+        "source": "# 附加指令\n{{ instructions }}",
+        "protected": true,
+        "referenced_by": [
+          "text/ad_reference_video_prompt_authoring",
+          "text/ad_reference_video_script",
+          "text/ad_storyboard_prompt_authoring",
+          "text/ad_storyboard_script",
+          "text/drama_prompt_authoring",
+          "text/drama_script_plan",
+          "text/narration_prompt_authoring",
+          "text/narration_script_plan",
+          "text/reference_video_prompt_authoring",
+          "text/reference_video_script_plan"
+        ]
+      }
+    ],
+    "output_schema": {
+      "$defs": {
+        "PlanNewAsset": {
+          "additionalProperties": false,
+          "description": "脚本规划带出的一项本集新增资产与它的处理决定（见 ``docs/adr/0092``）。\n\n规划条目里的引用一律写 ``name``，确认时按决定改写：``register`` 登记为新资产，``merge`` 归到\n``target``（已登记的同类资产或本集另一项新增资产）并把 ``name`` 记为别名，``derivative`` 登记为\n``target`` 角色的衍生，``skip`` 不登记、只用文字描述。处理决定由 :mod:`lib.script.plan_new_assets` 解析。",
+          "properties": {
+            "type": {
+              "description": "资产类型：character / scene / prop",
+              "enum": [
+                "character",
+                "scene",
+                "prop"
+              ],
+              "title": "Type",
+              "type": "string"
+            },
+            "name": {
+              "description": "本集规划的引用里写的称呼，不含「/」",
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            },
+            "decision": {
+              "description": "处理决定：register 登记为新资产 / merge 归到已有资产 / derivative 登记为角色衍生 / skip 不登记",
+              "enum": [
+                "register",
+                "merge",
+                "derivative",
+                "skip"
+              ],
+              "title": "Decision",
+              "type": "string"
+            },
+            "reason": {
+              "description": "一句话依据",
+              "title": "Reason",
+              "type": "string"
+            },
+            "description": {
+              "default": "",
+              "description": "register：视觉外观描述；derivative：相对本体的外观变化；其余留空",
+              "title": "Description",
+              "type": "string"
+            },
+            "aliases": {
+              "description": "register：原文中的其他称呼；其余留空",
+              "items": {
+                "type": "string"
+              },
+              "title": "Aliases",
+              "type": "array"
+            },
+            "target": {
+              "default": "",
+              "description": "merge：归入的同类资产名；derivative：本体角色名；其余留空",
+              "title": "Target",
+              "type": "string"
+            },
+            "asset_name": {
+              "default": "",
+              "description": "register：登记名；derivative：衍生名；留空即取 name",
+              "title": "Asset Name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "decision",
+            "reason"
+          ],
+          "title": "PlanNewAsset",
+          "type": "object"
+        },
+        "ReferenceScriptPlanFlatUnit": {
+          "additionalProperties": false,
+          "description": "参考生视频扁平单元的公共字段。",
+          "properties": {
+            "duration_seconds": {
+              "description": "该单元时长（秒）",
+              "maximum": 300,
+              "minimum": 1,
+              "title": "Duration Seconds",
+              "type": "integer"
+            },
+            "source_text": {
+              "description": "该单元所依据的小说原文逐字摘录（不转述、不翻译）",
+              "minLength": 1,
+              "title": "Source Text",
+              "type": "string"
+            },
+            "text": {
+              "description": "该单元的引用语法正文：画面描述 + 行内的台词 / 画外音记号",
+              "minLength": 1,
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "duration_seconds",
+            "source_text",
+            "text"
+          ],
+          "title": "ReferenceScriptPlanFlatUnit",
+          "type": "object"
+        }
+      },
+      "description": "script_plan 的 LLM 产出顶层形状。",
+      "properties": {
+        "units": {
+          "description": "按叙事顺序排列的 unit 列表",
+          "items": {
+            "$ref": "#/$defs/ReferenceScriptPlanFlatUnit"
+          },
+          "minItems": 1,
+          "title": "Units",
+          "type": "array"
+        },
+        "new_assets": {
+          "description": "本集规划引用的、尚未登记的角色 / 场景 / 道具及其处理决定",
+          "items": {
+            "$ref": "#/$defs/PlanNewAsset"
+          },
+          "title": "New Assets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "units"
+      ],
+      "title": "ReferenceScriptPlanFlatDraft",
+      "type": "object"
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { FormHeading } from "@/components/shared/page-shell/FormSurface";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearch } from "wouter";
 import { useTranslation } from "react-i18next";
@@ -219,7 +220,7 @@ export function MarketSection() {
 
   return (
     <div className="flex flex-col gap-6">
-      <h2 className="text-lg font-medium">{t("market_section_title")}</h2>
+      <FormHeading className="text-lg font-medium">{t("market_section_title")}</FormHeading>
 
       {officialEnabled && official?.notice_seen === false && (
         <OfficialServiceNotice

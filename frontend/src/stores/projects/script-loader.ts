@@ -2,6 +2,7 @@ import type { StoreApi } from "zustand";
 import { API } from "@/api";
 import { ApiRequestError } from "@/api/errors";
 import i18n from "@/i18n";
+import { isDemoProject } from "@/onboarding/demo-project";
 import type { ProjectData } from "@/types";
 import { errMsg } from "@/utils/async";
 import { useAppStore } from "../app-store";
@@ -125,7 +126,7 @@ export function createEpisodeScriptLoader(deps: {
     options: LoadEpisodeScriptOptions = {},
   ): Promise<RefreshProjectResult> => {
     const scriptFile = normalizeScriptFile(rawScriptFile);
-    if (!projectName || !scriptFile) return "cancelled";
+    if (!projectName || !scriptFile || isDemoProject(projectName)) return "cancelled";
 
     const current = get();
     const active = current.activeEpisodeScript;
@@ -148,14 +149,13 @@ export function createEpisodeScriptLoader(deps: {
 
     const { signal, generation } = rotateScriptScope();
     const keepExisting = sameTarget && scriptFile in current.currentScripts;
-    const background = options.background && keepExisting && active.status === "ready";
     set((s) => ({
       currentScripts: keepExisting ? s.currentScripts : {},
       activeEpisodeScript: {
         projectName,
         episode,
         scriptFile,
-        status: background ? "ready" : "loading",
+        status: "loading",
         revision: keepExisting ? s.activeEpisodeScript.revision : null,
         error: null,
         generation,
@@ -281,7 +281,7 @@ export function createEpisodeScriptLoader(deps: {
           return "cancelled";
         }
         const message = err instanceof Error ? err.message : String(err);
-        if (!background || isNotFoundError(err)) set((s) => ({
+        set((s) => ({
           currentScripts: {},
           activeEpisodeScript: {
             ...s.activeEpisodeScript,
@@ -331,6 +331,9 @@ export function createEpisodeScriptLoader(deps: {
   };
 
   const clearActiveEpisodeScript = () => {
+    const active = get().activeEpisodeScript;
+    if (active.projectName && isDemoProject(active.projectName)) return;
+    if (isDemoProject(get().currentProjectName)) return;
     rotateScriptScope();
     set((s) => ({
       currentScripts: {},

@@ -1,3 +1,5 @@
+import { FormHeading } from "@/components/shared/page-shell/FormSurface";
+import {CCImport} from "@/components/shorts/CCImport";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -209,15 +211,16 @@ export function McpServersSection({ scope = "instance", scopeId = "" }: McpServe
     <section aria-labelledby="mcp-servers-title" className="flex flex-col gap-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h2 id="mcp-servers-title" className="text-lg font-medium">
+          <FormHeading id="mcp-servers-title" className="text-lg font-medium">
             {isProjectScope ? t("dashboard:mcp_project_title") : t("dashboard:settings_mcp_servers")}
-          </h2>
+          </FormHeading>
           <p className="text-sm text-muted-foreground">
             {isProjectScope ? t("dashboard:mcp_project_desc") : t("dashboard:mcp_section_desc")}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {!isProjectScope&&<CCImport kind="mcp" refresh={()=>{void loadServers()}} existing={servers.map(row=>row.name)}/>}
           <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
             <Download aria-hidden data-icon="inline-start" />
             {t("dashboard:mcp_import_button")}

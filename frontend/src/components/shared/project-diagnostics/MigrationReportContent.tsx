@@ -49,22 +49,6 @@ function adjustmentText(t: TFunction, item: WorkflowMigrationAdjustment, episode
           });
     case "history_conflict_preserved":
       return t("dashboard:migration_adjustment_history_conflict_preserved");
-    case "source_original_preserved":
-      return t("dashboard:migration_adjustment_source_original_preserved", { file: item.file ?? "" });
-    case "source_unresolved":
-      return item.episode === null
-        ? t("dashboard:migration_adjustment_split_unresolved", { file: item.file ?? "" })
-        : t("dashboard:migration_adjustment_source_unresolved", { episode });
-    case "timeline_range_unknown":
-      return t("dashboard:migration_adjustment_timeline_range_unknown", { episode, name: params.name, revision: params.revision, clips: params.clips });
-    case "timeline_revisions_split":
-      return t("dashboard:migration_adjustment_timeline_revisions_split", { episode, name: params.name, total: params.count });
-    case "grid_per_batch":
-      return t("dashboard:migration_adjustment_grid_per_batch");
-    case "prompt_original_preserved":
-      return t("dashboard:migration_adjustment_prompt_original_preserved", { file: item.file ?? "" });
-    case "script_plan_discarded":
-      return t("dashboard:migration_adjustment_script_plan_discarded", { episode, file: item.file ?? "" });
     case "retired_draft_trashed":
       return t("dashboard:migration_adjustment_retired_draft_trashed", { episode, file: item.file ?? "" });
     case "draft_name_conflict_resolved":
@@ -180,6 +164,7 @@ export function MigrationReportContent({
       {report.adjusted.length > 0 && (
         <Section icon={Wrench} tone="text-primary" title={t("migration_report_adjusted")} count={report.adjusted.length}>
           {report.adjusted.map((item, index) => (
+            // react-doctor-disable-next-line react-doctor/no-array-index-as-key -- 迁移报告的只读列表，同一代码与文件可出现多条且无唯一标识；条目不带状态，界面不重排也不筛选
             <li key={`${item.code}-${item.file ?? ""}-${index}`} className={ITEM}>
               <p className="wrap-break-word">{adjustmentText(t, item, episodes)}</p>
               {item.backup && (

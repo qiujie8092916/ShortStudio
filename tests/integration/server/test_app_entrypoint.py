@@ -64,26 +64,29 @@ def test_direct_python_server_app_py_starts_and_serves_health(tmp_path: Path) ->
         }
     )
 
-    proc = subprocess.Popen(
-        [sys.executable, "server/app.py"],
-        cwd=PROJECT_ROOT,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        start_new_session=os.name != "nt",
-    )
+    # A busy startup can fill an unread pipe before the health endpoint is bound.
+    log = tmp_path / "entrypoint.log"
+    with log.open("w", encoding="utf-8") as output:
+        proc = subprocess.Popen(
+            [sys.executable, "server/app.py"],
+            cwd=PROJECT_ROOT,
+            env=env,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            start_new_session=os.name != "nt",
+        )
+
     url = f"http://127.0.0.1:{port}/health"
     deadline = time.monotonic() + 45.0
     ready = False
     try:
         while time.monotonic() < deadline:
             if proc.poll() is not None:
-                stdout, stderr = proc.communicate(timeout=5)
                 pytest.fail(
                     f"`python server/app.py` exited prematurely with code {proc.returncode}\n"
-                    f"stdout:\n{stdout}\nstderr:\n{stderr}"
+                    + log.read_text(encoding="utf-8", errors="replace")
                 )
             try:
                 with urllib.request.urlopen(url, timeout=1.0) as resp:
@@ -95,4 +98,4 @@ def test_direct_python_server_app_py_starts_and_serves_health(tmp_path: Path) ->
     finally:
         _terminate_process_tree(proc)
 
-    assert ready, f"`python server/app.py` did not serve 200 on {url} within 45s"
+    assert ready, f"Server did not serve 200 on {url} within 45s\n" + log.read_text(encoding="utf-8", errors="replace")

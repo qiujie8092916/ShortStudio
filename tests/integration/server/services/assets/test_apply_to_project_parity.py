@@ -62,6 +62,7 @@ async def parity_env(
     queue = GenerationQueue(project_manager=pm, session_factory=file_db_factory)
     services = Services(
         projects=pm,
+        workflow_planner=Services.defaults(pm).workflow_planner,
         capabilities=Services.defaults(pm).capabilities,
         queue=queue,
         sessions=file_db_factory,

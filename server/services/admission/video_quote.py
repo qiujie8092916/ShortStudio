@@ -14,6 +14,7 @@ from enum import StrEnum
 from lib.db import async_session_factory
 from lib.generation.batch_admission import (
     DURATION_CONFIRMATION_CODE,
+    REFERENCE_OVERFLOW_CODE,
     BatchAdmission,
     UnitAdmissionTicket,
 )
@@ -22,7 +23,7 @@ from lib.generation.video_request_facts import (
     VideoRequestCostFacts,
     VideoRequestFacts,
     VideoRequestFactsFailure,
-    storyboard_duration_failure,
+    end_frame_duration_failure,
 )
 from server.services.admission.cost_estimation import quote_video_request
 
@@ -45,8 +46,6 @@ class VideoUnitQuote:
     request_duration_seconds: int | None = None
     cost: Mapping[str, object] | None = None
     problems: tuple[GenerationProblem, ...] = ()
-    confirmation_required: bool = False
-    redo: bool = False
 
     @property
     def priced_cost(self) -> tuple[float, str] | None:
@@ -97,10 +96,12 @@ class VideoQuoteSheet:
 
     @property
     def submittable(self) -> bool:
-        """确认档位后可提交合格目标，或全部复用。"""
+        """带上确认档位正式提交时整批能入队。"""
 
-        return any(unit.outcome is VideoQuoteOutcome.GENERATE for unit in self.units) or not any(
-            unit.outcome is VideoQuoteOutcome.BLOCKED for unit in self.units
+        blocked = [unit for unit in self.units if unit.outcome is VideoQuoteOutcome.BLOCKED]
+        return not blocked or (
+            any(unit.outcome is VideoQuoteOutcome.GENERATE for unit in self.units)
+            and all(all(problem.code == REFERENCE_OVERFLOW_CODE for problem in unit.problems) for unit in blocked)
         )
 
     @property
@@ -238,7 +239,6 @@ def quote_sheet(
                 request_duration_seconds=request_duration,
                 cost=cost,
                 problems=problems,
-                confirmation_required=ticket.confirmation_only,
             )
         )
     return VideoQuoteSheet(units=tuple(units))
@@ -260,7 +260,7 @@ async def quote_storyboard_video_units(
     for unit_id, value in durations.items():
         facts = facts_by_unit[unit_id]
         duration = _positive_seconds(value)
-        if not isinstance(facts, VideoRequestFacts) or duration is None or storyboard_duration_failure(facts, duration):
+        if not isinstance(facts, VideoRequestFacts) or duration is None or end_frame_duration_failure(facts, duration):
             costs[unit_id] = None
             continue
         quote = await quote_video_request(

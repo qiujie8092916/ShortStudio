@@ -1,34 +1,22 @@
-"""视频准入、逐目标提交和调用方隔离。"""
+"""generate_videos 的整批准入：全有或全无、逐单元结论与按调用方隔离的在途任务。"""
 
-from dataclasses import replace
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from hypothesis import example, given
-from hypothesis import strategies as st
 
 from lib.db.models.user import User
-from lib.edit_timeline import EditTimelineService, RevisionAuthor
-from lib.generation.generation_queue import GenerationQueue
-from lib.infra.async_thread import run_sync_transaction
 from server.services.runtime import ToolOutcome
 from tests.factories import make_video_request_facts
-from tests.fakes import bind_session_factory, use_reference_projection
+from tests.fakes import use_reference_projection
 from tests.integration.server.agent_tool_support import (
     ToolHarness,
-    fake_caps_resolver,
     fake_reference_projection,
+    read_generation_result,
     reference_video_script,
-    run_declared_tool,
     run_generate_videos,
-    session_mcp_client,
     use_reference_route,
 )
-from tests.invariant_profiles import io_property_settings
 
 
 @pytest.fixture(autouse=True)
@@ -50,10 +38,11 @@ def _admission_codes(out: ToolOutcome[Any]) -> dict[str, list[str]]:
     }
 
 
-async def test_video_batch_submits_free_targets_while_reporting_occupied_targets(
-    fake_ctx: ToolHarness, concurrent_session_factory
+async def test_generate_videos_episode_scope_batch_is_all_or_nothing_when_a_unit_is_occupied(
+    idle_fake_ctx: ToolHarness, concurrent_session_factory
 ) -> None:
-    """只在当前用户内去重，输入冲突不阻止其他目标。"""
+    """在途任务冲突拦下整批：一个都不入队，其余 unit 报告自己是被谁扣下的。"""
+    fake_ctx = idle_fake_ctx
     fake_ctx.pm.script_payload["segments"] = [
         {"segment_id": "E1S01", "novel_text": "第一段旁白。", "video_prompt": "第一镜"},
         {"segment_id": "E1S02", "novel_text": "第二段旁白。", "video_prompt": "第二镜"},
@@ -69,7 +58,9 @@ async def test_video_batch_submits_free_targets_while_reporting_occupied_targets
     async with concurrent_session_factory() as session:
         session.add(User(id="tenant-user", username="tenant-user"))
         await session.commit()
-    fake_ctx.caller = replace(fake_ctx.caller, user_id="tenant-user", batch_waiter=None)
+    from dataclasses import replace
+
+    fake_ctx.caller = replace(fake_ctx.caller, user_id="tenant-user")
     other_user = await fake_ctx.queue.enqueue_task(
         project_name="demo",
         task_type="video",
@@ -103,7 +94,11 @@ async def test_video_batch_submits_free_targets_while_reporting_occupied_targets
     assert other_task["user_id"] == "default"
     assert occupied_task is not None
     assert occupied_task["user_id"] == "tenant-user"
-    assert {m.unit_id: m.receipt for m in out.value.members} == {"E1S01": "submitted", "E1S02": "conflict"}
+    result = read_generation_result(out)
+    assert sorted(result.blocked) == ["E1S01", "E1S02"]
+    codes = {item.unit_id: item.problem.code for item in result.items if item.problem is not None}
+    assert codes["E1S02"] == "generation_active_task_conflict"
+    assert codes["E1S01"] == "generation_batch_admission_withheld"
 
 
 _WEB_SCRIPT_FILE = "scripts/episode_1.json"
@@ -121,32 +116,35 @@ def _enqueue_reference_video_as_web(fake_ctx: ToolHarness) -> Any:
     )
 
 
-async def test_submit_generation_waiting_for_duration_confirmation_is_not_an_error(fake_ctx, monkeypatch):
+async def test_generate_reference_videos_refuses_a_unit_the_web_route_already_queued(
+    idle_fake_ctx: ToolHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Web 先入队同一单元：Agent 整集生成在准入处被「已在队列中」拦下，不再入队计费。"""
+    fake_ctx = idle_fake_ctx
+    use_reference_projection(monkeypatch, fake_reference_projection())
     use_reference_route(fake_ctx)
     fake_ctx.pm.script_payload = reference_video_script()
-    use_reference_projection(monkeypatch, fake_reference_projection(slot_for=lambda *_: SimpleNamespace(seconds=8)))
-    async with session_mcp_client(
-        project_name=fake_ctx.project_name, data_root=fake_ctx.data_root, services_factory=lambda _: fake_ctx.services
-    ) as session:
-        request = {"scope": "single", "action": "video", "episode_id": 1, "unit_ids": ["E1U1"]}
-        quote = await session.call_tool("estimate_generation", request)
-        assert not (fake_ctx.project_path / "reference_videos").exists()
-        assert quote.structured_content["targets"] == []
-        assert quote.structured_content["skipped"][0]["request_duration_seconds"] == 8
-        confirmed = await session.call_tool(
-            "estimate_generation", {**request, "confirmed_request_durations": {"E1U1": 8}}
-        )
-        assert confirmed.structured_content["targets"] == [{"unit_id": "E1U1", "kind": "new"}]
-        pending = await session.call_tool("submit_generation", request)
-    assert not pending.is_error
-    assert pending.structured_content["batch_admission"]["decision"] == "confirmation_required"
-    assert pending.structured_content["generation_batch"]["members"][0]["task_id"] is None
+    queued = await _enqueue_reference_video_as_web(fake_ctx)
+    enqueue = AsyncMock(return_value=([], []))
+
+    out = await run_generate_videos(fake_ctx, _EPISODE_1, batch_waiter=enqueue)
+
+    enqueue.assert_not_awaited()
+    result = read_generation_result(out)
+    assert result.blocked == ["E1U1"]
+    codes = {item.unit_id: item.problem.code for item in result.items if item.problem is not None}
+    assert codes["E1U1"] == "generation_active_task_conflict"
+    active = await fake_ctx.queue.get_active_tasks_for_resources(
+        project_name="demo", task_type="reference_video", resource_ids=["E1U1"], script_file="episode_1.json"
+    )
+    assert [task["task_id"] for task in active] == [queued["task_id"]]
 
 
 async def test_web_route_enqueue_dedupes_to_the_task_the_agent_tool_already_queued(
-    fake_ctx: ToolHarness, monkeypatch: pytest.MonkeyPatch
+    idle_fake_ctx: ToolHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Agent 先入队同一单元：Web 路由随后的入队落在同一个任务上，只产生一个任务。"""
+    fake_ctx = idle_fake_ctx
     use_reference_projection(monkeypatch, fake_reference_projection())
     use_reference_route(fake_ctx)
     fake_ctx.pm.script_payload = reference_video_script()
@@ -175,34 +173,63 @@ async def test_web_route_enqueue_dedupes_to_the_task_the_agent_tool_already_queu
     assert web["task_id"] == agent_task_ids[0]
 
 
-@pytest.mark.parametrize(
-    ("changes", "code"),
-    [
-        ({"video_clip": _UNREADABLE_CLIP}, "generation_artifact_state_unavailable"),
-        ({"characters_in_segment": ["无名氏"]}, "reference_asset_unregistered"),
-    ],
-)
-async def test_one_unusable_target_does_not_withhold_the_other_video(fake_ctx: ToolHarness, changes, code):
-    fake_ctx.caller = replace(fake_ctx.caller, batch_waiter=None)
-    image = "storyboards/scene_E1S02.png"
+async def test_generate_videos_all_scope_creates_zero_tasks_when_one_artifact_state_is_unreadable(
+    fake_ctx: ToolHarness,
+) -> None:
+    """产物状态读不出的场景属于这次请求：它带着自己的问题进准入，整批停下，健康的场景不入队计费。"""
     fake_ctx.pm.script_payload["segments"].append(
         {
             "segment_id": "E1S02",
             "image_prompt": "山道清晨",
             "novel_text": "清晨的山道上落着薄雾。",
-            "video_prompt": "镜头推近",
+            "video_prompt": {"action": "镜头推近", "camera_motion": "Push", "ambiance_audio": "鸟鸣"},
             "duration_seconds": 4,
-            "characters_in_segment": changes.get("characters_in_segment", []),
-            "generated_assets": {"storyboard_image": image, "video_clip": changes.get("video_clip")},
+            "generated_assets": {"storyboard_image": "storyboards/scene_E1S02.png", "video_clip": _UNREADABLE_CLIP},
         }
     )
     (fake_ctx.project_path / "storyboards").mkdir(parents=True, exist_ok=True)
-    (fake_ctx.project_path / image).write_bytes(b"png")
-    out = await run_generate_videos(fake_ctx, _ALL)
-    members = {m.unit_id: m for m in out.value.members}
-    assert members["E1S01"].task_id
-    assert members["E1S02"].problem.code == code
-    assert members["E1S02"].task_id is None
+    (fake_ctx.project_path / "storyboards" / "scene_E1S02.png").write_bytes(b"\x89PNG")
+    enqueue = AsyncMock(return_value=([], []))
+
+    out = await run_generate_videos(fake_ctx, _ALL, batch_waiter=enqueue)
+
+    assert out.value["batch_admission"]["decision"] == "blocked"
+    enqueue.assert_not_awaited()
+    codes = _admission_codes(out)
+    assert codes["E1S02"] == ["generation_artifact_state_unavailable"]
+    assert codes["E1S01"] == ["generation_batch_admission_withheld"]
+
+
+async def test_generate_videos_all_scope_blocks_a_reference_gap_and_withholds_the_batch(
+    fake_ctx: ToolHarness,
+) -> None:
+    """图生视频的整批准入与单条提交同判：引用有缺口的场景阻断，整批一个都不入队。"""
+
+    fake_ctx.pm.script_payload["segments"].append(
+        {
+            "segment_id": "E1S02",
+            "image_prompt": "山道清晨",
+            "novel_text": "清晨的山道上落着薄雾。",
+            "video_prompt": {"action": "镜头推近", "camera_motion": "Push", "ambiance_audio": "鸟鸣"},
+            "duration_seconds": 4,
+            "characters_in_segment": ["无名氏"],
+            "generated_assets": {"storyboard_image": "storyboards/scene_E1S02.png"},
+        }
+    )
+    (fake_ctx.project_path / "storyboards").mkdir(parents=True, exist_ok=True)
+    (fake_ctx.project_path / "storyboards" / "scene_E1S02.png").write_bytes(b"\x89PNG")
+
+    enqueue = AsyncMock(return_value=([], []))
+
+    out = await run_generate_videos(fake_ctx, _ALL, batch_waiter=enqueue)
+
+    assert out.value["batch_admission"]["decision"] == "blocked"
+    enqueue.assert_not_awaited()
+    units = {unit["unit_id"]: unit for unit in out.value["batch_admission"]["units"]}
+    assert [problem["code"] for problem in units["E1S02"]["problems"]] == ["reference_asset_unregistered"]
+    assert units["E1S02"]["problems"][0]["action"] == "generate_dependency"
+    assert units["E1S02"]["problems"][0]["params"]["missing_text"] == "无名氏"
+    assert [problem["code"] for problem in units["E1S01"]["problems"]] == ["generation_batch_admission_withheld"]
 
 
 async def test_generate_reference_episode_refuses_a_non_scalar_unit_id(
@@ -301,188 +328,3 @@ async def test_generate_storyboard_videos_blocks_pending_authoring_even_with_non
     assert submit.value["batch_admission"]["decision"] == "blocked"
     assert _admission_codes(submit) == {"E1S01": ["script_prompt_pending"]}
     enqueue.assert_not_awaited()
-
-
-def _select_remote_and_evict(root: Path, unit_id: str, *, seconds: float | None = None) -> None:
-    from lib.artifacts.sqlite_history import SQLiteHistory
-    from lib.material.storage import ObjectLocator
-    from lib.project.resource_paths import resource_relative_path
-    from tests.factories import add_typed_video_version, make_test_video
-
-    history = SQLiteHistory(root)
-    if not history.is_enabled():
-        history.create({})
-    if seconds is None:
-        add_typed_video_version(root, "videos", unit_id)
-    else:
-        source = root / "sample.mp4"
-        make_test_video(source, duration_sec=seconds)
-        add_typed_video_version(root, "videos", unit_id, content=source.read_bytes())
-    records = history.resources([("videos", unit_id)])
-    record = records["videos"][unit_id]["versions"][-1]
-    record["storage"] = ObjectLocator(1, "bucket", "video.mp4").to_record()
-    history.save(records)
-    (root / record["file"]).unlink()
-    (root / resource_relative_path("videos", unit_id)).unlink()
-
-
-@pytest.mark.parametrize("phase", ["sources", "enqueue", "remote", "mixed_wait"])
-async def test_export_does_not_enqueue_a_resolved_gap(fake_ctx, monkeypatch, phase):
-    from lib.edit_timeline import service
-    from lib.edit_timeline.operations import DeleteClip
-    from lib.project.project_manager import ProjectManager
-
-    ids = ["E1S01"]
-    if phase == "mixed_wait":
-        ids.append("E1S02")
-        fake_ctx.pm.script_payload["segments"].append({"segment_id": "E1S02", "duration_seconds": 4})
-        await fake_ctx.queue.acquire_or_renew_worker_lease(name="default", owner_id="worker", ttl_seconds=60)
-    else:
-        fake_ctx.caller = replace(fake_ctx.caller, batch_waiter=None)
-    fake_ctx.pm.mirror_to_disk()
-    fake_ctx.pm = ProjectManager(fake_ctx.data_root)
-    timelines = EditTimelineService(fake_ctx.pm)
-    author = RevisionAuthor(kind="creator", user_id="default")
-    view = await timelines.create_from_script("demo", episode=1, name="初剪", author=author)
-    owner, method = (service, "load_episode_sources") if phase == "sources" else (fake_ctx.queue, "enqueue_task")
-    original = getattr(owner, method)
-    project_path = fake_ctx.project_path
-    if phase == "mixed_wait":
-        await run_sync_transaction(_select_remote_and_evict, project_path, "E1S02", seconds=7)
-
-    async def resolve_gap(*args, **kwargs):
-        monkeypatch.setattr(owner, method, original)
-        if phase in {"remote", "mixed_wait"}:
-            await run_sync_transaction(_select_remote_and_evict, project_path, "E1S01")
-            return await original(*args, **kwargs)
-        await timelines.edit(
-            "demo",
-            view.timeline.id,
-            base_revision=1,
-            summary="删片",
-            operations=[DeleteClip(op="delete", clip="c1")],
-            author=author,
-        )
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(owner, method, resolve_gap)
-    outcome = await run_declared_tool(
-        "submit_generation",
-        fake_ctx,
-        {"scope": "export", "action": "video", "timeline_id": view.timeline.id, "revision": 1, "unit_ids": ids},
-    )
-    assert (await fake_ctx.queue.list_tasks(project_name="demo"))["items"] == []
-    if phase == "mixed_wait":
-        result = outcome.value["generation_result"]
-        assert result.requested == []
-        assert sorted((s.unit_id, s.reason) for s in result.skipped) == [(key, "no_longer_missing") for key in ids]
-        batch = await fake_ctx.queue.get_generation_batch(project_name="demo", batch_id=outcome.value["batch_id"])
-        assert batch.generation_result == result
-    elif phase == "remote":
-        assert outcome.problem is None
-        assert outcome.value.counts.failed == 0
-        assert outcome.value.done
-        assert outcome.value.members == []
-        batch = outcome.value.model_dump()
-        assert [(item["unit_id"], item["reason"]) for item in batch["skipped"]] == [("E1S01", "no_longer_missing")]
-        assert batch["generation_result"]["skipped"] == batch["skipped"]
-        assert batch["terminal_payload"]["generation_result"]["skipped"] == batch["skipped"]
-    else:
-        assert outcome.problem is not None
-        assert outcome.problem.code == "edit_timeline_revision_conflict"
-
-
-_EXPORT_UNITS = ("E1S01", "E1S02", "E1S03")
-
-
-@pytest.mark.invariant
-@io_property_settings()
-@given(
-    confirmed=st.lists(st.sampled_from((*_EXPORT_UNITS, "E1S99")), min_size=1, max_size=4),
-    remote=st.sampled_from(_EXPORT_UNITS),
-    stale=st.booleans(),
-    seconds=st.sampled_from([7, 0.45, None]),
-)
-@example(confirmed=["E1S01", "E1S02", "E1S02"], remote="E1S01", stale=False, seconds=7)
-@example(confirmed=["E1S01"], remote="E1S01", stale=False, seconds=7)
-@example(confirmed=["E1S01", "E1S01"], remote="E1S01", stale=False, seconds=0.45)
-@example(confirmed=["E1S01", "E1S02"], remote="E1S01", stale=False, seconds=None)
-@example(confirmed=["E1S02"], remote="E1S01", stale=True, seconds=7)
-@example(confirmed=["E1S99", "E1S99"], remote="E1S01", stale=False, seconds=7)
-@example(confirmed=["E1S99", "E1S02", "E1S98", "E1S01"], remote="E1S01", stale=False, seconds=7)
-async def test_export_queues_only_confirmed_missing_videos_at_the_current_revision(
-    example_database, confirmed, remote, stale, seconds
-):
-    from lib.edit_timeline.operations import SetHold
-    from tests.integration.server.services.tasks.generation_tasks_support import (
-        seed_current_storyboard,
-        seed_real_task_project,
-    )
-
-    with TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as patch:
-        root = Path(directory)
-        segments = [
-            {"segment_id": key, "novel_text": "风起", "video_prompt": "推近", "duration_seconds": 4}
-            for key in _EXPORT_UNITS
-        ]
-        pm, path = seed_real_task_project(
-            root, script={"episode": 1, "content_mode": "narration", "segments": segments}
-        )
-        for key in _EXPORT_UNITS:
-            (path / f"storyboards/scene_{key}.png").write_bytes(b"png")
-            seed_current_storyboard(path, key)
-        async with example_database(root / "queue.db") as sessions:
-            bind_session_factory(patch, sessions)
-            queue = GenerationQueue(session_factory=sessions, project_manager=pm)
-            ctx = ToolHarness("demo", root, pm, queue=queue, config_resolver=fake_caps_resolver())
-            ctx.caller = replace(ctx.caller, batch_waiter=None)
-            timelines = EditTimelineService(pm, queue=queue)
-            author = RevisionAuthor(kind="creator", user_id="default")
-            view = await timelines.create_from_script("demo", episode=1, name="初剪", author=author)
-            if stale:
-                await timelines.edit(
-                    "demo",
-                    view.timeline.id,
-                    base_revision=1,
-                    summary="延长定格",
-                    operations=[SetHold(op="set_hold", clip="c1", hold=1)],
-                    author=author,
-                )
-            _select_remote_and_evict(path, remote, seconds=seconds)
-            outcome = await run_declared_tool(
-                "submit_generation",
-                ctx,
-                {
-                    "scope": "export",
-                    "action": "video",
-                    "timeline_id": view.timeline.id,
-                    "revision": 1,
-                    "unit_ids": confirmed,
-                },
-            )
-            tasks = (await queue.list_tasks(project_name="demo"))["items"]
-            outside = sorted(set(confirmed).difference(_EXPORT_UNITS))
-            expected = [] if stale else sorted(set(confirmed).intersection(_EXPORT_UNITS) - {remote})
-            assert sorted(task["resource_id"] for task in tasks) == expected
-            if stale:
-                assert outcome.problem is not None
-                assert outcome.problem.code == "edit_timeline_revision_conflict"
-            else:
-                assert outcome.problem is None
-                batch = outcome.value
-                receipts = [(key, "submitted") for key in expected]
-                if seconds != 7 and remote in confirmed:
-                    receipts.append((remote, "blocked"))
-                    member = next(m for m in batch.members if m.unit_id == remote)
-                    assert member.problem.params["clip_status"] == ("video_short" if seconds else "video_unreadable")
-                receipts.extend((key, "blocked") for key in outside)
-                assert [
-                    m.unit_id for m in batch.members if m.problem and m.problem.code == "generation_unit_not_found"
-                ] == outside
-                assert sorted((m.unit_id, m.receipt) for m in batch.members) == sorted(receipts)
-                resolved = [(remote, "no_longer_missing")] if seconds == 7 and remote in confirmed else []
-                assert [(s.unit_id, s.reason) for s in batch.skipped] == resolved
-                if not expected:
-                    assert batch.done
-                    assert batch.generation_result.requested == [key for key, _ in receipts]
-                    assert batch.generation_result.skipped == batch.skipped

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lib.backends.providers import CallStatus, CallType
-from lib.billing.usage_summary import UsageFilterOptions, UsageWindowTooWideError, build_summary
+from lib.billing.usage_summary import UsageFilterOptions, UsageWindowTooWideError, build_summary, usage_totals
 from lib.config.registry import PROVIDER_REGISTRY
 from lib.custom_provider import is_custom_provider, parse_provider_id
 from lib.db import async_session_factory
@@ -31,6 +31,7 @@ from lib.i18n import _, translate_or
 from lib.infra.api_errors import NotFoundError, UnprocessableError
 from lib.project.project_manager import get_project_manager
 from server.http.i18n import Locale, Translator
+from server.services import shorts
 from server.services.project.episode_item_refs import with_episode_item_refs
 from server.services.project.project_titles import project_titles
 from server.services.system.usage_filters import multi, utc_instant
@@ -107,9 +108,35 @@ class UsageRecordDetail(UsageRecord):
     """详情比列表多三项重载荷，列表里不返回。"""
 
     prompt: str | None = None
+    requested_frames: int | None = None
+    requested_fps: float | None = None
+    generated_size: str | None = None
+    generated_frames: int | None = None
+    generated_fps: float | None = None
+    generated_seconds: float | None = None
+    exported_seconds: float | None = None
+    exported_size: str | None = None
     inputs: Any = None
     last_provider_response: Any = None
     provider_in_settings: bool = False
+
+
+class UsageStats(BaseModel):
+    """一组调用的计数与分币种参考费用。"""
+
+    calls: int
+    success: int
+    failed: int
+    cancelled: int
+    success_rate: float | None
+    cost: dict[str, float]
+    api_equivalent_cost: dict[str, float]
+    subscription_calls: int
+    unpriced_calls: int
+
+
+class TaskUsageStats(UsageStats):
+    pending: int
 
 
 class UsageRecordPage(BaseModel):
@@ -118,11 +145,14 @@ class UsageRecordPage(BaseModel):
     items: list[UsageRecord]
     next_cursor: str | None = None
     total: int
+    task_summary: TaskUsageStats | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 @router.get("/usage/records", response_model=UsageRecordPage)
 async def list_usage_records(
     _t: Translator,
+    task_id: str | None = Query(None, min_length=1, max_length=256),
+    include_task_pending: bool = Query(False),
     project_name: str | None = Query(None, description="项目名称；端点试跑记录用空串"),
     provider: str | None = Query(None, description="供应商 id，逗号分隔多选"),
     model: str | None = Query(None, description="模型，逗号分隔多选"),
@@ -134,6 +164,10 @@ async def list_usage_records(
     limit: int = Query(20, ge=1, le=200, description="每页记录数"),
     cursor: str | None = Query(None, description="上一页返回的不透明游标"),
     view: UsageView = Query("generation", description=_VIEW_DESCRIPTION),
+    usd_cny: float = Query(7, gt=0, le=1000000, allow_inf_nan=False),
+    sort: str | None = Query(
+        None, pattern="^-?(cost|record|time|end|duration|model|status|media|project|target|task|error)$"
+    ),
 ) -> UsageRecordPage:
     try:
         decoded = UsageCursor.decode(cursor) if cursor else None
@@ -141,8 +175,11 @@ async def list_usage_records(
         raise UnprocessableError("usage_cursor_invalid") from exc
 
     async with async_session_factory() as session:
-        page = await UsageRepository(session).list_records(
+        repo = UsageRepository(session)
+        page = await repo.list_records(
             filters=UsageFilters(
+                task_id=task_id,
+                include_task_pending=include_task_pending,
                 project_name=project_name,
                 providers=multi(provider),
                 models=multi(model),
@@ -154,8 +191,15 @@ async def list_usage_records(
             statuses=multi(status),
             segment_ids=multi(segment_id),
             limit=limit,
+            sort=sort,
+            usd_cny=usd_cny,
             cursor=decoded,
         )
+        if task_id:
+            # The task total always spans the whole task, even on a filtered page.
+            scope = UsageFilters(task_id=task_id, agent=_view_filter(view))
+            rows = await repo.fetch_summary_rows(filters=scope)
+            page["task_summary"] = {**usage_totals(rows), "pending": await repo.count_pending_calls(scope)}
     page["items"] = await asyncio.to_thread(_present_records, page["items"], _t)
     return UsageRecordPage.model_validate(page)
 
@@ -168,9 +212,18 @@ def _with_segment_refs(items: list[dict[str, Any]], translate: Callable[..., str
 
 def _present_records(items: list[dict[str, Any]], translate: Callable[..., str] = _) -> list[dict[str, Any]]:
     titles = project_titles(get_project_manager(), (item["project_name"] for item in items))
-    return [
-        {**item, "project_title": titles.get(item["project_name"])} for item in _with_segment_refs(items, translate)
-    ]
+    enriched = _with_segment_refs(items, translate)
+    for item in enriched:
+        item["project_title"] = titles.get(item["project_name"])
+        if item.get("provider") == shorts.PROVIDER and item.get("segment_ref"):
+            snapshot = shorts.usage_snapshot(item)
+            ref = item["segment_ref"]
+            ref["episode_title"] = item["segment_id"]
+            if snapshot:
+                plan = snapshot["plan"]
+                ref["episode_title"] = " · ".join(filter(None, (item["segment_id"], plan.get("scene"))))
+                ref["item_excerpt"] = plan["prompt"][:80]
+    return enriched
 
 
 @router.get("/usage/records/{record_id}", response_model=UsageRecordDetail)
@@ -181,6 +234,21 @@ async def get_usage_record(record_id: int, _t: Translator) -> UsageRecordDetail:
             raise NotFoundError("usage_record_not_found")
         in_settings = await _provider_in_settings(session, record.get("provider") or "")
     [record] = await asyncio.to_thread(_present_records, [record], _t)
+    snapshot = await asyncio.to_thread(shorts.usage_snapshot, record)
+    if snapshot:
+        plan = shorts.Plan.model_validate(snapshot["plan"])
+        record.update(requested_frames=plan.frames, requested_fps=plan.fps)
+        size = snapshot.get("measured_size")
+        if isinstance(size, str):
+            record["generated_size"] = size
+        for key, field in (("frames", "generated_frames"), ("measured_fps", "generated_fps")):
+            value = snapshot.get(key)
+            if isinstance(value, (int, float)) and 0 < value < 1000000:
+                record[field] = int(value) if key == "frames" else value
+        duration = snapshot.get("duration")
+        if isinstance(duration, (float, int)) and 0 < duration < 86400:
+            record["generated_seconds"] = duration
+        record.update(await shorts.export_facts(record["project_name"], snapshot))
     return UsageRecordDetail.model_validate({**record, "provider_in_settings": in_settings})
 
 
@@ -260,6 +328,8 @@ async def list_usage_sessions(
     until: datetime | None = Query(None, description="结束时刻（不含），ISO 8601，无时区按 UTC"),
     limit: int = Query(20, ge=1, le=200, description="每页会话数"),
     cursor: str | None = Query(None, description="上一页返回的不透明游标"),
+    usd_cny: float = Query(7, gt=0, le=1000000, allow_inf_nan=False),
+    sort: str | None = Query(None, pattern="^-?(cost|id|time|first|session|model|project|calls|usage|input|output)$"),
 ) -> UsageAgentSessionPage:
     """Agent 会话列表：按 ``session_id`` 聚合，每个会话一行，按最近一轮的时间倒序。
 
@@ -281,6 +351,8 @@ async def list_usage_sessions(
                 until=utc_instant(until),
             ),
             limit=limit,
+            sort=sort,
+            usd_cny=usd_cny,
             cursor=decoded,
         )
     project_names = [item["project_name"] for item in page["items"]]
@@ -299,20 +371,6 @@ async def get_usage_session(session_id: str) -> UsageAgentSessionDetail:
     return UsageAgentSessionDetail(session_id=session_id, items=[UsageAgentSessionRecord(**item) for item in items])
 
 
-class UsageStats(BaseModel):
-    """一组调用的计数与分币种参考费用。"""
-
-    calls: int
-    success: int
-    failed: int
-    cancelled: int
-    success_rate: float | None
-    cost: dict[str, float]
-    api_equivalent_cost: dict[str, float]
-    subscription_calls: int
-    unpriced_calls: int
-
-
 class UsageRange(BaseModel):
     """趋势覆盖的本地日区间，两端均含，与 daily 首尾桶一致。"""
 
@@ -325,8 +383,6 @@ class UsageDailyBucket(BaseModel):
     success: int
     failed: int
     cancelled: int
-    subscription_calls: int
-    unpriced_calls: int
     cost_by_media_type: dict[str, float]
 
 
@@ -443,6 +499,7 @@ class UsageSummaryResponse(BaseModel):
 @router.get("/usage/summary", response_model=UsageSummaryResponse)
 async def get_usage_summary(
     locale: Locale,
+    usd_cny: float | None = Query(None, gt=0, le=1000000, allow_inf_nan=False),
     tz: str = Query("UTC", description="IANA 时区名，按此切天"),
     project_name: str | None = Query(None, description="项目名称（空串筛选端点试跑）"),
     provider: str | None = Query(None, description="按供应商筛选"),
@@ -480,6 +537,23 @@ async def get_usage_summary(
     async with async_session_factory() as session:
         repo = UsageRepository(session)
         rows = await repo.fetch_summary_rows(filters=filters)
+        if usd_cny is not None:
+            from dataclasses import replace
+
+            # Project into the selected reporting currency before daily bucketing.
+            rows = [
+                replace(
+                    row,
+                    currency="USD",
+                    cost_amount=row.cost_amount / usd_cny if row.cost_amount is not None else None,
+                    api_equivalent_cost=row.api_equivalent_cost / usd_cny
+                    if row.api_equivalent_cost is not None
+                    else None,
+                )
+                if row.currency == "CNY"
+                else row
+                for row in rows
+            ]
         options = await repo.fetch_usage_filter_options(agent=_view_filter(view), locale=locale)
 
     localized = UsageFilterOptions(

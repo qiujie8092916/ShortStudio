@@ -1,8 +1,8 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Profiler } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Router } from "wouter";
+import { StudioRouting } from "../shorts/StudioRouting";
 import { memoryLocation } from "wouter/memory-location";
 import { API } from "@/api";
 import { useConfigStatusStore } from "@/stores/config-status-store";
@@ -72,12 +72,12 @@ function makeVersionResponse(overrides?: Partial<GetSystemVersionResponse>): Get
   };
 }
 
-function renderPage(path = "/app/settings", searchPath?: string, onRender?: () => void) {
+function renderPage(path = "/app/settings", searchPath?: string) {
   const location = memoryLocation({ path, searchPath, record: true });
   render(
     <Router hook={location.hook}>
       <LeaveGuardProvider>
-        {onRender ? <Profiler id="settings" onRender={onRender}><SystemConfigPage /></Profiler> : <SystemConfigPage />}
+        <SystemConfigPage />
       </LeaveGuardProvider>
     </Router>,
   );
@@ -88,7 +88,6 @@ function renderPage(path = "/app/settings", searchPath?: string, onRender?: () =
 describe("SystemConfigPage", () => {
   beforeEach(() => {
     useConfigStatusStore.setState(useConfigStatusStore.getInitialState(), true);
-    sessionStorage.clear();
     vi.restoreAllMocks();
 
     vi.spyOn(API, "getSystemConfig").mockResolvedValue(makeConfigResponse());
@@ -109,50 +108,39 @@ describe("SystemConfigPage", () => {
     vi.spyOn(API, "listCredentials").mockResolvedValue({ credentials: [] });
   });
 
-  it("厂商列表刚出现时切到默认模型，默认选中的厂商不会把用户带回详情", async () => {
-    // 在列表首次提交时点击，稳定复现目录响应和用户导航落在同一帧的情况。
-    let clicked = false;
-    const { history } = renderPage("/app/settings", "section=providers", () => {
-      if (clicked || !screen.queryByRole("searchbox", { name: "搜索厂商或方案" })) return;
-      clicked = true;
-      screen.getByRole("link", { name: "默认模型" }).click();
-    });
-    await waitFor(() => expect(history).toEqual(["/app/settings?section=default-models"]));
-    await screen.findByRole("heading", { name: "默认模型", level: 2 });
+  it("嵌套工作台中自动选中供应商，后续链接继续指向当前作品", async () => {
+    const base = "/app/shorts/example";
+    const location = memoryLocation({ path: base+"/settings", searchPath: "section=providers", record:true });
+    render(
+      <Router hook={location.hook} base={base}>
+        <LeaveGuardProvider>
+          <StudioRouting><SystemConfigPage embeddedProject="example" /></StudioRouting>
+        </LeaveGuardProvider>
+      </Router>
+    );
+    await waitFor(() => expect(location.history.at(-1)).toContain("provider=gemini"));
+    expect(location.history.at(-1)).toBe(base+"/settings?section=providers&provider=gemini");
+    const links=Array.from(document.querySelectorAll("a[href]"), node=>node.getAttribute("href"));
+    expect(links).toContain(base+"/settings?section=providers&custom=new");
+    expect(links.some(link=>link?.includes(base+"/app/settings"))).toBe(false);
   });
 
   it("切换设置分区前拦截未保存的修改，放弃修改后才切换", async () => {
     const user = userEvent.setup();
     renderPage("/app/settings", "section=default-models");
     const models = screen.getByRole("link", { name: "默认模型" });
-    const usage = screen.getByRole("link", { name: "用量与费用" });
+    expect(screen.queryByRole("link", { name: "使用记录" })).not.toBeInTheDocument();
+    const general = screen.getByRole("link", { name: "通用" });
 
     const timeout = await screen.findByRole("textbox", { name: "视频轮询超时（秒）" });
     await user.clear(timeout);
     await user.type(timeout, "7200");
-    await user.click(usage);
+    await user.click(general);
 
     const dialog = await screen.findByRole("alertdialog", { name: "有未保存的修改" });
     expect(models).toHaveAttribute("aria-current", "page");
 
     await user.click(within(dialog).getByRole("button", { name: "放弃修改" }));
-    await waitFor(() => expect(usage).toHaveAttribute("aria-current", "page"));
-  });
-
-  it.each([
-    ["demo", "demo", "回到《掌声寄存处》", "/app/studio/demo/episodes/1/shots?shot=E1S02"],
-    ["demo", "other", "回到《掌声寄存处》", "/app/studio"],
-    ["other", "other", "回到大厅", "/app/studio"],
-  ])("返回按钮写明来源；来源项目已不在时回到同一外壳的大厅（进入时 %s，返回时 %s）", async (initial, listed, label, expected) => {
-    sessionStorage.setItem("arcreel:returnTo", "/app/studio/demo/episodes/1/shots?shot=E1S02");
-    vi.spyOn(API, "listProjects")
-      .mockResolvedValueOnce({ projects: [{ name: initial, title: "掌声寄存处" }] } as never)
-      .mockResolvedValue({ projects: [{ name: listed, title: "掌声寄存处" }] } as never);
-    const user = userEvent.setup();
-    const { history } = renderPage("/app/settings", "section=about");
-
-    await user.click(await screen.findByRole("button", { name: label }));
-
-    expect(history.at(-1)).toBe(expected);
+    await waitFor(() => expect(general).toHaveAttribute("aria-current", "page"));
   });
 });

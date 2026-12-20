@@ -7,7 +7,7 @@ import { useAppStore } from "@/stores/app-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { errMsg } from "@/utils/async";
 import { buildEntityRevisionKey } from "@/utils/projects/project-changes";
-import { refreshAfterWrite } from "@/actions/refreshAfterWrite";
+import { refreshAfterWrite } from "@/components/canvas/shared/refreshAfterWrite";
 import { rejectIfAssetBusy } from "./assetBusyGuard";
 import { AssetImageDialog } from "./AssetImageDialog";
 import { useTrackWrite } from "./useAssetWrites";
@@ -21,6 +21,7 @@ interface AssetOriginalsFieldProps {
   name: string;
   assetType: OriginalsAssetType;
   paths: string[];
+  readOnly?: boolean;
   busy?: boolean;
 }
 
@@ -29,6 +30,7 @@ export function AssetOriginalsField({
   name,
   assetType,
   paths,
+  readOnly = false,
   busy = false,
 }: AssetOriginalsFieldProps) {
   const { t } = useTranslation(["assets", "dashboard"]);
@@ -68,6 +70,7 @@ export function AssetOriginalsField({
       await track(
         (async () => {
           for (const file of files) {
+            // react-doctor-disable-next-line react-doctor/async-await-in-loop -- 同一资产的原图逐张写入：保持选择顺序、避免并发改写同一条资产记录，中途失败即停并按已传张数刷新
             await API.uploadFile(projectName, multiple ? "product_ref" : "character_ref", file, name);
             uploaded += 1;
           }
@@ -113,7 +116,7 @@ export function AssetOriginalsField({
             </li>
           ))}
         </ul>
-      ) : (
+      ) : readOnly ? null : (
         <button
           type="button"
           onClick={openFilePicker}
@@ -124,7 +127,7 @@ export function AssetOriginalsField({
           {uploadLabel}
         </button>
       )}
-      {urls.length > 0 && (
+      {readOnly || urls.length === 0 ? null : (
         <div>
           <Button variant="outline" size="sm" onClick={openFilePicker} disabled={disabled}>
             {uploadIcon}
@@ -132,15 +135,17 @@ export function AssetOriginalsField({
           </Button>
         </div>
       )}
-      <input
-        ref={inputRef}
-        type="file"
-        accept={IMAGE_ACCEPT}
-        multiple={multiple}
-        aria-label={uploadLabel}
-        onChange={(e) => void upload(e)}
-        className="hidden"
-      />
+      {readOnly ? null : (
+        <input
+          ref={inputRef}
+          type="file"
+          accept={IMAGE_ACCEPT}
+          multiple={multiple}
+          aria-label={uploadLabel}
+          onChange={(e) => void upload(e)}
+          className="hidden"
+        />
+      )}
       <AssetImageDialog
         src={viewing !== null ? (urls[viewing] ?? null) : null}
         title={viewing !== null ? altOf(viewing) : ""}

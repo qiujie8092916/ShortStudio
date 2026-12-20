@@ -1,27 +1,18 @@
 """Tests for GenerationQueue (async wrapper over TaskRepository)."""
 
 import asyncio
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pytest
 import time_machine
-from hypothesis import example, given
-from hypothesis import strategies as st
 
 from lib.db.models.task import Task
 from lib.db.repositories.task_repo import TaskNotCancellableError
 from lib.generation.generation_admission import generation_admission_lock
 from lib.generation.generation_queue import (
-    ActiveTaskRequestConflict,
     GenerationQueue,
 )
 from lib.generation.task_failure import encode_failure
-from lib.project.project_manager import ProjectManager
 from tests.fakes import observe_file_lock_contention
-from tests.invariant_profiles import io_property_settings
-
-_VIDEO_RETRIES = st.lists(st.tuples(st.sampled_from([8, 12]), st.sampled_from(["video-provider", "other"])), max_size=4)
 
 
 @pytest.fixture
@@ -66,67 +57,27 @@ class TestGenerationQueue:
         result = enqueue.result()
         assert result["deduped"] is False
 
-    async def test_queued_reference_video_ignores_stale_advisory_provider_for_dedup(self, db_factory, tmp_path):
-        projects = ProjectManager(tmp_path / "projects")
-        projects.create_project("demo")
-        projects.update_project("demo", lambda p: p.update(video_provider_r2v="ark/doubao-seedance-2-0-260128"))
-        queue = GenerationQueue(session_factory=db_factory, project_manager=projects)
-        request = {"project_name": "demo", "task_type": "reference_video", "media_type": "video", "resource_id": "E1U1"}
+    async def test_active_reference_video_task_rejects_a_different_confirmed_duration(self, queue):
+        await queue.enqueue_task(
+            project_name="demo",
+            task_type="reference_video",
+            media_type="video",
+            resource_id="E1U1",
+            payload={"reference_request_options": {"confirmed_request_duration_seconds": 8}},
+            script_file="episode_01.json",
+            provider_id="video-provider",
+        )
 
-        first = await queue.enqueue_task(**request, provider_id="grok")
-        repeated = await queue.enqueue_task(**request, provider_id="ark")
-
-        assert repeated["deduped"]
-        assert repeated["task_id"] == first["task_id"]
-        assert await queue.claim_next_task("video", pool_full_providers=frozenset({"grok"})) is None
-
-    @pytest.mark.invariant
-    @io_property_settings()
-    @given(queued=_VIDEO_RETRIES, running=_VIDEO_RETRIES)
-    @example(queued=[(12, "video-provider")], running=[])
-    @example(queued=[(8, "video-provider")], running=[(8, "other"), (8, "video-provider")])
-    async def test_active_reference_video_reuses_only_matching_requests(self, example_database, queued, running):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            async with example_database(root / "tasks.db") as factory:
-                queue = GenerationQueue(session_factory=factory, project_manager=ProjectManager(root / "projects"))
-
-                async def submit(duration, provider):
-                    return await queue.enqueue_task(
-                        project_name="demo",
-                        task_type="reference_video",
-                        media_type="video",
-                        resource_id="E1U1",
-                        payload={"reference_request_options": {"confirmed_request_duration_seconds": duration}},
-                        script_file="episode_01.json",
-                        provider_id=provider,
-                    )
-
-                original = (8, "video-provider")
-                first = await submit(*original)
-                assert not first["deduped"]
-
-                async def check_retries(retries):
-                    for request in retries:
-                        if request == original:
-                            reused = await submit(*request)
-                            assert reused["deduped"]
-                            assert reused["task_id"] == first["task_id"]
-                        else:
-                            with pytest.raises(
-                                ActiveTaskRequestConflict, match="different request options"
-                            ) as conflict:
-                                await submit(*request)
-                            assert conflict.value.existing_task_id == first["task_id"]
-
-                await check_retries(queued)
-                assert (await queue.claim_next_task("video"))["task_id"] == first["task_id"]
-                await check_retries(running)
-                assert await queue.claim_next_task("video") is None
-                await queue.mark_task_failed(first["task_id"], "failed")
-                retry = await submit(*original)
-                assert not retry["deduped"]
-                assert retry["task_id"] != first["task_id"]
+        with pytest.raises(RuntimeError, match="different request options"):
+            await queue.enqueue_task(
+                project_name="demo",
+                task_type="reference_video",
+                media_type="video",
+                resource_id="E1U1",
+                payload={"reference_request_options": {"confirmed_request_duration_seconds": 12}},
+                script_file="episode_01.json",
+                provider_id="video-provider",
+            )
 
     @pytest.mark.parametrize(
         ("first_alias", "second_alias"),

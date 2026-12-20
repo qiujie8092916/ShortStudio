@@ -1,0 +1,30 @@
+{
+  "method": "PUT",
+  "path": "/api/v1/shorts/demo/draft",
+  "status": 200,
+  "body": {
+    "plan": {
+      "episode": 1,
+      "unit": "E1U1",
+      "prompt": "海边日落",
+      "engine": "local",
+      "size": "720x1280",
+      "frames": 120,
+      "fps": 24,
+      "seed": 42,
+      "steps": 0,
+      "cfg": 1,
+      "extra_views": [],
+      "images": [],
+      "slots": {},
+      "actor": "",
+      "motion": "",
+      "voice": "",
+      "audio": "none",
+      "markers": "",
+      "source": "",
+      "scene": ""
+    },
+    "text": "海边日落"
+  }
+}

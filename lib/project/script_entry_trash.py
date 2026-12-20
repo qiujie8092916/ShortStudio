@@ -1,9 +1,9 @@
-"""恢复离开正式脚本的条目（分镜、参考视频单元）：回到原集，插在原前驱之后（ADR 0024）。
+"""恢复离开正式脚本的条目（分镜、参考视频单元）：回到原集，插在原前驱之后（``docs/adr/0107``）。
 
 删除见 :mod:`lib.project.script_entry_cleanup`。前驱取自快照里改写前的剧本：前驱此刻还在就插在它之后，
 原来排在最前就插回最前，前驱已不在就放到集末尾。
 
-编号只分配、不复用（ADR 0004）：恢复的条目一律取本集用过的最大号之后的新编号，原编号即使空闲也不沿用，
+编号只分配、不复用（``docs/adr/0090``）：恢复的条目一律取本集用过的最大号之后的新编号，原编号即使空闲也不沿用，
 免得仍引用原编号的剪辑片段与裁切接到恢复回来的条目上。媒体与版本历史随新编号加回，分镜图、视频与配音的产物清单
 登记取自迁移后的临时项目、换到新编号下，照常按产物时效判定；条目不再属于原宫格、按普通分镜规划，字幕与呈现是
 派生产物，不加回。所属的集也在项目回收站里时只能随集恢复。
@@ -20,13 +20,9 @@ from lib.artifacts.formal_write import formal_write_transaction
 from lib.artifacts.version_manager import VersionManager
 from lib.episode.episode_trash import require_live_episode
 from lib.infra.api_errors import ConflictError
-from lib.infra.path_safety import safe_resolve
 from lib.material.storage import MediaLocator
 from lib.project.project_change_hints import emit_project_change_hint
 from lib.project.project_manager import ProjectManager
-from lib.project.project_migration_report import extend_migration_report, visible_migration_report
-from lib.project.project_migrations.backups import allocate_kept_copy_path, is_kept_copy_for
-from lib.project.project_migrations.v22_prompts import convert_item
 from lib.project.script_entry_cleanup import (
     ENTRY_MEDIA_RESOURCE_TYPES,
     SCRIPT_ENTRY_KIND,
@@ -126,7 +122,6 @@ def take_script_entry(project_dir: Path, staged: Path, obj: Mapping[str, Any]) -
                         for key, claim in claims.items()
                     },
                 )
-            _restore_prompt_original(landing, staged, episode, f"scripts/{script_file}", entry_id)
         return {**obj, "id": landed["id"], "item_id": landed["id"], "position": restored_position}
 
     return Restoration(
@@ -136,32 +131,6 @@ def take_script_entry(project_dir: Path, staged: Path, obj: Mapping[str, Any]) -
             project_dir.name, changed_paths=[f"scripts/{script_file}", ProjectManager.PROJECT_FILE]
         ),
     )
-
-
-def _restore_prompt_original(landing: Landing, staged: Path, episode: int, script: str, entry_id: str) -> None:
-    report = visible_migration_report(staged)
-    if report is None:
-        return
-    for item in report.adjusted:
-        if item.code != "prompt_original_preserved" or item.episode != episode or item.file != script:
-            continue
-        backup = item.backup
-        if (
-            not backup
-            or not is_kept_copy_for(backup, script, 22)
-            or safe_resolve(staged, backup) != staged.resolve() / backup
-        ):
-            raise _failed(entry_id)
-        # 报告只精确到脚本。用同一迁移规则核对原镜头，避免带回仅因其他镜头冲突而保存的副本。
-        items, id_field, kind = resolve_items(json.loads((staged / backup).read_bytes()))
-        original = next((row for row in items if isinstance(row, dict) and row.get(id_field) == entry_id), None)
-        if original is None:
-            raise _failed(entry_id)
-        if not convert_item(original, kind):
-            continue
-        target = allocate_kept_copy_path(landing.project_dir / script, 22).relative_to(landing.project_dir).as_posix()
-        landing.place(staged / backup, target, original=backup)
-        extend_migration_report(landing.project_dir, adjusted=[item.model_copy(update={"backup": target})])
 
 
 def _new_id(script: dict, kind: str, id_field: str, free: Callable[[str], bool], floor: int) -> str:

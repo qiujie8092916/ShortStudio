@@ -61,19 +61,19 @@ describe("LoginPage returnTo consumption", () => {
     });
   });
 
-  it("falls back to /app/studio when ?from is an unsafe open-redirect target", async () => {
+  it("falls back to /app/projects when ?from is an unsafe open-redirect target", async () => {
     const { container, history } = renderLoginAt("/login?from=https%3A%2F%2Fevil.com%2Fapp%2Fx");
     submitLogin(container);
     await waitFor(() => {
-      expect(history.at(-1)).toBe("/app/studio");
+      expect(history.at(-1)).toBe("/app/projects");
     });
   });
 
-  it("falls back to /app/studio when no ?from is present", async () => {
+  it("falls back to /app/projects when no ?from is present", async () => {
     const { container, history } = renderLoginAt("/login");
     submitLogin(container);
     await waitFor(() => {
-      expect(history.at(-1)).toBe("/app/studio");
+      expect(history.at(-1)).toBe("/app/projects");
     });
   });
 });
@@ -83,27 +83,26 @@ describe("LoginPage first-login guidance", () => {
     if (i18n.language !== "zh") await i18n.changeLanguage("zh");
   });
 
-  it("offers a single docs link explaining where the default credentials come from", () => {
+  it("identifies the local workspace and its upstream attribution", () => {
     renderLoginAt("/login");
 
-    const link = screen.getByRole("link", { name: "如何获取默认账号与密码" });
-    expect(link).toHaveAttribute("href", `${BRAND.docsUrl}/guide/faq#default-login`);
+    expect(screen.getByRole("heading")).toHaveTextContent(BRAND.name);
+    expect(screen.getByText(/请使用部署时设置/)).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: /Powered by ArcReel/ });
+    expect(link).toHaveAttribute("href", "https://github.com/ArcReel/ArcReel");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
   it.each([
-    ["en", "How to find default credentials"],
-    ["vi", "Cách lấy tài khoản và mật khẩu mặc định"],
-    ["ru", "Как найти логин и пароль по умолчанию"],
-  ] as const)("links the %s UI to the English FAQ entry", async (lang, label) => {
+    ["en", "Use the credentials set during installation. Contact your workspace administrator if you need help."],
+    ["vi", "Dùng tài khoản và mật khẩu đã đặt khi cài đặt. Nếu cần trợ giúp, hãy liên hệ quản trị viên."],
+    ["ru", "Используйте логин и пароль, заданные при установке. За помощью обратитесь к администратору."],
+  ] as const)("explains local login in %s", async (lang, label) => {
     await i18n.changeLanguage(lang);
     renderLoginAt("/login");
 
-    expect(screen.getByRole("link", { name: label })).toHaveAttribute(
-      "href",
-      `${BRAND.docsUrl}/en/guide/faq#default-login`,
-    );
+    expect(screen.getByText(label)).toBeInTheDocument();
   });
 
   it("keeps the username field focused first and reaches the docs link after the submit button", async () => {
@@ -116,6 +115,6 @@ describe("LoginPage first-login guidance", () => {
     await user.tab();
     expect(screen.getByRole("button", { name: "登录" })).toHaveFocus();
     await user.tab();
-    expect(screen.getByRole("link", { name: "如何获取默认账号与密码" })).toHaveFocus();
+    expect(screen.getByRole("link", { name: /Powered by ArcReel/ })).toHaveFocus();
   });
 });

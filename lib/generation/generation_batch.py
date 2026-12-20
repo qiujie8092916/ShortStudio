@@ -29,7 +29,6 @@ from lib.generation.generation_result import (
 )
 from lib.generation.task_terminal_events import TERMINAL_TASK_STATUSES
 from lib.i18n import _ as translate_default
-from lib.project.focus import TimelineTarget
 
 GenerationBatchMemberStatus = Literal["queued", "running", "succeeded", "failed", "cancelled", "blocked"]
 GenerationBatchSubmissionState = Literal["submitting", "submitted"]
@@ -100,8 +99,6 @@ class GenerationBatchMember(BaseModel):
     outcome: Literal["complete", "partial"] | None = Field(default=None, exclude_if=lambda value: value is None)
     written_ids: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
     failed_units: list[dict[str, str]] | None = Field(default=None, exclude_if=lambda value: value is None)
-    receipt: Literal["submitted", "existing", "conflict", "blocked", "failed", "pending"] = "pending"
-    task: dict[str, Any] | None = None
     deduped: bool = False
     problem: GenerationProblem | None = None
     admission: dict[str, Any] = Field(default_factory=dict)
@@ -132,7 +129,7 @@ class ScriptAuthoringTerminalPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal["script_authoring"] = "script_authoring"
-    operation: Literal["generate_episode_script", "generate_script_plan", "write_script", "redo_script"]
+    operation: Literal["generate_episode_script", "generate_script_plan"]
     ok: bool
     status: Literal["complete", "partial", "failed", "cancelled"]
     message: str | None = None
@@ -471,15 +468,17 @@ def _build_terminal_payload(
     tasks: Mapping[str, dict[str, Any]],
     terminal: GenerationBatchResult,
 ) -> GenerationBatchTerminalPayload:
-    # generate_* 仅解码升级前留存的批次与回执。
-    if operation in ("write_script", "redo_script", "generate_episode_script", "generate_script_plan"):
+    if operation in ("generate_episode_script", "generate_script_plan"):
+        script_op: Literal["generate_episode_script", "generate_script_plan"] = (
+            "generate_episode_script" if operation == "generate_episode_script" else "generate_script_plan"
+        )
         task, problem = _primary_task_and_problem(snapshot, tasks, terminal)
         if task is None or task.get("status") != "succeeded":
             status: Literal["complete", "partial", "failed", "cancelled"] = (
                 "cancelled" if task is not None and task.get("status") == "cancelled" else "failed"
             )
             return ScriptAuthoringTerminalPayload(
-                operation=operation,
+                operation=script_op,
                 ok=False,
                 status=status,
                 problem=problem,
@@ -489,7 +488,7 @@ def _build_terminal_payload(
         outcome: Literal["complete", "partial"] | None = raw_outcome if raw_outcome in ("complete", "partial") else None
         status = "partial" if outcome == "partial" else "complete"
         return ScriptAuthoringTerminalPayload(
-            operation=operation,
+            operation=script_op,
             ok=status == "complete",
             status=status,
             message=result.get("message") if isinstance(result.get("message"), str) else None,
@@ -549,15 +548,6 @@ def _build_terminal_payload(
     )
 
 
-def _public_blocked_item(item: GenerationItemResult) -> GenerationItemResult:
-    # 文件系统诊断可能含宿主机路径。成员和终态结果共用同一份可公开的问题说明。
-    problem = item.problem
-    if problem is None or problem.code != GenerationProblemCode.ARTIFACT_STATE_UNAVAILABLE:
-        return item
-    public_problem = problem.model_copy(update={"detail": translate_default(problem.code)})
-    return item.model_copy(update={"problem": public_problem})
-
-
 def build_generation_batch_read_model(
     batch: dict[str, Any],
     memberships: list[dict[str, Any]],
@@ -568,7 +558,7 @@ def build_generation_batch_read_model(
     blocked_entries = [GenerationBatchBlockedItem.model_validate(item) for item in batch["blocked"]]
     validate_blocked_items(snapshot, blocked_entries)
     blocked_snapshots = {entry.item.unit_id: entry for entry in blocked_entries}
-    blocked = {unit_id: _public_blocked_item(entry.item) for unit_id, entry in blocked_snapshots.items()}
+    blocked = {unit_id: entry.item for unit_id, entry in blocked_snapshots.items()}
     tasks = {str(item["unit_id"]): item for item in memberships}
     raw_state = batch.get("submission_state", "submitted")
     submission_state: GenerationBatchSubmissionState = "submitting" if raw_state == "submitting" else "submitted"
@@ -582,8 +572,7 @@ def build_generation_batch_read_model(
                 GenerationBatchMember(
                     unit_id=unit_id,
                     status="blocked",
-                    receipt="blocked",
-                    problem=blocked[unit_id].problem,
+                    problem=entry.item.problem,
                     admission=entry.admission,
                 )
             )
@@ -603,47 +592,18 @@ def build_generation_batch_read_model(
                     GenerationBatchMember(
                         unit_id=unit_id,
                         status="failed",
-                        problem=(problem := _not_queued_problem(requested, snapshot, tasks)),
-                        receipt="conflict" if problem.code == GenerationProblemCode.ACTIVE_TASK_CONFLICT else "failed",
+                        problem=_not_queued_problem(requested, snapshot, tasks),
                         admission=requested.admission,
                     )
                 )
             continue
         authoring = (task.get("result") or {}) if task["task_type"] == "text_episode_script" else {}
-        # 导出完成后按已登记的时间线定位，不从产物名或当前选中集反推。
-        target = None
-        if task.get("media_type") == "render" and requested.artifact_key:
-            episode, timeline, *_ = ArtifactKey.decode(requested.artifact_key).components
-            target = TimelineTarget(
-                episode_id=int(episode), timeline_id=str(timeline), version=(task.get("payload") or {}).get("revision")
-            )
         members.append(
             GenerationBatchMember(
                 unit_id=unit_id,
                 task_id=task["task_id"],
                 task_type=task["task_type"],
                 status=task["status"],
-                receipt="existing" if task["deduped"] else "submitted",
-                task={
-                    key: task[key]
-                    for key in (
-                        "task_id",
-                        "batch_id",
-                        "project_name",
-                        "task_type",
-                        "media_type",
-                        "resource_id",
-                        "resource_type",
-                        "script_file",
-                        "status",
-                        "source",
-                        "queued_at",
-                        "updated_at",
-                        "origin_window_id",
-                    )
-                    if key in task
-                }
-                | ({"target": target.model_dump(mode="json")} if target else {}),
                 deduped=bool(task["deduped"]),
                 outcome=authoring.get("outcome"),
                 written_ids=authoring.get("written_ids"),

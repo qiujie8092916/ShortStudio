@@ -74,7 +74,7 @@ def test_dumps_thread_blocking_process_exit(tmp_path: Path) -> None:
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 dumped = "".join(path.read_text(encoding="utf-8") for path in dump_dir.glob("*.stacks"))
-                if "linger_after_session" in dumped:
+                if "linger_after_session" in dumped and "当前阶段：unconfigure" in dumped:
                     return
                 time.sleep(0.05)
 

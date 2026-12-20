@@ -174,7 +174,6 @@ function targetLanding(target: ComfyuiBindingTarget): string | null {
 export function bindingsFromInference(
   inference: ComfyuiInferResponse,
   mediaType: ComfyuiMediaType,
-  confirmed: ComfyuiBindings = {},
 ): ComfyuiBindings {
   const bindings: ComfyuiBindings = {};
   for (const key of bindingKeysFor(mediaType)) {
@@ -185,13 +184,7 @@ export function bindingsFromInference(
       continue;
     }
     if (result.state !== "auto_selected") continue;
-    const selected = result.candidates.filter((candidate) => candidate.selected).map(({ target, origin }) => {
-      // 只沿用同一落点的原条目，避免给未记录标题的绑定凭空制造修改。消费者以当前连线为准。
-      if (origin !== "kept") return target;
-      const previous = confirmed[key]?.find((item) => sameTarget(item, target));
-      if (!previous) return target;
-      return isListBindingKey(key) ? { ...previous, consumer: target.consumer } : previous;
-    });
+    const selected = result.candidates.filter((candidate) => candidate.selected).map((c) => c.target);
     if (selected.length > 0) bindings[key] = selected;
   }
   return bindings;

@@ -8,11 +8,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from lib.artifacts.artifact_activation import ArtifactCurrencyResolver, active_artifact_currency_resolver
-from lib.generation.generation_batch import (
-    GenerationBatchReadModel,
-    build_generation_batch_admission,
-)
-from lib.generation.generation_queue import GenerationBatchNotFound, GenerationQueue, cleanup_fresh_generation_batch
+from lib.generation.generation_batch import GenerationBatchReadModel, build_generation_batch_admission
+from lib.generation.generation_queue import GenerationBatchNotFound, cleanup_fresh_generation_batch
 from lib.generation.generation_queue_client import (
     BatchTaskResult,
     TaskSpec,
@@ -21,8 +18,6 @@ from lib.generation.generation_queue_client import (
 )
 from lib.generation.generation_result import (
     GenerationBatchResult,
-    GenerationResultBuilder,
-    GenerationSelectionMode,
     GenerationTargetState,
     render_generation_result,
 )
@@ -78,17 +73,16 @@ def generation_summary(value: GenerationToolValue) -> str | None:
 
 
 def generation_is_error(value: GenerationToolValue) -> bool:
-    """批次到达终态后按逐项结果判错，等待用户确认的准入仍不算失败。"""
-    if isinstance(value, dict):
-        admission = value.get("batch_admission")
-        if isinstance(admission, dict) and admission.get("decision") == "confirmation_required":
-            return False
-        batch = value.get("generation_batch")
-        if not isinstance(batch, GenerationBatchReadModel):
-            result = value.get("generation_result")
-            return isinstance(result, GenerationBatchResult) and not result.ok
-        value = batch
-    return value.done and value.generation_result is not None and not value.generation_result.ok
+    """终态结果未全部成功即为失败；等待用户确认的准入不算失败，批次句柄也不算。"""
+    if isinstance(value, GenerationBatchReadModel):
+        return False
+    result = value.get("generation_result")
+    admission = value.get("batch_admission")
+    return (
+        isinstance(result, GenerationBatchResult)
+        and not result.ok
+        and not (isinstance(admission, dict) and admission.get("decision") == "confirmation_required")
+    )
 
 
 class GenerationBatchToolRequest(BaseModel):
@@ -136,7 +130,6 @@ async def submit_media_generation(
             user_id=caller.user_id,
             origin_session_id=caller.session_id,
             origin_tool_call_id=caller.tool_call_id,
-            origin_input_command=caller.input_command,
             queue=services.queue,
         )
         return MediaGenerationSubmission(batch=batch)
@@ -149,7 +142,6 @@ async def submit_media_generation(
         user_id=caller.user_id,
         origin_session_id=caller.session_id,
         origin_tool_call_id=caller.tool_call_id,
-        origin_input_command=caller.input_command,
     )
     try:
         waiter = caller.batch_waiter
@@ -193,55 +185,6 @@ async def submit_media_generation(
             failure=failure,
         )
         raise
-
-
-async def submit_web_tasks(
-    queue: GenerationQueue,
-    project_name: str,
-    user_id: str,
-    specs: list[TaskSpec],
-    *,
-    preflight: GenerationBatchResult | None = None,
-) -> GenerationBatchReadModel:
-    """已通过专用 HTTP 准入的请求也使用持久批次与逐目标回执。"""
-    for spec in specs:
-        spec.source = "webui"
-    operation = specs[0].task_type
-    requested, blocked = build_generation_batch_admission(
-        preflight=preflight or GenerationResultBuilder(operation, GenerationSelectionMode.EXPLICIT).build(),
-        pending_ids=[spec.unit_id or spec.resource_id for spec in specs],
-    )
-    batch, _, _ = await submit_generation_batch(
-        project_name=project_name,
-        user_id=user_id,
-        operation=operation,
-        source="webui",
-        requested=requested,
-        blocked=blocked,
-        specs=specs,
-        queue=queue,
-    )
-    return batch
-
-
-async def submit_web_task(
-    queue: GenerationQueue,
-    project_name: str,
-    user_id: str,
-    spec: TaskSpec,
-    *,
-    provider_id: str | None = None,
-) -> dict[str, Any]:
-    spec.advisory_provider_id = provider_id
-    batch = await submit_web_tasks(queue, project_name, user_id, [spec])
-    (member,) = batch.members
-    return {
-        "generation_batch": batch,
-        "task_id": member.task_id,
-        "deduped": member.deduped,
-        "receipt": member.receipt,
-        "success": member.task_id is not None,
-    }
 
 
 def _batch_currency_resolver(projects: ProjectManager, project_name: str) -> ArtifactCurrencyResolver | None:

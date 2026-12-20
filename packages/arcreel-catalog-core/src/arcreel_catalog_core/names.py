@@ -1,4 +1,4 @@
-"""模型名的归一化。"""
+"""模型名的归一化（见 docs/adr/0105）。"""
 
 
 def normalize_model_name(name: str) -> str:

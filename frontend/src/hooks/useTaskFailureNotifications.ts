@@ -5,7 +5,8 @@ import { selectRecentTasks, useTasksStore } from "@/stores/tasks-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useAppStore } from "@/stores/app-store";
 import { onNextLocationSnapshot, useItemLocationsStore } from "@/stores/item-locations-store";
-import { episodeNumberFromTaskResource, buildTaskTarget, describeTaskFailure } from "@/utils/tasks/task-target";
+import { suppressedAssetSheetTaskIds, useAssetSheetBatchStore } from "@/stores/asset-sheet-batch-store";
+import { episodeNumberFromTaskResource, buildTaskFailureTarget, describeTaskFailure } from "@/utils/tasks/task-target";
 import { episodeDisplayName } from "@/utils/episode-display";
 import { findEpisodeItem, isLocatableItemId } from "@/utils/episode-item";
 import {
@@ -44,16 +45,20 @@ export function useTaskFailureNotifications(projectName?: string | null): void {
   useEffect(() => {
     const isTransitionCommit = lastSeenProjectNameRef.current !== projectName;
     lastSeenProjectNameRef.current = projectName;
+    const taskState = useTasksStore.getState();
+    useAssetSheetBatchStore.getState().pruneSuppression(projectName, taskState.recentTaskIds);
     if (!connected) return;
+    const suppressed = suppressedAssetSheetTaskIds(projectName);
     const prev = prevStatusRef.current;
     const next = new Map<string, TaskStatus>();
     const seeded = seededRef.current;
     const currentScripts = useProjectsStore.getState().currentScripts;
     const pending = new Map<string, TaskItem>();
     for (const tk of tasks) {
-      if (tk.project_name !== projectName || tk.batch_id) continue;
+      if (tk.project_name !== projectName) continue;
       const before = prev.get(tk.task_id);
-      const notify = before === undefined ? seeded : before !== tk.status;
+      const isNew = before === undefined ? seeded : before !== tk.status;
+      const notify = isNew && !suppressed.has(tk.task_id);
       if (notify && tk.status === "succeeded" && tk.result?.target_deleted === true) {
         useAppStore.getState().pushNotification(tRef.current("task_target_deleted"), "warning");
       }
@@ -75,9 +80,9 @@ export function useTaskFailureNotifications(projectName?: string | null): void {
             episodeNum !== null
               ? {
                   target: {
-                    kind: "shot",
-                    shot_id: partial.failedUnits[0].unit_id,
-                    episode_id: episodeNum,
+                    type: "reference_unit",
+                    id: partial.failedUnits[0].unit_id,
+                    route: `/episodes/${episodeNum}`,
                   },
                 }
               : undefined,
@@ -97,7 +102,7 @@ export function useTaskFailureNotifications(projectName?: string | null): void {
         const text = describeTaskFailure(tRef.current, tk, projectDataRef.current, currentScripts, locations);
         if (text) {
           const id = useAppStore.getState().pushNotification(text, "error", {
-            target: buildTaskTarget(tk, projectDataRef.current),
+            target: buildTaskFailureTarget(tk, projectDataRef.current),
           });
           if (needsLookup) pending.set(id, tk);
         }
@@ -128,5 +133,5 @@ export function useTaskFailureNotifications(projectName?: string | null): void {
       };
       void locate();
     }
-  }, [tasks, connected, projectName ]);
+  }, [tasks, connected, projectName]);
 }

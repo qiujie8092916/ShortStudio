@@ -1,4 +1,4 @@
-"""角色衍生资产图的生成任务执行层（见 ADR 0006）。
+"""角色衍生资产图的生成任务执行层（见 ``docs/adr/0072``）。
 
 一次衍生资产图生成就是对**本体资产图**的一次图片编辑：本体图是唯一参考图，衍生的外观
 变化描述加固定守卫是唯一 prompt（守卫要求保持三视图版式与其余外观不变）。因此它必然
@@ -289,7 +289,6 @@ async def execute_character_derivative_task(
                 artifact_path=target.sheet_path,
                 prompt=frozen.prompt,
                 aspect_ratio=inputs.generation_input.canvas_ratio,
-                request_basis=frozen.basis.digest,
                 build_commit_callback=_build_commit,
                 pre_submit=_pre_submit,
                 before_submit=_assert_claims_usable,

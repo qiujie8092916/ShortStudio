@@ -1,3 +1,6 @@
+import { tr } from "@/i18n/studioText";
+import { TableToolbar, type Sorting, UsageTable, useUsageTable } from "./UsageTable";
+import { Segmented } from "@/components/shared/Segmented";
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -11,6 +14,9 @@ import { projectTitleResolver, providerLabelResolver, usageProjectLabel } from "
 import type { UsageRecordView } from "./usage-record-view";
 
 interface UsageRecordsCardProps {
+  onOpenTask?: (taskId: string) => void;
+  onRefresh?: () => void;
+  sorting?: Sorting;
   filters: UsageRecordsFilters;
   summary: UsageSummary | null;
   records: UsageRecordView[];
@@ -24,6 +30,7 @@ interface UsageRecordsCardProps {
   onPage: (direction: "prev" | "next") => void;
   onOpenDetail: (recordId: number) => void;
   onCancelAll?: () => void;
+  paginatePending?: boolean;
 }
 
 const STATUS_TABS: { value: UsageStatusFilter; labelKey: string }[] = [
@@ -46,21 +53,49 @@ export function UsageRecordsCard({
   hasNext,
   onStatusChange,
   onPage,
+  sorting,
+  onOpenTask,
+  onRefresh,
   onOpenDetail,
   onCancelAll,
+  paginatePending = false,
 }: UsageRecordsCardProps) {
   const { t, i18n } = useTranslation("dashboard");
   const headingId = useId();
   const providerLabel = providerLabelResolver(summary);
   const titleOf = projectTitleResolver(summary);
   const projectLabel = (record: UsageRecordView) =>
-    usageProjectLabel(record.projectName, t, i18n.language, record.projectTitle ?? titleOf(record.projectName));
+    usageProjectLabel(
+      record.projectName,
+      t,
+      i18n.language,
+      record.projectTitle ?? titleOf(record.projectName),
+    );
   const showProject = filters.project === null;
-  const columns = showProject ? 9 : 8;
+  const table = useUsageTable(
+    "calls",
+    [
+      { id: "media", label: t("usage_col_media_type"), width: 76 },
+      ...(showProject ? [{ id: "project", label: t("usage_col_project"), width: 154 }] : []),
+      { id: "target", label: t("usage_col_target"), width: 172 },
+      { id: "model", label: t("usage_col_model"), width: 155 },
+      { id: "status", label: t("usage_col_status"), width: 108 },
+      { id: "duration", label: t("usage_col_duration"), width: 85, numeric: true },
+      { id: "time", label: t("usage_col_time"), width: 134 },
+      { id: "cost", label: t("usage_col_cost"), width: 132, numeric: true },
+      { id: "record", label: tr("调用编号"), width: 90, optional: true },
+      { id: "task", label: tr("任务编号"), width: 154, optional: true },
+      { id: "end", label: tr("结束时间"), width: 146, optional: true },
+      { id: "error", label: tr("错误信息"), width: 180, optional: true },
+      { id: "actions", label: tr("操作"), width: onOpenTask ? 190 : 92, locked: true },
+    ],
+    sorting,
+  );
+  const columns = table.shown.length;
   const from = total === 0 ? 0 : pageIndex * USAGE_PAGE_SIZE + 1;
   const to = pageIndex * USAGE_PAGE_SIZE + records.length;
   const empty = records.length === 0 && inProgress.length === 0 && !loading;
-  const showPagination = filters.status !== "pending" && !empty;
+  const showPagination = (paginatePending || filters.status !== "pending") && !empty;
 
   const row = (record: UsageRecordView) => (
     <RecordRow
@@ -70,111 +105,71 @@ export function UsageRecordsCard({
       showProject={showProject}
       providerLabel={providerLabel}
       projectLabel={projectLabel}
+      onOpenTask={onOpenTask}
       onOpenDetail={onOpenDetail}
     />
   );
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col rounded-xl border border-border bg-card">
-      <header className="flex flex-wrap items-center gap-2 px-4 py-3">
-        <h3 id={headingId} className="text-sm font-medium">
-          {t("usage_records_list")}
-        </h3>
-        <div role="group" aria-label={t("usage_status_filter_label")} className="ml-auto flex items-center gap-1">
-          {STATUS_TABS.map((tab) => {
-            const active = filters.status === tab.value;
-            return (
-              <Button
-                key={tab.value}
-                size="xs"
-                variant={active ? "secondary" : "ghost"}
-                aria-pressed={active}
-                onClick={() => onStatusChange(tab.value)}
-              >
-                {t(tab.labelKey)}
-              </Button>
-            );
-          })}
-        </div>
-      </header>
+      <TableToolbar
+        model={table}
+        id={headingId}
+        title={onRefresh ? tr("模型调用") : t("usage_records_list")}
+        onRefresh={onRefresh}
+        busy={loading}
+      >
+        <Segmented
+          className="usage-status st-switch-small"
+          label={t("usage_status_filter_label")}
+          value={filters.status}
+          onChange={onStatusChange}
+          items={STATUS_TABS.map((o) => [o.value, t(o.labelKey)] as const)}
+        />
+      </TableToolbar>
+      {onOpenTask && (
+        <p className="px-4 pb-3 text-xs text-muted-foreground">
+          {tr("每行是一次模型调用。重试分别列出，可查看单次耗时和费用。AI 会话另列。")}
+        </p>
+      )}
 
       {empty ? (
         !failed && <p className="px-4 pb-5 text-sm text-muted-foreground">{t("usage_records_empty")}</p>
       ) : (
-        <div className="relative overflow-x-auto scroll-fade-x">
-          <table className="w-full min-w-3xl table-fixed border-collapse text-sm">
-            <colgroup>
-              <col className="w-9" />
-              {showProject && <col />}
-              <col />
-              <col />
-              <col className="w-32" />
-              <col className="w-32" />
-              <col className="w-24" />
-              <col className="w-32" />
-              <col className="w-28" />
-            </colgroup>
-            <thead>
-              <tr className="border-t border-border text-left text-xs font-medium wrap-anywhere text-muted-foreground">
-                <th scope="col" className="py-2 pl-3 font-medium">
-                  <span className="sr-only">{t("usage_col_media_type")}</span>
-                </th>
-                {showProject && (
-                  <th scope="col" className="px-2 py-2 font-medium">
-                    {t("usage_col_project")}
-                  </th>
-                )}
-                <th scope="col" className="px-2 py-2 font-medium">
-                  {t("usage_col_target")}
-                </th>
-                <th scope="col" className="px-2 py-2 font-medium">
-                  {t("usage_col_model")}
-                </th>
-                <th scope="col" className="px-2 py-2 font-medium">
-                  {t("usage_col_status")}
-                </th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">
-                  {t("usage_col_duration")}
-                </th>
-                <th scope="col" className="px-2 py-2 font-medium">
-                  {t("usage_col_time")}
-                </th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">
-                  {t("usage_col_cost")}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  <span className="sr-only">{t("usage_row_detail")}</span>
-                </th>
+        <UsageTable model={table}>
+          {inProgress.length > 0 && (
+            <tbody>
+              <tr className="border-t border-border bg-muted/30">
+                <td colSpan={columns} className="px-3 py-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-primary">
+                      {t("usage_status_pending")} · {inProgress.length}
+                    </span>
+                    {onCancelAll && (
+                      <Button size="xs" variant="ghost" className="ml-auto" onClick={onCancelAll}>
+                        {t("usage_cancel_all")}
+                      </Button>
+                    )}
+                  </div>
+                </td>
               </tr>
-            </thead>
+              {inProgress.map(row)}
+            </tbody>
+          )}
 
-            {inProgress.length > 0 && (
-              <tbody>
-                <tr className="border-t border-border bg-muted/30">
-                  <td colSpan={columns} className="px-3 py-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-medium text-primary">
-                        {t("usage_status_pending")} · {inProgress.length}
-                      </span>
-                      {onCancelAll && (
-                        <Button size="xs" variant="ghost" className="ml-auto" onClick={onCancelAll}>
-                          {t("usage_cancel_all")}
-                        </Button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-                {inProgress.map(row)}
-              </tbody>
-            )}
-
-            <tbody>{records.map(row)}</tbody>
-          </table>
-        </div>
+          <tbody>{records.map(row)}</tbody>
+        </UsageTable>
       )}
 
       {showPagination && (
-        <UsagePager from={from} to={to} total={total} hasPrev={pageIndex > 0} hasNext={hasNext} onPage={onPage} />
+        <UsagePager
+          from={from}
+          to={to}
+          total={total}
+          hasPrev={pageIndex > 0}
+          hasNext={hasNext}
+          onPage={onPage}
+        />
       )}
     </section>
   );

@@ -27,8 +27,6 @@ from lib.generation.generation_result import (
     GenerationProblem,
     GenerationSelectionMode,
 )
-from lib.project.focus import WindowSource
-from lib.project.project_change_hints import change_origin
 
 
 @pytest.fixture
@@ -66,38 +64,6 @@ async def _enqueue(queue: GenerationQueue, batch_id: str, unit_id: str) -> dict:
         batch_id=batch_id,
         batch_unit_id=unit_id,
     )
-
-
-async def test_commit_skip_preserves_preflight_skips_and_other_submissions(batch_queue: GenerationQueue) -> None:
-    from lib.generation.generation_queue_client import TargetNoLongerMissing, TaskSpec, submit_generation_batch
-    from lib.generation.generation_result import GenerationSkippedItem
-
-    def filled(_unit_id: str):
-        raise TargetNoLongerMissing
-
-    reused = GenerationSkippedItem(unit_id="E1S03", artifact_path="videos/E1S03.mp4")
-    snapshot = _snapshot("E1S01", "E1S02").model_copy(update={"skipped": [reused]})
-    specs = [
-        TaskSpec.from_request(
-            task_type="video", media_type="video", resource_id=key, script_file="episode_1.json", prompt="推近"
-        )
-        for key in ("E1S01", "E1S02")
-    ]
-    specs[0].commit_guard = filled
-    batch, _, _ = await submit_generation_batch(
-        project_name="demo",
-        operation="generate_videos",
-        requested=snapshot,
-        blocked=[],
-        specs=specs,
-        source="webui",
-        queue=batch_queue,
-    )
-    reread = await batch_queue.get_generation_batch(project_name="demo", batch_id=batch.batch_id)
-    assert [(m.unit_id, m.receipt) for m in reread.members] == [("E1S02", "submitted")]
-    prior, resolved = reread.model_dump()["skipped"]
-    assert prior == reused.model_dump()
-    assert (resolved["unit_id"], resolved["reason"]) == ("E1S01", "no_longer_missing")
 
 
 async def test_deduped_task_keeps_original_owner_and_belongs_to_both_batches(
@@ -147,75 +113,6 @@ async def test_deduped_task_keeps_original_owner_and_belongs_to_both_batches(
     assert terminal.generation_result.requested == ["E1S01", "E1S02"]
     assert terminal.generation_result.succeeded == ["E1S01"]
     assert terminal.generation_result.blocked == ["E1S02"]
-
-
-async def test_reused_grid_keeps_the_window_that_started_the_task(batch_queue: GenerationQueue) -> None:
-    batches = []
-    for window in ("first", "second"):
-        batch_id = await batch_queue.create_generation_batch(
-            project_name="demo", operation="generate_grid", requested=_snapshot("E1S01"), blocked=[], source="webui"
-        )
-        with change_origin(WindowSource(window_id=window)):
-            task = await batch_queue.enqueue_task(
-                project_name="demo",
-                task_type="grid",
-                media_type="image",
-                resource_id="grid-1",
-                batch_id=batch_id,
-                batch_unit_id="E1S01",
-                payload={"scene_ids": ["E1S01"]},
-            )
-        await batch_queue.mark_generation_batch_submitted(project_name="demo", batch_id=batch_id)
-        batches.append(batch_id)
-    assert task["deduped"]
-    await batch_queue.claim_next_task("image")
-    await batch_queue.mark_task_succeeded(task["task_id"], {"file_path": "grids/grid-1.png"})
-    for batch_id in batches:
-        batch = await batch_queue.get_generation_batch(project_name="demo", batch_id=batch_id)
-        assert batch.members[0].task is not None
-        assert batch.members[0].task["origin_window_id"] == "first"
-
-
-async def test_terminal_lookup_includes_batch_reusing_the_running_task(concurrent_session_factory) -> None:
-    queue = GenerationQueue(session_factory=concurrent_session_factory)
-    first, second = [
-        await queue.create_generation_batch(
-            project_name="demo",
-            operation="generate_storyboards",
-            requested=_snapshot("E1S01"),
-            blocked=[],
-            source="mcp",
-        )
-        for _ in range(2)
-    ]
-    task_id = (await _enqueue(queue, first, "E1S01"))["task_id"]
-    await queue.mark_generation_batch_submitted(project_name="demo", batch_id=first)
-    await queue.claim_next_task("image")
-
-    async def finish_and_lookup() -> list[str]:
-        assert await queue.mark_task_succeeded(task_id, {}) == 1
-        return await queue.list_batch_ids_for_tasks([task_id])
-
-    class PauseBeforeMembership(AsyncSession):
-        async def flush(self, objects=None):
-            if any(isinstance(row, BatchTask) and row.deduped for row in self.new):
-                # 已确定复用，但成员尚未写入。让另一个连接尝试提交终态并立即查批。
-                selected.set()
-                await release.wait()
-            await super().flush(objects)
-
-    selected, release = asyncio.Event(), asyncio.Event()
-    writer = GenerationQueue(
-        session_factory=async_sessionmaker(concurrent_session_factory.kw["bind"], class_=PauseBeforeMembership)
-    )
-    async with asyncio.TaskGroup() as group:
-        reuse = group.create_task(_enqueue(writer, second, "E1S01"))
-        await asyncio.wait_for(selected.wait(), timeout=5)
-        lookup = group.create_task(finish_and_lookup())
-        await asyncio.wait({lookup}, timeout=0.25)
-        release.set()
-    assert reuse.result()["task_id"] == task_id
-    assert set(lookup.result()) == {first, second}
 
 
 async def test_fresh_batch_cleanup_waits_for_a_committing_membership(concurrent_session_factory) -> None:
@@ -417,14 +314,14 @@ async def test_batches_and_active_dedup_are_user_scoped(batch_queue: GenerationQ
 
     first_batch = await batch_queue.create_generation_batch(
         project_name="demo",
-        operation="plan_episodes",
+        operation="generate_episode_script",
         requested=_snapshot("episode-1"),
         blocked=[],
         source="embedded",
     )
     first = await batch_queue.enqueue_task(
         project_name="demo",
-        task_type="text_episode_plan",
+        task_type="text_episode_script",
         media_type="text",
         resource_id="episode-1",
         payload={"episode": 1, "instructions": None},
@@ -433,7 +330,7 @@ async def test_batches_and_active_dedup_are_user_scoped(batch_queue: GenerationQ
     )
     other_batch = await batch_queue.create_generation_batch(
         project_name="demo",
-        operation="plan_episodes",
+        operation="generate_episode_script",
         requested=_snapshot("episode-1"),
         blocked=[],
         source="embedded",
@@ -441,7 +338,7 @@ async def test_batches_and_active_dedup_are_user_scoped(batch_queue: GenerationQ
     )
     other = await batch_queue.enqueue_task(
         project_name="demo",
-        task_type="text_episode_plan",
+        task_type="text_episode_script",
         media_type="text",
         resource_id="episode-1",
         payload={"episode": 1, "instructions": None},
@@ -461,14 +358,14 @@ async def test_batches_and_active_dedup_are_user_scoped(batch_queue: GenerationQ
 async def test_text_dedup_rejects_different_request_facts(batch_queue: GenerationQueue) -> None:
     first = await batch_queue.enqueue_task(
         project_name="demo",
-        task_type="text_episode_plan",
+        task_type="text_episode_script",
         media_type="text",
         resource_id="episode-1",
         payload={"episode": 1, "instructions": "first"},
     )
     repeated = await batch_queue.enqueue_task(
         project_name="demo",
-        task_type="text_episode_plan",
+        task_type="text_episode_script",
         media_type="text",
         resource_id="episode-1",
         payload={"episode": 1, "instructions": "first", "projects_root": "/same-projects"},
@@ -479,7 +376,7 @@ async def test_text_dedup_rejects_different_request_facts(batch_queue: Generatio
     with pytest.raises(ActiveTaskRequestConflict):
         await batch_queue.enqueue_task(
             project_name="demo",
-            task_type="text_episode_plan",
+            task_type="text_episode_script",
             media_type="text",
             resource_id="episode-1",
             payload={"episode": 1, "instructions": "different"},

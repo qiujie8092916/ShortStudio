@@ -1,18 +1,16 @@
 """Async repository for generation task queue."""
 
 import logging
-import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable, Collection
-from contextlib import AbstractContextManager
 from datetime import timedelta
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, String, case, cast, func, literal, select, update
+from sqlalchemy import ColumnElement, String, case, cast, func, literal, select, text, update
+from sqlalchemy import bindparam as sa_bindparam
 from sqlalchemy import delete as sa_delete
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from lib.backends.providers import CallStatus
 from lib.db.base import DEFAULT_USER_ID, as_utc, dt_to_iso, utc_now
@@ -23,25 +21,12 @@ from lib.db.repositories.base import BaseRepository, rowcount
 from lib.episode.episode_ids import parse_episode_resource_id
 from lib.generation.task_failure import bound_reason, collapse_cascade_reason, encode_failure, parse_failure
 from lib.generation.task_terminal_events import TERMINAL_TASK_STATUSES
-from lib.infra.async_thread import EventLoopBridge, run_sync_transaction, settle_transaction
 from lib.infra.error_params import FAILURE_MESSAGE_LIMIT
 
 logger = logging.getLogger(__name__)
 
-type TaskCommitGuard = Callable[[str], AbstractContextManager[None]]
-
 ACTIVE_TASK_STATUSES = ("queued", "running")
 ACTIVE_TASK_SNAPSHOT_LIMIT = 5000
-_PRIVATE_TASK_FIELDS = ("_request_identity", "_origin_window_id")
-
-
-def _retired_text_task(task_type: str, payload: object) -> bool:
-    return task_type in {
-        "text_drama_script_plan",
-        "text_narration_script_plan",
-        "text_reference_script_plan",
-        "text_episode_script",
-    } or (task_type == "text_episode_plan" and not {"gap", "replan"}.isdisjoint(_as_dict(payload)))
 
 
 def _active_dedupe_clauses(
@@ -104,7 +89,7 @@ def _task_to_dict(row: Task) -> dict[str, Any]:
         "resource_id": row.resource_id,
         "resource_type": row.resource_type,
         "script_file": row.script_file,
-        "payload": {k: v for k, v in _as_dict(row.payload_json).items() if k not in _PRIVATE_TASK_FIELDS},
+        "payload": _as_dict(row.payload_json),
         "status": row.status,
         "result": _as_dict(row.result_json),
         "error_message": row.error_message,
@@ -146,21 +131,25 @@ class TaskRepository(BaseRepository):
     def __init__(self, session: AsyncSession):
         super().__init__(session)
         self.terminal_events: list[dict[str, Any]] = []
-        self.finished_renders: list[tuple[str, str, dict[str, Any]]] = []
 
-    def _record_terminal_event(self, task: Task, status: str) -> None:
+    def _record_terminal_event(
+        self,
+        *,
+        task_id: str,
+        project_name: str,
+        status: str,
+        task_type: str | None = None,
+        episode: int | None = None,
+    ) -> None:
         """非终态调用是空操作：状态守卫兜住未来新增的非终态调用点，避免发出无对应动作的事件。"""
         if status in TERMINAL_TASK_STATUSES:
-            project_name, task_id = task.project_name, task.task_id
             event: dict[str, Any] = {
                 "task_id": task_id,
                 "project_name": project_name,
                 "status": status,
-                "task_type": task.task_type,
+                "task_type": task_type,
             }
-            if task.media_type == "render":
-                self.finished_renders.append((project_name, task_id, _as_dict(task.payload_json)))
-            if (episode := _task_episode(task)) is not None:
+            if episode is not None:
                 event["episode"] = episode
             self.terminal_events.append(event)
 
@@ -194,30 +183,6 @@ class TaskRepository(BaseRepository):
             unit_id = invalid or unit_ids[0]
             raise ValueError(f"batch '{batch_id}' does not own unit '{unit_id}' in project '{project_name}'")
 
-    async def _try_sqlite_writer(self) -> bool:
-        # 只尝试一次。编辑或删除不能等在途入队提交，归还连接前恢复原先的等待配置。
-        connection = await self.session.connection()
-        timeout = (await connection.exec_driver_sql("PRAGMA busy_timeout")).scalar_one()
-        try:
-            await connection.exec_driver_sql("PRAGMA busy_timeout=0")
-            await connection.exec_driver_sql("BEGIN IMMEDIATE")
-        except OperationalError as exc:
-            if getattr(exc.orig, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
-                return False
-            raise
-        finally:
-            await connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
-        return True
-
-    async def try_lock_render_enqueue(self, task_id: str, *, after_flush: bool) -> bool:
-        """在发布引用前和缺行核查前，分别取得同一把事务锁。"""
-        if self.session.get_bind().dialect.name == "sqlite":
-            # INSERT 成功后本事务已独占写锁。核查从新会话开始，取消也须等连接配置复原。
-            return after_flush or await settle_transaction(self._try_sqlite_writer())
-        # PG 客户端断线后 COMMIT 仍可能在服务端进行。
-        key = int.from_bytes(uuid.UUID(hex=task_id).bytes[:8], signed=True)
-        return bool(await self.session.scalar(select(func.pg_try_advisory_xact_lock(key))))
-
     async def enqueue(
         self,
         *,
@@ -237,7 +202,6 @@ class TaskRepository(BaseRepository):
         batch_id: str | None = None,
         batch_unit_id: str | None = None,
         batch_unit_ids: tuple[str, ...] = (),
-        commit_guard: TaskCommitGuard | None = None,
         new_task_guard: Callable[[AsyncSession, str], Awaitable[None]] | None = None,
         dedupe_guard: Callable[[dict[str, Any], str], None] | None = None,
     ) -> dict[str, Any]:
@@ -284,7 +248,7 @@ class TaskRepository(BaseRepository):
             await self.session.flush()
         except IntegrityError:
             await self.session.rollback()
-            lookup = (
+            result = await self.session.execute(
                 select(Task)
                 .where(
                     *_active_dedupe_clauses(
@@ -299,14 +263,7 @@ class TaskRepository(BaseRepository):
                 .order_by(Task.queued_at.desc())
                 .limit(1)
             )
-            if batch_id is not None:
-                # 选中在途任务后，终态写入须等成员提交，否则终态通知查不到复用它的批次。
-                if self.session.get_bind().dialect.name == "sqlite":
-                    connection = await self.session.connection()
-                    await connection.exec_driver_sql("BEGIN IMMEDIATE")
-                else:
-                    lookup = lookup.with_for_update(read=True)
-            existing = (await self.session.execute(lookup)).scalar_one_or_none()
+            existing = result.scalar_one_or_none()
             if existing:
                 task_id = existing.task_id
                 deduped = True
@@ -329,17 +286,7 @@ class TaskRepository(BaseRepository):
             )
             await self.session.flush()
 
-        if commit_guard is None:
-            await self.session.commit()
-        else:
-            # 任务和成员都已 flush。工作线程内核验并持锁至提交完成，事件循环只执行本事务的 commit。
-            bridge = EventLoopBridge.capture()
-
-            def guarded_commit() -> None:
-                with commit_guard(resource_id):
-                    bridge.run(self.session.commit())
-
-            await run_sync_transaction(guarded_commit)
+        await self.session.commit()
 
         return {
             "task_id": task_id,
@@ -362,7 +309,6 @@ class TaskRepository(BaseRepository):
         submission_state: str = "submitting",
         origin_session_id: str | None = None,
         origin_tool_call_id: str | None = None,
-        origin_input_command: str | None = None,
     ) -> None:
         self.session.add(
             GenerationBatch(
@@ -375,7 +321,6 @@ class TaskRepository(BaseRepository):
                 submission_state=submission_state,
                 origin_session_id=origin_session_id,
                 origin_tool_call_id=origin_tool_call_id,
-                origin_input_command=origin_input_command,
                 user_id=user_id,
                 created_at=utc_now(),
             )
@@ -500,8 +445,6 @@ class TaskRepository(BaseRepository):
         memberships = []
         for membership, task in rows.all():
             item = _task_to_dict(task)
-            if isinstance(task.payload_json, dict) and (window_id := task.payload_json.get("_origin_window_id")):
-                item["origin_window_id"] = window_id
             item.update(unit_id=membership.unit_id, deduped=membership.deduped)
             memberships.append(item)
 
@@ -620,37 +563,43 @@ class TaskRepository(BaseRepository):
         """
         now = utc_now()
 
-        dependency = aliased(Task)
-        candidate = (
-            select(Task.task_id, Task.task_type, Task.payload_json if media_type == "text" else literal(None))
-            .outerjoin(dependency, dependency.task_id == Task.dependency_task_id)
-            .where(
-                Task.status == "queued",
-                Task.media_type == media_type,
-                Task.dependency_task_id.is_(None) | (dependency.status == "succeeded"),
-            )
-            .order_by(Task.queued_at)
-            .limit(1)
-        )
+        params: dict[str, Any] = {"media_type": media_type}
+        provider_filter = ""
         if pool_full_providers:
-            candidate = candidate.where(Task.provider_id.is_(None) | Task.provider_id.not_in(pool_full_providers))
+            provider_filter = "AND (tasks.provider_id IS NULL OR tasks.provider_id NOT IN :providers)"
+            params["providers"] = tuple(pool_full_providers)
+        ownership_filter = ""
         if owned_task_ids:
-            candidate = candidate.where(Task.task_id.not_in(owned_task_ids))
+            ownership_filter = "AND tasks.task_id NOT IN :owned_ids"
+            params["owned_ids"] = tuple(owned_task_ids)
 
-        # v22 文本任务没有安全的执行入口。直接从 queued 落终态，不占槽、不产生 started_at。
-        while True:
-            row = (await self.session.execute(candidate)).first()
-            if row is None:
-                return None
-            target_task_id, task_type, payload = row
-            if media_type != "text" or not _retired_text_task(task_type, payload):
-                break
-            error = encode_failure("legacy_text_task_retired")
-            if await self._mark_failed_from_status(
-                task_id=target_task_id, error_message=error, expected_status="queued"
-            ):
-                await self._cascade_failed_queued(task_id=target_task_id, error_message=error)
-            await self.session.commit()
+        raw_stmt = text(f"""
+            SELECT tasks.task_id
+            FROM tasks
+            LEFT JOIN tasks AS dependency
+              ON dependency.task_id = tasks.dependency_task_id
+            WHERE tasks.status = 'queued'
+              AND tasks.media_type = :media_type
+              {provider_filter}
+              {ownership_filter}
+              AND (
+                tasks.dependency_task_id IS NULL
+                OR dependency.status = 'succeeded'
+              )
+            ORDER BY tasks.queued_at ASC
+            LIMIT 1
+        """)
+        if "providers" in params:
+            raw_stmt = raw_stmt.bindparams(sa_bindparam("providers", expanding=True))
+        if "owned_ids" in params:
+            raw_stmt = raw_stmt.bindparams(sa_bindparam("owned_ids", expanding=True))
+
+        result = await self.session.execute(raw_stmt, params)
+        row = result.first()
+        if not row:
+            return None
+
+        target_task_id = row[0]
 
         update_result = await self.session.execute(
             update(Task)
@@ -669,11 +618,6 @@ class TaskRepository(BaseRepository):
         result = await self.session.execute(select(Task).where(Task.task_id == target_task_id))
         running_task = result.scalar_one()
         task_data = _task_to_dict(running_task)
-        # 执行器更新请求摘要时需保留窗口归属。两者均不进入公开任务载荷。
-        if isinstance(running_task.payload_json, dict):
-            for key in _PRIVATE_TASK_FIELDS:
-                if key in running_task.payload_json:
-                    task_data[key] = running_task.payload_json[key]
         await self.session.commit()
         return task_data
 
@@ -702,7 +646,13 @@ class TaskRepository(BaseRepository):
         await self.session.flush()
         res = await self.session.execute(select(Task).where(Task.task_id == task_id))
         done_task = res.scalar_one()
-        self._record_terminal_event(done_task, "succeeded")
+        self._record_terminal_event(
+            task_id=task_id,
+            project_name=done_task.project_name,
+            status="succeeded",
+            task_type=done_task.task_type,
+            episode=_task_episode(done_task),
+        )
         await self.session.commit()
         return affected
 
@@ -807,7 +757,13 @@ class TaskRepository(BaseRepository):
         await self.session.flush()
         res = await self.session.execute(select(Task).where(Task.task_id == task_id))
         failed_task = res.scalar_one()
-        self._record_terminal_event(failed_task, "failed")
+        self._record_terminal_event(
+            task_id=task_id,
+            project_name=failed_task.project_name,
+            status="failed",
+            task_type=failed_task.task_type,
+            episode=_task_episode(failed_task),
+        )
         return affected
 
     async def _cascade_failed_queued(self, *, task_id: str, error_message: str) -> int:
@@ -941,7 +897,13 @@ class TaskRepository(BaseRepository):
         res = await self.session.execute(select(Task).where(Task.task_id == task_id))
         cancelled_task = res.scalar_one()
         task_data = _task_to_dict(cancelled_task)
-        self._record_terminal_event(cancelled_task, "cancelled")
+        self._record_terminal_event(
+            task_id=task_id,
+            project_name=cancelled_task.project_name,
+            status="cancelled",
+            task_type=cancelled_task.task_type,
+            episode=_task_episode(cancelled_task),
+        )
 
         cancelled.append(task_data)
         dependents = await self.session.execute(
@@ -969,7 +931,7 @@ class TaskRepository(BaseRepository):
         域名；协议标识同批落地，这笔供应商任务的协议归属才可查。None 时不写对应列——保留既有值比
         清空更安全（清空等于丢掉协议归属 / 放弃回放）。
 
-        失败抛异常，由 worker finally 兜底 mark_failed（ADR 0011 fail-fast：未持久化的
+        失败抛异常，由 worker finally 兜底 mark_failed（ADR 0007 fail-fast：未持久化的
         submit 视为整笔失败，避免「幽灵任务」继续在 provider 端跑而 DB 已忘）。
         """
         now = utc_now()
@@ -981,26 +943,7 @@ class TaskRepository(BaseRepository):
         await self.session.execute(update(Task).where(Task.task_id == task_id).values(**values))
         await self.session.commit()
 
-    async def update_running_request_identity(self, task_id: str, payload: dict[str, Any]) -> None:
-        """图像与音频在提交前更新去重身份，视频随检查点写入。"""
-        result = await self.session.execute(
-            update(Task)
-            .where(
-                Task.task_id == task_id,
-                Task.media_type.in_(("image", "audio")),
-                Task.status == "running",
-                Task.execution_checkpoint_json.is_(None),
-                Task.provider_job_id.is_(None),
-            )
-            .values(payload_json=payload, updated_at=utc_now())
-        )
-        if rowcount(result) != 1:
-            raise ValueError(f"request identity update rejected for task: {task_id}")
-        await self.session.commit()
-
-    async def persist_execution_checkpoint(
-        self, task_id: str, checkpoint: dict[str, Any], provider_id: str, *, payload: dict[str, Any] | None = None
-    ) -> None:
+    async def persist_execution_checkpoint(self, task_id: str, checkpoint: dict[str, Any], provider_id: str) -> None:
         """Persist the once-only pre-submit checkpoint and actual provider atomically.
 
         The guarded transition is deliberately narrower than ordinary task metadata updates: only a running
@@ -1017,7 +960,6 @@ class TaskRepository(BaseRepository):
                 Task.provider_job_id.is_(None),
             )
             .values(
-                **({"payload_json": payload} if payload is not None else {}),
                 execution_checkpoint_json=checkpoint,
                 provider_id=provider_id,
                 updated_at=utc_now(),
@@ -1043,7 +985,7 @@ class TaskRepository(BaseRepository):
         await self.session.commit()
 
     async def list_orphan_tasks_on_start(self) -> list[dict[str, Any]]:
-        """返回 running 状态任务用于重启自愈（ADR 0011）。"""
+        """返回 running 状态任务用于重启自愈（ADR 0007）。"""
         result = await self.session.execute(
             select(Task).where(Task.status == "running").order_by(Task.updated_at.asc())
         )
@@ -1114,7 +1056,13 @@ class TaskRepository(BaseRepository):
             select(Task).where(Task.task_id.in_(task_ids), Task.status == "cancelled")
         )
         for updated_task in refreshed.scalars().all():
-            self._record_terminal_event(updated_task, "cancelled")
+            self._record_terminal_event(
+                task_id=updated_task.task_id,
+                project_name=project_name,
+                status="cancelled",
+                task_type=updated_task.task_type,
+                episode=_task_episode(updated_task),
+            )
 
         await self.session.commit()
         skipped = len(task_ids) - cancelled_count
@@ -1126,7 +1074,7 @@ class TaskRepository(BaseRepository):
     async def requeue_running(self, *, limit: int = 1000) -> int:
         """救援扳手：批量把 running 任务回队（保留供 ops 手动执行）。
 
-        Worker 启动期不再自动调，改走 ``list_orphan_tasks_on_start`` + ``resume_video``（ADR 0011）。
+        Worker 启动期不再自动调，改走 ``list_orphan_tasks_on_start`` + ``resume_video``（ADR 0007）。
         """
         now = utc_now()
         limit = max(1, min(5000, limit))
@@ -1203,6 +1151,8 @@ class TaskRepository(BaseRepository):
         resource_id: str | None = None,
         source: str | None = None,
         page: int = 1,
+        sort: str | None = None,
+        usd_cny: float = 7,
         page_size: int = 50,
     ) -> dict[str, Any]:
         page = max(1, page)
@@ -1225,13 +1175,52 @@ class TaskRepository(BaseRepository):
         count_stmt = self._scope_query(count_stmt, Task)
         total = (await self.session.execute(count_stmt)).scalar() or 0
 
-        items_stmt = (
-            select(Task)
-            .where(*filters)
-            .order_by(Task.updated_at.desc(), Task.queued_at.desc())
-            .limit(page_size)
-            .offset(offset)
-        )
+        items_stmt = select(Task).where(*filters)
+        order = [Task.updated_at.desc(), Task.queued_at.desc(), Task.task_id.desc()]
+        if sort:
+            field = sort.removeprefix("-")
+            columns = {
+                "id": Task.task_id,
+                "queued": Task.queued_at,
+                "start": Task.started_at,
+                "end": Task.finished_at,
+                "project": Task.project_name,
+                "status": Task.status,
+                "type": Task.task_type,
+                "target": Task.resource_id,
+                "source": Task.source,
+                "provider": Task.provider_id,
+            }
+            if field == "duration":
+                end = func.coalesce(Task.finished_at, utc_now())
+                if self.session.get_bind().dialect.name == "sqlite":
+                    columns[field] = func.julianday(end) - func.julianday(Task.started_at)
+                else:
+                    columns[field] = end - Task.started_at
+            if field in ("calls", "model", "cost"):
+                from lib.db.repositories.usage_repo import UsageFilters, metered_usd, usage_filter_clauses
+
+                base = (
+                    select(
+                        ApiCall.task_id,
+                        func.sum(metered_usd(usd_cny)).label("cost"),
+                        func.count().label("calls"),
+                        func.min(ApiCall.model).label("model"),
+                    )
+                    .where(ApiCall.task_id.is_not(None), *usage_filter_clauses(UsageFilters(agent=False)))
+                    .group_by(ApiCall.task_id)
+                )
+                ledger = self._scope_query(base, ApiCall).subquery()
+                items_stmt = items_stmt.outerjoin(ledger, ledger.c.task_id == Task.task_id)
+                columns["cost"] = ledger.c.cost
+                columns["calls"] = func.coalesce(ledger.c.calls, 0)
+                columns["model"] = func.coalesce(ledger.c.model, Task.provider_id)
+            value = columns[field]
+            order = [
+                value.desc().nulls_last() if sort.startswith("-") else value.asc().nulls_last(),
+                Task.task_id.desc(),
+            ]
+        items_stmt = items_stmt.order_by(*order).limit(page_size).offset(offset)
         items_stmt = self._scope_query(items_stmt, Task)
         result = await self.session.execute(items_stmt)
         items = [_task_to_dict(t) for t in result.scalars().all()]

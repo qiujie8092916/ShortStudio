@@ -3,7 +3,7 @@ import contextlib
 import json
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from lib.db.models.custom_provider import CustomProvider, CustomProviderModel
 from lib.generation.generation_queue import GenerationQueue
+from lib.generation.generation_queue_client import wait_for_task
+from lib.generation.generation_worker import GenerationWorker
 from lib.project.project_change_hints import register_project_change_batch_listener
 from lib.project.project_manager import ProjectManager
 from lib.project.project_schema import CURRENT_PROJECT_SCHEMA_VERSION
@@ -30,6 +32,8 @@ from server.http.error_handlers import register_error_handlers
 from server.routers.assets import assets
 from server.routers.system import usage
 from server.services.tasks.generation_context import bind_backend_cache
+from server.services.tasks.generation_tasks import execute_generation_task
+from server.services.tasks.resume_executor import execute_resume_video_task
 from tests.auth_deps import AUTH_DEPENDENCIES
 from tests.fakes import bind_session_factory
 from tests.integration.server.agent_tool_support import CLAIMED_BASIS_DIGEST, ToolHarness, fake_caps_resolver
@@ -108,7 +112,7 @@ class FakePM:
                     "segment_id": "E1S01",
                     "image_prompt": "村口黄昏",
                     "novel_text": "黄昏时分，风吹过村口。",
-                    "video_prompt": "镜头平移",
+                    "video_prompt": {"action": "镜头平移", "camera_motion": "Pan", "ambiance_audio": "风声"},
                     "duration_seconds": 4,
                     "generated_assets": {"storyboard_image": "storyboards/scene_E1S01.png"},
                 },
@@ -280,9 +284,8 @@ def usage_app(monkeypatch: pytest.MonkeyPatch) -> Callable[[async_sessionmaker[A
     return build
 
 
-@pytest.fixture
-def fake_ctx(tmp_path: Path, concurrent_session_factory, monkeypatch: pytest.MonkeyPatch) -> ToolHarness:
-    bind_session_factory(monkeypatch, concurrent_session_factory)
+def _build_fake_ctx(tmp_path: Path, session_factory, monkeypatch: pytest.MonkeyPatch) -> ToolHarness:
+    bind_session_factory(monkeypatch, session_factory)
     project_dir = tmp_path / "projects" / "demo"
     project_dir.mkdir(parents=True)
     (project_dir / "storyboards").mkdir()
@@ -291,7 +294,7 @@ def fake_ctx(tmp_path: Path, concurrent_session_factory, monkeypatch: pytest.Mon
     (project_dir / "audio" / "segment_E1S01.wav").write_bytes(b"")
     (project_dir / "audio" / "segment_E1S02.wav").write_bytes(b"")
 
-    queue = GenerationQueue(session_factory=concurrent_session_factory)
+    queue = GenerationQueue(session_factory=session_factory)
     return ToolHarness(
         project_name="demo",
         data_root=tmp_path,
@@ -299,6 +302,56 @@ def fake_ctx(tmp_path: Path, concurrent_session_factory, monkeypatch: pytest.Mon
         queue=queue,
         config_resolver=fake_caps_resolver(),
     )
+
+
+@pytest.fixture
+def idle_fake_ctx(tmp_path: Path, concurrent_session_factory, monkeypatch: pytest.MonkeyPatch) -> ToolHarness:
+    return _build_fake_ctx(tmp_path, concurrent_session_factory, monkeypatch)
+
+
+@pytest.fixture
+async def fake_ctx(
+    tmp_path: Path,
+    concurrent_session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[ToolHarness]:
+    ctx = _build_fake_ctx(tmp_path, concurrent_session_factory, monkeypatch)
+    queue = ctx.queue
+
+    worker = GenerationWorker(
+        queue=queue,
+        lanes=("text",),
+        executor=execute_generation_task,
+        resume_executor=execute_resume_video_task,
+    )
+    worker.poll_interval = 60
+    worker.heartbeat_interval = 60
+    terminal_events: dict[str, asyncio.Event] = {}
+
+    def record_terminal_events(_project_name, _source, changes) -> None:
+        for change in changes:
+            if change.get("entity_type") == "task":
+                terminal_events.setdefault(str(change["entity_id"]), asyncio.Event()).set()
+
+    async def wait_for_worker_task(task_id: str, *, queue: GenerationQueue) -> dict[str, Any]:
+        terminal = terminal_events.setdefault(task_id, asyncio.Event())
+        worker.wake()
+        await asyncio.wait_for(terminal.wait(), timeout=5)
+        return await wait_for_task(task_id, queue=queue)
+
+    unregister = register_project_change_batch_listener(record_terminal_events)
+    monkeypatch.setattr("server.services.episodes.text_task_queue.wait_for_task", wait_for_worker_task)
+    assert await queue.acquire_or_renew_worker_lease(
+        name=worker.lease_name,
+        owner_id=worker.owner_id,
+        ttl_seconds=worker.lease_ttl,
+    )
+    await worker.start()
+    try:
+        yield ctx
+    finally:
+        await worker.stop()
+        unregister()
 
 
 @pytest.fixture
@@ -312,14 +365,14 @@ def active_episode_tasks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any
 
     from lib.db.base import Base, utc_now
     from lib.db.models.task import Task
-    from server.routers.episodes import episode_management
+    from lib.generation import generation_queue
 
     db_path = tmp_path / "active_episode_tasks.sqlite3"
     sync_engine = create_engine(f"sqlite:///{db_path}")
     Base.metadata.create_all(sync_engine)
     async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
     queue = GenerationQueue(session_factory=async_sessionmaker(async_engine, expire_on_commit=False))
-    monkeypatch.setattr(episode_management, "get_generation_queue", lambda: queue)
+    monkeypatch.setattr(generation_queue, "get_generation_queue", lambda: queue)
 
     class _ActiveTaskTable(dict[str, list[dict[str, Any]]]):
         def __setitem__(self, status: str, items: list[dict[str, Any]]) -> None:

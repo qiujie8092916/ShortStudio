@@ -42,7 +42,7 @@ MIGRATION_FAILURE_CODE = "project_migration_failed"
 """Stable code shared by the workflow blocker, the plan problem and the REST refusal."""
 
 RETRY_MIGRATION_ACTION = "retry_project_migration"
-"""The name of the MCP tool that reruns the chain."""
+"""``next_action.type`` and the name of the MCP tool that reruns the chain."""
 
 
 class ProjectMigrationError(ArtifactManifestError, ValueError):
@@ -264,7 +264,7 @@ def clear_migration_failure(project_dir: Path) -> None:
 
     path = migration_failure_path(project_dir)
     try:
-        path.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)  # hard-delete: infra -- 迁移失败判定记录
     except OSError as exc:
         logger.error("无法清除迁移失败记录，该项目仍被阻断：%s（%s）", path, exc)
         raise
@@ -313,7 +313,7 @@ def _write_atomically(path: Path, record: MigrationFailureRecord) -> None:
         os.replace(tmp_name, path)
     except OSError as exc:
         logger.error("无法写入迁移失败记录，该项目不会被阻断：%s（%s）", path, exc)
-        Path(tmp_name).unlink(missing_ok=True)
+        Path(tmp_name).unlink(missing_ok=True)  # hard-delete: temp -- 原子写的临时文件
         raise
 
 

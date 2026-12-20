@@ -4,7 +4,7 @@ import { memoryLocation } from "wouter/memory-location";
 
 import { UsageRecordsSection } from "./UsageRecordsSection";
 
-export function renderUsageRecordsSection(search = "section=usage") {
+export function renderUsageRecordsSection(search = "section=usage", studioView?: "stats" | "records") {
   const location = memoryLocation({
     path: "/app/settings",
     searchPath: search,
@@ -13,7 +13,7 @@ export function renderUsageRecordsSection(search = "section=usage") {
   return {
     ...render(
       <Router hook={location.hook} searchHook={location.searchHook}>
-        <UsageRecordsSection />
+        <UsageRecordsSection studioView={studioView} />
       </Router>,
     ),
     location,

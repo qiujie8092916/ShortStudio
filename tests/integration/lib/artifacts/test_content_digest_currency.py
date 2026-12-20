@@ -15,12 +15,14 @@ import pytest
 from lib.infra.content_digest import FileDigestCache, bind_file_digest_cache, set_file_digest_cache
 from lib.infra.json_io import atomic_write_json
 from lib.project.project_manager import ProjectManager
-from lib.project.project_summary import ArtifactCount, ProjectSummaryService
+from lib.workflow.workflow_state import WorkflowStateService
 from tests.integration.lib.content_read_support import observe_builtin_open, observe_os_fds
-from tests.integration.lib.episode_media_support import make_project as _make_project
-from tests.integration.lib.episode_media_support import register_produced_artifacts as _register_produced_artifacts
-from tests.integration.lib.episode_media_support import valid_ad_shot as _valid_ad_shot
-from tests.integration.lib.episode_media_support import write_artifact as _write_artifact
+from tests.integration.lib.workflow.test_workflow_state import (
+    _make_project,
+    _register_produced_artifacts,
+    _valid_ad_shot,
+    _write_artifact,
+)
 
 SHEET = "characters/Alice.png"
 STORYBOARD = "storyboards/scene_E1S01.png"
@@ -65,8 +67,8 @@ def _storyboard_project(tmp_path: Path) -> tuple[ProjectManager, Path]:
     return pm, project_path
 
 
-def _storyboard_state(pm: ProjectManager) -> ArtifactCount:
-    return ProjectSummaryService(pm).get_project_summary("demo").episodes[0].storyboards
+def _storyboard_state(pm: ProjectManager) -> dict[str, list[str]]:
+    return WorkflowStateService(pm).get_status("demo").artifacts["storyboards"]
 
 
 def _count_content_reads(monkeypatch: pytest.MonkeyPatch, *targets: Path) -> dict[str, int]:
@@ -122,14 +124,15 @@ def test_replaced_design_sheet_stales_the_storyboard_that_uses_it(tmp_path: Path
     """先让摘要缓存装进旧图，再替换图内容：不论大小是否碰巧相同，下游都判 stale。"""
 
     pm, project_path = _storyboard_project(tmp_path)
-    assert _storyboard_state(pm) == ArtifactCount(total=1, available=1, stale=0)
+    assert _storyboard_state(pm)["current_ids"] == ["E1S01"]
     sheet = project_path / SHEET
     assert (len(replacement) == len(sheet.read_bytes())) is (replacement == b"ARTIFACT")
 
     sheet.write_bytes(replacement)
 
     state = _storyboard_state(pm)
-    assert state == ArtifactCount(total=1, available=1, stale=1)
+    assert state["stale_ids"] == ["E1S01"]
+    assert state["current_ids"] == []
 
 
 def test_a_copy_that_changes_the_mtime_keeps_the_storyboard_current(
@@ -139,17 +142,18 @@ def test_a_copy_that_changes_the_mtime_keeps_the_storyboard_current(
 
     pm, project_path = _storyboard_project(tmp_path)
     sheet = project_path / SHEET
-    assert _storyboard_state(pm) == ArtifactCount(total=1, available=1, stale=0)
+    assert _storyboard_state(pm)["current_ids"] == ["E1S01"]
 
     _age(sheet, seconds=1800)
-    assert _storyboard_state(pm) == ArtifactCount(total=1, available=1, stale=0)
+    assert _storyboard_state(pm)["current_ids"] == ["E1S01"]
 
     duplicate = sheet.with_name("Alice.copy.png")
     shutil.copyfile(sheet, duplicate)
     _age(duplicate, seconds=900)
     duplicate.replace(sheet)
     state = _storyboard_state(pm)
-    assert state == ArtifactCount(total=1, available=1, stale=0)
+    assert state["current_ids"] == ["E1S01"]
+    assert state["stale_ids"] == []
 
 
 def test_unchanged_stat_hashes_the_design_sheet_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,9 +164,9 @@ def test_unchanged_stat_hashes_the_design_sheet_once(tmp_path: Path, monkeypatch
     counts = _count_content_reads(monkeypatch, sheet)
 
     for _ in range(3):
-        assert _storyboard_state(pm) == ArtifactCount(total=1, available=1, stale=0)
+        assert _storyboard_state(pm)["current_ids"] == ["E1S01"]
     assert counts["content_reads"] == 1
 
     _age(sheet, seconds=1800)
-    assert _storyboard_state(pm) == ArtifactCount(total=1, available=1, stale=0)
+    assert _storyboard_state(pm)["current_ids"] == ["E1S01"]
     assert counts["content_reads"] == 2

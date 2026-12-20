@@ -12,6 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from lib.episode.episode_paths import REFERENCE_VIDEO_SCRIPT_PLAN_FILENAME, episode_drafts_dir
 from lib.project.project_manager import ProjectManager
 from lib.project.project_schema import CURRENT_PROJECT_SCHEMA_VERSION
 from lib.script.reference_video.script_preview import WARN_UNREGISTERED_MENTION
@@ -77,7 +78,7 @@ class _Acceptance:
     def patch_body_over_rest(self, text: str, unit_id: str = _UNIT_ID) -> dict[str, Any]:
         resp = self.client.patch(
             f"/api/v1/projects/demo/reference-videos/episodes/1/units/{unit_id}",
-            json={"base_revision": script_revision(self.script_on_disk()), "prompt": text},
+            json={"prompt": text},
         )
         assert resp.status_code == 200, resp.text
         return resp.json()["unit"]
@@ -177,6 +178,20 @@ def acceptance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Acceptance:
             ],
         },
     )
+    _write_json(
+        episode_drafts_dir(project_dir, 1) / REFERENCE_VIDEO_SCRIPT_PLAN_FILENAME,
+        {
+            "episode": 1,
+            "units": [
+                {
+                    "unit_id": _UNIT_ID,
+                    "duration_seconds": _UNIT_DURATION,
+                    "text": "草稿上半\n草稿下半",
+                }
+            ],
+        },
+    )
+
     activate_project_manifest(project_dir)
 
     from server.routers.generation import reference_videos as router_mod

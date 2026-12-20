@@ -6,7 +6,7 @@ Supports both user memory (``<data_root>/users/<user_id>/memory/``) and project 
 - ``log.md`` (append-only change and lint log)
 - Topic ``*.md`` pages with lightweight YAML frontmatter and ``[[wiki-links]]`` cross-links.
 
-Project memory deletions move files to project trash (ADR 0024); user memory deletions
+Project memory deletions move files to project trash (``docs/adr/0107``); user memory deletions
 remove files directly.
 """
 
@@ -270,7 +270,7 @@ class AgentMemoryStore:
                 if not path.is_file():
                     raise NotFoundError("memory_file_not_found", filename=filename)
                 if self.project_dir is None:
-                    path.unlink()
+                    path.unlink()  # hard-delete: out-of-scope -- 用户记忆不属于任何项目
                 else:
                     rel = self._project_rel(self.project_dir, filename)
                     project_trash.record_deletion(self.project_dir, {"kind": "memory", "path": rel}, [rel])
@@ -292,6 +292,7 @@ class AgentMemoryStore:
                     obj = {"kind": "memory", "path": self.directory.relative_to(self.project_dir).as_posix()}
                     project_trash.record_deletion(self.project_dir, obj, files)
             if self.project_dir is None:
+                # hard-delete: out-of-scope -- 用户记忆不属于任何项目
                 shutil.rmtree(self.directory, ignore_errors=True)
             self.directory.mkdir(parents=True, exist_ok=True)
             self._record_activity()

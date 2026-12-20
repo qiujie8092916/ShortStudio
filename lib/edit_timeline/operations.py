@@ -7,10 +7,6 @@
 ``transition_to_next``），需要时在同一批里随后重新设置。旁白承载片段被删除时，旁白改挂到该
 视频单元剩下的第一个片段上；旁白落点把旁白改挂到同一视频单元的指定片段上。
 
-字幕改字只存为这条剪法的覆盖文字，按「片段 + 该镜头第几句」定位，不改台词、不触发配音；``text`` 为 null 撤销覆盖。
-省略 ``index`` 时原句须在该镜头里只出现一次。撤销失效改字时按已保存的序号和原句定位。
-只有 ``split`` 分割出的后半段沿用前段的改字，普通插入独立使用原句；删除片段时它的改字一并移除。
-
 BGM 片段按绝对起点摆放，与主轨的增删移动互不影响。整批应用后检查本批改动过的 BGM 片段：起点落在时间线内、
 淡入淡出容得下，且同一时刻只有一首。超出时间线末尾的部分不在这里拒绝，渲染时截断（见 :mod:`lib.edit_timeline.bgm`）。
 """
@@ -28,20 +24,21 @@ from lib.edit_timeline.model import (
     DEFAULT_BGM_FADE_MICROSECONDS,
     DEFAULT_BGM_VOLUME,
     DEFAULT_SOURCE_VOLUME,
-    SUBTITLE_TEXT_MAX_LENGTH,
     VOICEOVER_SOURCE_VOLUME,
     BgmClip,
+    CaptionTrack,
     ClipTrim,
     EditClip,
     EditTimelineContent,
-    SubtitleOverride,
     Transition,
     TransitionType,
     clip_number,
     microseconds_to_seconds,
     seconds_to_microseconds,
 )
+from lib.edit_timeline.readout import clip_source_duration_us
 from lib.edit_timeline.sources import EpisodeSources
+from lib.edit_timeline.takes import TakeId, media_key
 from lib.speech.speech_composition import SpeechMode
 
 MIN_TRIM_MICROSECONDS = 100_000
@@ -50,6 +47,7 @@ MIN_TRIM_MICROSECONDS = 100_000
 MAX_HOLD_MICROSECONDS = 10_000_000
 MIN_TRANSITION_MICROSECONDS = 100_000
 MAX_TRANSITION_MICROSECONDS = 2_000_000
+REASON_MAX_LENGTH = 200
 MIN_BGM_MICROSECONDS = 1_000_000
 """BGM 片段截取后至少保留的时长。"""
 
@@ -68,8 +66,8 @@ _AFTER = Field(description="放到这个剪辑片段之后；null 表示放到�
 
 
 class TrimSpec(_Operation):
-    source_in: FiniteFloat = Field(description="入点，秒，从源素材的开头算起")
-    source_out: FiniteFloat = Field(description="出点，秒，须大于入点且不超过视频或静图的时长")
+    source_in: FiniteFloat = Field(description="入点，秒，从该视频单元 current 视频的开头算起")
+    source_out: FiniteFloat = Field(description="出点，秒，须大于入点且不超过视频时长")
 
 
 class TransitionSpec(_Operation):
@@ -78,6 +76,7 @@ class TransitionSpec(_Operation):
 
 
 class InsertClip(_Operation):
+    take: TakeId | None = None
     op: Literal["insert"]
     unit_id: str = Field(min_length=1, description="视频单元 ID；同一视频单元可以插入多次")
     after: str | None = _AFTER
@@ -86,13 +85,8 @@ class InsertClip(_Operation):
     )
     trim: TrimSpec | None = Field(default=None, description="截取；省略时整段使用")
     hold: FiniteFloat = Field(default=0.0, description="尾部定格延长，秒，0–10")
+    reason: str | None = Field(default=None, description="剪辑理由，渲染时忽略")
     transition_to_next: TransitionSpec | None = Field(default=None, description="到下一片段的转场；省略为硬切")
-
-
-class SplitClip(_Operation):
-    op: Literal["split"]
-    clip: str = _CLIP
-    source_at: FiniteFloat = Field(description="切点，从源素材开头算起的秒数，两侧各至少保留 0.1 秒画面")
 
 
 class DeleteClip(_Operation):
@@ -104,6 +98,23 @@ class MoveClip(_Operation):
     op: Literal["move"]
     clip: str = _CLIP
     after: str | None = _AFTER
+
+
+class SplitClip(_Operation):
+    op: Literal["split"]
+    clip: str = _CLIP
+    offset: FiniteFloat
+
+
+class DuplicateClip(_Operation):
+    op: Literal["duplicate"]
+    clip: str = _CLIP
+
+
+class SetTake(_Operation):
+    op: Literal["set_take"]
+    clip: str = _CLIP
+    take: TakeId | None
 
 
 class SetTrim(_Operation):
@@ -122,6 +133,19 @@ class SetHold(_Operation):
     op: Literal["set_hold"]
     clip: str = _CLIP
     hold: FiniteFloat = Field(description="尾部定格延长，秒，0–10；0 表示不延长")
+
+
+class SetCaption(_Operation):
+    op: Literal["set_caption"]
+    cues: CaptionTrack = ()
+    clip: str = _CLIP
+    caption: str | None = Field(max_length=180, description="片段整段字幕；清空后恢复原字幕")
+
+
+class SetReason(_Operation):
+    op: Literal["set_reason"]
+    clip: str = _CLIP
+    reason: str | None = Field(description="剪辑理由；null 表示清除")
 
 
 class SetTransition(_Operation):
@@ -171,34 +195,23 @@ class DeleteBgm(_Operation):
     clip: str = _BGM_CLIP
 
 
-class SetSubtitle(_Operation):
-    op: Literal["set_subtitle"]
-    clip: str = Field(description="字幕所在的剪辑片段 ID（get_timeline(view=detail) 的 clips[].id）")
-    index: int | None = Field(
-        default=None,
-        ge=0,
-        description="该片段镜头的第几句字幕（clips[].subtitles[].index，从 0 起）；原句在镜头里重复时必填",
-    )
-    source: str = Field(min_length=1, description="这句字幕的原句（clips[].subtitles[].source），用于确认没有改错句")
-    text: str | None = Field(
-        description=f"显示文字，1–{SUBTITLE_TEXT_MAX_LENGTH} 字；null 撤销覆盖、恢复原句。只改字幕，不改台词、不重新配音"
-    )
-
-
 type TimelineOperation = Annotated[
     InsertClip
-    | SplitClip
     | DeleteClip
     | MoveClip
+    | SplitClip
+    | DuplicateClip
+    | SetTake
     | SetTrim
     | SetVolume
     | SetHold
+    | SetReason
+    | SetCaption
     | SetTransition
     | PlaceNarration
     | InsertBgm
     | SetBgm
-    | DeleteBgm
-    | SetSubtitle,
+    | DeleteBgm,
     Field(discriminator="op"),
 ]
 
@@ -207,14 +220,18 @@ TimelineOperationAdapter: TypeAdapter[TimelineOperation] = TypeAdapter(TimelineO
 
 @dataclass(frozen=True, slots=True)
 class AppliedBatch:
-    """记录直接目标与本批改动，包含相邻转场重置和旁白改挂。"""
+    """一批操作应用后的剪辑内容。
+
+    ``targets`` 是操作的作用对象，``referenced`` 另含用作位置锚点的片段；``last_operation`` 记录
+    每个被改动片段最后一次被哪条操作（从 0 起）改动，含插入、跟随相邻关系清掉转场与旁白改挂。
+    """
 
     content: EditTimelineContent
     next_clip_number: int
     next_bgm_number: int
     targets: frozenset[str]
-    changed: frozenset[str]
-    deleted: frozenset[str]
+    referenced: frozenset[str]
+    last_operation: dict[str, int]
 
 
 def _invalid(index: int, message: str, *, clip_id: str | None = None, **params: Any) -> EditTimelineError:
@@ -231,18 +248,15 @@ class _Batch:
     ) -> None:
         self.clips: list[EditClip] = list(content.clips)
         self.bgm: list[BgmClip] = list(content.bgm)
-        self.subtitles: dict[tuple[str, int], SubtitleOverride] = {
-            (item.clip, item.index): item for item in content.subtitle_overrides
-        }
         self.next_clip_number = next_clip_number
         self.next_bgm_number = next_bgm_number
         self.sources = sources
         self.targets: set[str] = set()
+        self.referenced: set[str] = set()
         self.last_operation: dict[str, int] = {}
-        # 纯改字计入修订，但不参与 last_operation 驱动的转场时间窗校验。
-        self.changed_subtitle_clips: set[str] = set()
 
     def _position(self, index: int, clip_id: str, *, field: str = "clip") -> int:
+        self.referenced.add(clip_id)
         if field == "clip":
             self.targets.add(clip_id)
         for position, clip in enumerate(self.clips):
@@ -268,13 +282,31 @@ class _Batch:
         if updated != self.clips[position]:
             self.clips[position] = self._touch(index, updated)
 
-    def _trim(self, index: int, clip_id: str | None, unit_id: str, spec: TrimSpec | None) -> ClipTrim:
-        if unit_id not in self.sources.media:
-            raise _invalid(index, "镜头已删除", clip_id=clip_id, field="trim", allowed="脚本中的镜头")
-        full = self.sources.whole_range(unit_id)
+    def _current_video(self, index: int, clip_id: str | None, unit_id: str) -> tuple[int, int]:
+        """截取所依据的 current 视频：（版本号, 时长微秒）。"""
+        media = self.sources.media.get(unit_id)
+        if self.sources.unit(unit_id.partition("::")[0]) is None or media is None:
+            raise _invalid(
+                index,
+                f"视频单元 {unit_id} 已从脚本删除，不能截取",
+                clip_id=clip_id,
+                field="trim",
+                allowed="引用脚本中现有视频单元的片段",
+            )
+        if media.video_version is None or media.video_duration_us is None:
+            raise _invalid(
+                index,
+                f"视频单元 {unit_id} 还没有可用视频，不能截取",
+                clip_id=clip_id,
+                field="trim",
+                allowed="视频单元已有可用视频的片段",
+            )
+        return media.video_version, media.video_duration_us
+
+    def _trim(self, index: int, clip_id: str | None, unit_id: str, spec: TrimSpec | None) -> ClipTrim | None:
         if spec is None:
-            return full
-        version, whole_us = full.basis_version, full.out_us
+            return None
+        version, whole_us = self._current_video(index, clip_id, unit_id)
         whole = microseconds_to_seconds(whole_us)
         in_range = 0 <= spec.source_in < spec.source_out <= whole + 0.001
         in_us = seconds_to_microseconds(spec.source_in) if in_range else 0
@@ -287,7 +319,7 @@ class _Batch:
         if not in_range or out_us > whole_us or out_us - in_us < MIN_TRIM_MICROSECONDS:
             raise _invalid(
                 index,
-                f"入出点 {spec.source_in}–{spec.source_out} 秒超出范围，镜头 {unit_id} 可用区间"
+                f"入出点 {spec.source_in}–{spec.source_out} 秒超出范围，current 视频（版本 {version}）"
                 f"共 {whole} 秒；合法范围：{allowed}",
                 clip_id=clip_id,
                 field="trim",
@@ -317,6 +349,20 @@ class _Batch:
                 allowed=f"0–{limit}",
             )
         return seconds_to_microseconds(value)
+
+    def _reason(self, index: int, clip_id: str | None, value: str | None) -> str | None:
+        reason = value.strip() if value is not None else ""
+        if not reason:
+            return None
+        if len(reason) > REASON_MAX_LENGTH:
+            raise _invalid(
+                index,
+                f"剪辑理由超过 {REASON_MAX_LENGTH} 个字符",
+                clip_id=clip_id,
+                field="reason",
+                allowed=f"1–{REASON_MAX_LENGTH} 个字符或 null",
+            )
+        return reason
 
     def _transition(self, index: int, clip_id: str | None, spec: TransitionSpec | None) -> Transition | None:
         if spec is None:
@@ -357,17 +403,33 @@ class _Batch:
 
     def apply(self, index: int, operation: TimelineOperation) -> None:
         match operation:
+            case SplitClip() | DuplicateClip():
+                self._divide(index, operation)
             case InsertClip():
                 self._insert(index, operation)
-            case SplitClip():
-                self._split(index, operation)
             case DeleteClip():
                 self._delete(index, operation)
             case MoveClip():
                 self._move(index, operation)
+            case SetTake(clip=clip_id, take=take):
+                position = self._position(index, clip_id)
+                clip = self.clips[position]
+                key = media_key(clip.unit_id, take)
+                media = self.sources.media.get(key)
+                if not media or not media.video_version or not media.video_duration_us:
+                    raise _invalid(index, "该版本不可用，请刷新后重新选择。", clip_id=clip_id, field="take")
+                trim = clip.trim
+                required = (
+                    trim.out_us if trim else max((cue.end_ms * 1000 for cue in clip.cues), default=0) - clip.hold_us
+                )
+                if required > media.video_duration_us:
+                    raise _invalid(index, "该版本短于现有剪点或字幕，请先调整剪辑范围。", clip_id=clip_id, field="take")
+                if trim:
+                    trim = trim.model_copy(update={"basis_version": media.video_version})
+                self._replace(index, position, take=take, trim=trim)
             case SetTrim(clip=clip_id, trim=spec):
                 position = self._position(index, clip_id)
-                trim = self._trim(index, clip_id, self.clips[position].unit_id, spec)
+                trim = self._trim(index, clip_id, self.clips[position].media_key, spec)
                 self._replace(index, position, trim=trim)
             case SetVolume(clip=clip_id, volume=volume):
                 position = self._position(index, clip_id)
@@ -375,6 +437,12 @@ class _Batch:
             case SetHold(clip=clip_id, hold=hold):
                 position = self._position(index, clip_id)
                 self._replace(index, position, hold_us=self._hold(index, clip_id, hold))
+            case SetCaption(clip=clip_id, caption=caption, cues=cues):
+                position = self._position(index, clip_id)
+                self._replace(index, position, caption=None if cues else ((caption or "").strip() or None), cues=cues)
+            case SetReason(clip=clip_id, reason=reason):
+                position = self._position(index, clip_id)
+                self._replace(index, position, reason=self._reason(index, clip_id, reason))
             case SetTransition(clip=clip_id, transition=spec):
                 position = self._position(index, clip_id)
                 transition = self._transition(index, clip_id, spec)
@@ -388,104 +456,40 @@ class _Batch:
                 self._set_bgm(index, operation)
             case DeleteBgm(clip=clip_id):
                 self._touch_bgm(index, self.bgm.pop(self._bgm_position(index, clip_id)))
-            case SetSubtitle():
-                self._set_subtitle(index, operation)
 
-    def _set_subtitle(self, index: int, operation: SetSubtitle) -> None:
-        clip = self.clips[self._position(index, operation.clip)]
-        unit = self.sources.unit(clip.unit_id)
-        sentences = tuple(line.text for line in unit.subtitle_sentences) if unit is not None else ()
-        listing = " / ".join(f"{at}: {sentence}" for at, sentence in enumerate(sentences)) or "（该镜头没有字幕）"
-        if operation.index is None:
-            matches = [at for at, sentence in enumerate(sentences) if sentence == operation.source]
-            if len(matches) > 1:
-                raise _invalid(
-                    index,
-                    f"「{operation.source}」在片段 {clip.id} 的镜头里出现 {len(matches)} 次，用 index 指明改第几句",
-                    clip_id=clip.id,
-                    field="index",
-                    allowed=listing,
-                )
-            at = matches[0] if matches else None
-        elif operation.text is None:
-            # 原句可能已经改写或移除，撤销时只按保存的覆盖核对目标。
-            at = operation.index
-        else:
-            at = (
-                operation.index
-                if operation.index < len(sentences) and sentences[operation.index] == operation.source
-                else None
+    def _divide(self, index: int, operation: SplitClip | DuplicateClip) -> None:
+        pos = self._position(index, operation.clip)
+        clip = self.clips[pos]
+        left = clip.model_copy(update={"transition_to_next": None})
+        right = clip.model_copy(update={"id": f"c{self.next_clip_number}", "carries_narration": False})
+        if isinstance(operation, SplitClip):
+            version, whole = self._current_video(index, clip.id, clip.media_key)
+            trim = clip.trim if clip.trim and clip.trim.basis_version == version else None
+            start, end = (trim.in_us, trim.out_us) if trim else (0, whole)
+            if not 0 < operation.offset < whole / 1e6:
+                raise _invalid(index, "请在片段内部选择分割点", clip_id=clip.id)
+            split = start + seconds_to_microseconds(operation.offset)
+            if min(split - start, end - split) < MIN_TRIM_MICROSECONDS:
+                raise _invalid(index, "分割点两侧至少保留 0.1 秒", clip_id=clip.id)
+            ms = round(operation.offset * 1000)
+            before = tuple(q.model_copy(update={"end_ms": min(q.end_ms, ms)}) for q in clip.cues if q.start_ms < ms)
+            after = tuple(
+                q.model_copy(update={"start_ms": max(q.start_ms - ms, 0), "end_ms": q.end_ms - ms})
+                for q in clip.cues
+                if q.end_ms > ms
             )
-        if at is None:
-            raise _invalid(
-                index,
-                f"「{operation.source}」不是片段 {clip.id}（视频单元 {clip.unit_id}）当前的字幕原句"
-                + ("" if operation.index is None else f"第 {operation.index} 句"),
-                clip_id=clip.id,
-                field="source",
-                allowed=listing,
+            left = left.model_copy(
+                update={
+                    "trim": ClipTrim(in_us=start, out_us=split, basis_version=version),
+                    "hold_us": 0,
+                    "cues": before,
+                }
             )
-        text = None if operation.text is None else operation.text.strip()
-        if text is None or text == operation.source:
-            saved = self.subtitles.get((clip.id, at))
-            if saved is None and text is not None:
-                return
-            if saved is None or saved.source != operation.source:
-                raise _invalid(
-                    index,
-                    f"第 {at} 句没有与「{operation.source}」匹配的字幕覆盖",
-                    clip_id=clip.id,
-                    field="source",
-                    allowed=saved.source if saved else "subtitle_overrides 中的片段、序号和原句",
-                )
-            del self.subtitles[(clip.id, at)]
-            self.changed_subtitle_clips.add(clip.id)
-            return
-        if not text or len(text) > SUBTITLE_TEXT_MAX_LENGTH:
-            raise _invalid(
-                index,
-                f"字幕文字须为 1–{SUBTITLE_TEXT_MAX_LENGTH} 字",
-                clip_id=clip.id,
-                field="text",
-                allowed=f"1–{SUBTITLE_TEXT_MAX_LENGTH} 字，或 null 撤销",
+            right = right.model_copy(
+                update={"trim": ClipTrim(in_us=split, out_us=end, basis_version=version), "cues": after}
             )
-        override = SubtitleOverride(clip=clip.id, index=at, source=operation.source, text=text)
-        if self.subtitles.get((clip.id, at)) != override:
-            self.subtitles[(clip.id, at)] = override
-            self.changed_subtitle_clips.add(clip.id)
-
-    def _split(self, index: int, operation: SplitClip) -> None:
-        position = self._position(index, operation.clip)
-        clip = self.clips[position]
-        trim = clip.trim
-        if trim is None or clip.unit_id not in self.sources.media:
-            raise _invalid(index, "片段没有可分割的源区间", clip_id=clip.id, field="clip", allowed="有明确入出点的镜头")
-        # 切点按毫秒提交，向区间内取整，不改写素材原有的微秒级边界。
-        low = ((trim.in_us + MIN_TRIM_MICROSECONDS + 999) // 1000) / 1000
-        high = ((trim.out_us - MIN_TRIM_MICROSECONDS) // 1000) / 1000
-        if not low <= operation.source_at <= high:
-            raise _invalid(
-                index,
-                "分割后两侧画面均须至少保留 0.1 秒",
-                clip_id=clip.id,
-                field="source_at",
-                allowed=f"{low} ≤ source_at ≤ {high}" if low <= high else "至少有 0.2 秒画面的片段",
-            )
-        cut = seconds_to_microseconds(operation.source_at)
-        self._replace(index, position, trim=trim.model_copy(update={"out_us": cut}), hold_us=0, transition_to_next=None)
-        right = EditClip(
-            id=f"c{self.next_clip_number}",
-            unit_id=clip.unit_id,
-            trim=trim.model_copy(update={"in_us": cut}),
-            source_volume=clip.source_volume,
-            hold_us=clip.hold_us,
-            transition_to_next=clip.transition_to_next,
-        )
-        self.clips.insert(position + 1, self._touch(index, right))
+        self.clips[pos : pos + 1] = [self._touch(index, left), self._touch(index, right)]
         self.next_clip_number += 1
-        for (owner, at), item in list(self.subtitles.items()):
-            if owner == clip.id:
-                self.subtitles[(right.id, at)] = item.model_copy(update={"clip": right.id})
 
     def _insert(self, index: int, operation: InsertClip) -> None:
         unit = self.sources.unit(operation.unit_id)
@@ -497,10 +501,14 @@ class _Batch:
                 allowed=f"集（id={self.sources.script.episode}）脚本中的视频单元 ID",
             )
         clip_id = f"c{self.next_clip_number}"
+        key = media_key(unit.unit_id, operation.take)
+        if operation.take:
+            self._current_video(index, clip_id, key)
         clip = EditClip(
+            take=operation.take,
             id=clip_id,
             unit_id=unit.unit_id,
-            trim=self._trim(index, None, unit.unit_id, operation.trim),
+            trim=self._trim(index, None, key, operation.trim),
             source_volume=(
                 self._volume(index, None, operation.source_volume)
                 if operation.source_volume is not None
@@ -508,6 +516,7 @@ class _Batch:
             ),
             hold_us=self._hold(index, None, operation.hold),
             carries_narration=not any(item.carries_narration for item in self.clips if item.unit_id == unit.unit_id),
+            reason=self._reason(index, None, operation.reason),
             transition_to_next=self._transition(index, None, operation.transition_to_next),
         )
         before = self._next_ids()
@@ -558,6 +567,7 @@ class _Batch:
         self._reset_broken_cuts(index, before)
 
     def _bgm_position(self, index: int, clip_id: str) -> int:
+        self.referenced.add(clip_id)
         self.targets.add(clip_id)
         for position, clip in enumerate(self.bgm):
             if clip.id == clip_id:
@@ -659,6 +669,13 @@ class _Batch:
         if updated != current:
             self.bgm[position] = self._touch_bgm(index, updated)
 
+    def _duration_us(self, clip: EditClip) -> int | None:
+        unit = self.sources.unit(clip.unit_id)
+        media = self.sources.media.get(clip.media_key)
+        if unit is None or media is None:
+            return None
+        return clip_source_duration_us(clip, media, unit.scripted_duration_us) + clip.hold_us
+
     def check_transition_windows(self) -> None:
         """被本批改动过的片段须容得下两侧转场各占的一半；已删除单元与素材未知的片段不查。"""
         for position, clip in enumerate(self.clips):
@@ -670,7 +687,7 @@ class _Batch:
             incoming = previous.transition_to_next if previous is not None else None
             outgoing = clip.transition_to_next
             total_us = sum(t.duration_us for t in (incoming, outgoing) if t is not None)
-            duration_us = clip.duration_us if clip.trim else None
+            duration_us = self._duration_us(clip)
             if total_us == 0 or duration_us is None or total_us <= 2 * duration_us:
                 continue
             limit = microseconds_to_seconds(2 * duration_us)
@@ -684,7 +701,7 @@ class _Batch:
             )
 
     def _timeline_duration_us(self) -> int:
-        return sum(clip.duration_us for clip in self.clips)
+        return sum(duration for clip in self.clips if (duration := self._duration_us(clip)) is not None)
 
     def check_bgm(self) -> None:
         """被本批改动过的 BGM 片段：起点在时间线内，且不与其他 BGM 片段重叠。"""
@@ -734,48 +751,85 @@ def apply_operations(
     sources: EpisodeSources,
     *,
     next_bgm_number: int,
+    check_windows: bool = True,
 ) -> AppliedBatch:
-    """依次应用并校验整批操作。"""
+    """依次应用一批操作；任一条非法即抛出 ``operation_invalid``。
+
+    ``check_windows`` 为 False 时跳过整批的转场窗口与 BGM 摆放检查，只用于先判断并发冲突的预演。
+    """
     batch = _Batch(content, next_clip_number, next_bgm_number, sources)
-    deleted = set()
     for index, operation in enumerate(operations):
         batch.apply(index, operation)
-        # 同一批内刚插入又删除的片段从未发布，不列在客户端要移除的 ID 中。
-        if isinstance(operation, DeleteClip) and clip_number(operation.clip) < next_clip_number:
-            deleted.add(operation.clip)
-        if isinstance(operation, DeleteBgm) and clip_number(operation.clip) < next_bgm_number:
-            deleted.add(operation.clip)
-    batch.check_transition_windows()
-    batch.check_bgm()
-    # 片段删除后它的改字不再有显示的地方，一并移除
-    remaining = {clip.id for clip in batch.clips}
+    if check_windows:
+        batch.check_transition_windows()
+        batch.check_bgm()
     return AppliedBatch(
-        content=EditTimelineContent(
-            clips=tuple(batch.clips),
-            bgm=tuple(sorted(batch.bgm, key=_bgm_order)),
-            subtitle_overrides=tuple(batch.subtitles[key] for key in sorted(batch.subtitles) if key[0] in remaining),
-        ),
+        content=EditTimelineContent(clips=tuple(batch.clips), bgm=tuple(sorted(batch.bgm, key=_bgm_order))),
         next_clip_number=batch.next_clip_number,
         next_bgm_number=batch.next_bgm_number,
         targets=frozenset(batch.targets),
-        changed=frozenset(batch.last_operation) | batch.changed_subtitle_clips,
-        deleted=frozenset(deleted),
+        referenced=frozenset(batch.referenced),
+        last_operation=dict(batch.last_operation),
     )
 
 
-def restore_changes(before: EditTimelineContent, after: EditTimelineContent) -> tuple[frozenset[str], frozenset[str]]:
-    """恢复整版时比较字段和共有片段的相对位置，返回受影响与删除的 ID。"""
-    old = {clip.id: clip for clip in (*before.clips, *before.bgm)}
-    new = {clip.id: clip for clip in (*after.clips, *after.bgm)}
-    changed = {key for key, clip in new.items() if old.get(key) != clip}
-    subtitle_changes = set(before.subtitle_overrides) ^ set(after.subtitle_overrides)
-    changed.update(item.clip for item in subtitle_changes if item.clip in new)
-    previous = (clip.id for clip in before.clips if clip.id in new)
-    current = (clip.id for clip in after.clips if clip.id in old)
-    for left, right in zip(previous, current, strict=True):
-        if left != right:
-            changed.update((left, right))
-    return frozenset(changed), frozenset(old.keys() - new.keys())
+@dataclass(frozen=True, slots=True)
+class ContentDiff:
+    """两份剪辑内容之间改动过的片段：新增、删除、字段变化，以及相对顺序变化（按最长公共子序列判定）。"""
+
+    added: frozenset[str]
+    removed: frozenset[str]
+    modified: frozenset[str]
+    moved: frozenset[str]
+
+    @property
+    def changed(self) -> frozenset[str]:
+        return self.added | self.removed | self.modified | self.moved
+
+
+def _longest_common_subsequence(left: list[str], right: list[str]) -> set[str]:
+    lengths = [[0] * (len(right) + 1) for _ in range(len(left) + 1)]
+    for i, a in enumerate(left):
+        for j, b in enumerate(right):
+            lengths[i + 1][j + 1] = lengths[i][j] + 1 if a == b else max(lengths[i][j + 1], lengths[i + 1][j])
+    kept: set[str] = set()
+    i, j = len(left), len(right)
+    while i and j:
+        if left[i - 1] == right[j - 1]:
+            kept.add(left[i - 1])
+            i, j = i - 1, j - 1
+        elif lengths[i - 1][j] >= lengths[i][j - 1]:
+            i -= 1
+        else:
+            j -= 1
+    return kept
+
+
+def diff_content(before: EditTimelineContent, after: EditTimelineContent) -> ContentDiff:
+    """剪辑片段与 BGM 片段一起比较；BGM 片段按绝对起点摆放，没有相对顺序，不计移动。"""
+    old: dict[str, EditClip | BgmClip] = {clip.id: clip for clip in (*before.clips, *before.bgm)}
+    new: dict[str, EditClip | BgmClip] = {clip.id: clip for clip in (*after.clips, *after.bgm)}
+    common_before = [clip.id for clip in before.clips if clip.id in new]
+    common_after = [clip.id for clip in after.clips if clip.id in old]
+    in_order = _longest_common_subsequence(common_before, common_after)
+    return ContentDiff(
+        added=frozenset(new.keys() - old.keys()),
+        removed=frozenset(old.keys() - new.keys()),
+        modified=frozenset(clip_id for clip_id in old.keys() & new.keys() if old[clip_id] != new[clip_id]),
+        moved=frozenset(clip_id for clip_id in common_before if clip_id not in in_order),
+    )
+
+
+def restore_changed_clip_ids(before: EditTimelineContent, after: EditTimelineContent) -> frozenset[str]:
+    """整段内容替换改动过的片段。
+
+    相对顺序变了时，哪个片段「被移动」没有唯一答案，因此两份内容共有的片段一律计入，宁可让基于旧修订的
+    编辑多报冲突，也不放过被改排的片段。
+    """
+    diff = diff_content(before, after)
+    if not diff.moved:
+        return diff.changed
+    return diff.changed | ({clip.id for clip in after.clips} & {clip.id for clip in before.clips})
 
 
 def sorted_clip_ids(clip_ids: set[str] | frozenset[str]) -> tuple[str, ...]:
@@ -789,7 +843,9 @@ __all__ = [
     "MIN_BGM_MICROSECONDS",
     "MIN_TRANSITION_MICROSECONDS",
     "MIN_TRIM_MICROSECONDS",
+    "REASON_MAX_LENGTH",
     "AppliedBatch",
+    "ContentDiff",
     "DeleteBgm",
     "DeleteClip",
     "InsertBgm",
@@ -797,18 +853,20 @@ __all__ = [
     "MoveClip",
     "PlaceNarration",
     "SetBgm",
+    "SetCaption",
     "SetHold",
-    "SetSubtitle",
+    "SetReason",
+    "SetTake",
     "SetTransition",
     "SetTrim",
     "SetVolume",
-    "SplitClip",
     "TimelineOperation",
     "TimelineOperationAdapter",
     "TransitionSpec",
     "TrimSpec",
     "apply_operations",
     "default_source_volume",
-    "restore_changes",
+    "diff_content",
+    "restore_changed_clip_ids",
     "sorted_clip_ids",
 ]

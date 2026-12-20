@@ -14,13 +14,13 @@ from lib.artifacts.artifact_manifest import (
     ProjectArtifactManifestAdapter,
 )
 from lib.backends.video_frame_slots import gate_video_request
-from lib.generation.generation_queue import ActiveTaskRequestConflict, DispatchProviderChanged, GenerationQueue
+from lib.generation.generation_queue import DispatchProviderChanged
 from lib.generation.video_request_facts import (
     VideoRequestFactsError,
     VideoRequestFactsFailure,
 )
 from server.services.tasks import generation_tasks
-from tests.fakes import use_generation_context, use_generation_queue, use_project_manager, use_video_thumbnail_extractor
+from tests.fakes import use_generation_context, use_project_manager, use_video_thumbnail_extractor
 from tests.integration.server.services.tasks.generation_tasks_support import (
     FakeGenerator,
     async_return,
@@ -69,7 +69,7 @@ async def _load_video_checkpoint(db_factory, task_id: str) -> tuple[object, str 
 
 _BASE_PAYLOAD = {
     "script_file": "episode_1.json",
-    "prompt": "跑",
+    "prompt": {"action": "跑", "camera_motion": "Static", "dialogue": []},
 }
 
 
@@ -124,38 +124,24 @@ class TestGenerationTasks:
         assert assets["video_clip"] == "videos/scene_E1S01.mp4"
         assert assets["video_uri"] == "uri"
 
-    @pytest.mark.parametrize("switch_model", [True, False], ids=["model-and-input", "input-only"])
     async def test_storyboard_worker_materializes_current_request_and_checkpoints_staged_frames(
         self,
         monkeypatch,
         tmp_path,
         bound_db_factory,
-        switch_model,
     ):
         from lib.script.reference_video.execution_checkpoint import StoryboardSubmissionCheckpoint
 
-        model = "doubao-seedance-2-0-260128"
-        queued_model = "doubao-seedance-2-0-fast-260128" if switch_model else model
-        pm, project_path = seed_real_task_project(
-            tmp_path,
-            project_overrides={"content_mode": "drama", "video_provider_i2v": f"ark/{queued_model}"},
-            script={
-                "episode": 1,
-                "title": "Harbor",
-                "content_mode": "drama",
-                "scenes": [
-                    {
-                        "scene_id": "E1S01",
-                        "characters_in_scene": [],
-                        "image_prompt": "Harbor",
-                        "video_prompt": "stale enqueue prompt",
-                        "utterances": [{"kind": "dialogue", "speaker": "Lin", "text": "Wait here"}],
-                        "duration_seconds": 8,
-                    }
-                ],
-            },
-        )
+        pm, project_path = seed_real_task_project(tmp_path)
         seed_current_storyboard(project_path)
+
+        def _prepare_segment(script: dict) -> None:
+            item = script["segments"][0]
+            item["novel_text"] = "旁白正文"
+            item["video_prompt"] = {"action": "current action", "camera_motion": "Static", "dialogue": []}
+            item["duration_seconds"] = 8
+
+        mutate_script_json(project_path, _prepare_segment)
         manifest = project_path / ".arcreel_artifacts.json"
         manifest_before = manifest.read_bytes()
         submitted: dict[str, Mapping[str, object]] = {}
@@ -165,10 +151,9 @@ class TestGenerationTasks:
                 self.video_calls.append(kwargs)
                 start_image = kwargs["start_image"]
                 assert isinstance(start_image, Path)
-                assert f".arcreel/tasks/{task_id}/provider_media/" in start_image.as_posix()
+                assert ".arcreel/tasks/task-storyboard/provider_media/" in start_image.as_posix()
                 assert await asyncio.to_thread(start_image.read_bytes) == b"png"
                 metadata = await kwargs["before_submit"]()
-                await queue.persist_provider_job_id(task_id, "accepted")
                 assert metadata is not None
                 submitted["metadata"] = metadata
                 from lib.artifacts.version_manager import PaidVersionCommit
@@ -177,43 +162,34 @@ class TestGenerationTasks:
                 return project_path / "videos" / "scene_E1S01.mp4", 2, "ref", "uri"
 
         fake_generator = _CheckpointingGenerator()
+        await _seed_running_video_task(bound_db_factory, "task-storyboard")
         use_project_manager(monkeypatch, pm)
-        queue = GenerationQueue(session_factory=bound_db_factory, project_manager=pm)
-        use_generation_queue(monkeypatch, queue)
-        use_generation_context(monkeypatch, fake_resolve_ctx(fake_generator, video_provider=("ark", model)))
+        use_generation_context(monkeypatch, fake_resolve_ctx(fake_generator, supported_durations=(4, 8, 12)))
         use_video_thumbnail_extractor(monkeypatch, async_return(None))
 
-        def set_prompt(prompt):
-            mutate_script_json(project_path, lambda s: s["scenes"][0].update(video_prompt=prompt))
+        await generation_tasks.execute_video_task(
+            "demo",
+            "E1S01",
+            {
+                "script_file": "stale.json",
+                "prompt": {"action": "stale enqueue prompt"},
+                "duration_seconds": 4,
+                "video_provider_i2v": "stale/model",
+            },
+            script_file="episode_1.json",
+            task_id="task-storyboard",
+        )
 
-        async def submit(prompt, seed=42, duration=8):
-            return await queue.enqueue_task(
-                project_name="demo",
-                task_type="video",
-                media_type="video",
-                resource_id="E1S01",
-                script_file="episode_1.json",
-                payload={"script_file": "episode_1.json", "prompt": prompt, "seed": seed, "duration_seconds": duration},
-            )
-
-        task_id = (await submit("stale enqueue prompt", duration=4))["task_id"]
-        set_prompt("current action")
-        mutate_project_json(project_path, lambda p: p.update(video_provider_i2v=f"ark/{model}"))
-        task = await queue.claim_next_task("video")
-        await generation_tasks.execute_generation_task(task, claimed_provider_id="ark")
-
-        raw, _provider_id = await _load_video_checkpoint(bound_db_factory, task_id)
+        raw, _provider_id = await _load_video_checkpoint(bound_db_factory, "task-storyboard")
         assert raw is not None
         checkpoint = StoryboardSubmissionCheckpoint.from_json(raw)
         call = fake_generator.video_calls[0]
         assert checkpoint.script_file == "episode_1.json"
         assert checkpoint.prompt == call["prompt"]
         assert "current action" in checkpoint.prompt
-        assert checkpoint.prompt.count("Wait here") == 1
         assert "stale enqueue prompt" not in checkpoint.prompt
         assert checkpoint.duration_seconds == 8
         assert checkpoint.provider_id == "ark"
-        assert checkpoint.provider_model_id == model
         assert [media.role for media in checkpoint.media] == ["start_image"]
         source = call["reference_sources"][str(call["start_image"])]
         assert source == project_path / checkpoint.media[0].source_locator
@@ -225,24 +201,7 @@ class TestGenerationTasks:
         assert call["formal_output"] is True
         assert submitted["metadata"]["execution_request_digest"] == checkpoint.request_digest
         assert manifest.read_bytes() == manifest_before
-        assert not (project_path / ".arcreel" / "tasks" / task_id / "provider_media").exists()
-        public = await queue.get_task(task_id)
-        assert public is not None
-        assert "_request_identity" not in public
-        assert "_request_identity" not in public["payload"]
-        repeated = await submit("current action")
-        assert repeated["deduped"]
-        assert repeated["task_id"] == task_id
-        with pytest.raises(ActiveTaskRequestConflict):
-            await submit("current action", seed=43)
-        set_prompt("stale enqueue prompt")
-        with pytest.raises(ActiveTaskRequestConflict):
-            await submit("stale enqueue prompt", duration=4)
-        if switch_model:
-            set_prompt("current action")
-            mutate_project_json(project_path, lambda p: p.update(video_provider_i2v=f"ark/{queued_model}"))
-            with pytest.raises(ActiveTaskRequestConflict):
-                await submit("current action")
+        assert not (project_path / ".arcreel" / "tasks" / "task-storyboard" / "provider_media").exists()
 
     async def test_execute_video_task_blocks_on_unresolvable_request_facts(self, monkeypatch, tmp_path):
         """排队期间配置变化让档位收成空集：提交供应商前以原问题码阻断，不回退到未收窄的全集。"""
@@ -260,7 +219,7 @@ class TestGenerationTasks:
             await generation_tasks.execute_video_task(
                 "demo",
                 "E1S01",
-                {"script_file": "episode_1.json", "prompt": "跑"},
+                {"script_file": "episode_1.json", "prompt": {"action": "跑", "camera_motion": "Static"}},
                 claimed_provider_id="other",
             )
 
@@ -284,7 +243,7 @@ class TestGenerationTasks:
         def _set_prompt(script: dict) -> None:
             item = script["segments"][0]
             item["novel_text"] = "旁白正文"
-            item["video_prompt"] = "跑"
+            item["video_prompt"] = {"action": "跑", "camera_motion": "Static", "dialogue": []}
 
         mutate_script_json(project_path, _set_prompt)
         key = ArtifactKey.episode_storyboard(1, "E1S01")
@@ -329,7 +288,7 @@ class TestGenerationTasks:
 
         def _set_shot(script: dict) -> None:
             item = script["shots"][0]
-            item["video_prompt"] = "跑"
+            item["video_prompt"] = {"action": "跑", "camera_motion": "Static", "dialogue": []}
             item["generated_assets"] = {"storyboard_image": "storyboards/scene_E1S01.png"}
 
         mutate_script_json(project_path, _set_shot)
@@ -383,7 +342,7 @@ class TestGenerationTasks:
 
         def _set_shot(script: dict) -> None:
             item = script["shots"][0]
-            item["video_prompt"] = "跑"
+            item["video_prompt"] = {"action": "跑", "camera_motion": "Static", "dialogue": []}
             item["generated_assets"] = {"storyboard_image": "storyboards/scene_E1S01.png"}
 
         mutate_script_json(project_path, _set_shot)

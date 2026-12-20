@@ -17,7 +17,7 @@ uv run python -m scripts.perf.bench all --help
 
 ## 测量与输出
 
-[命令入口](bench.py)中的 `all` 子命令会依次完成项目构建、空闲请求测量和高峰模拟，并将结果写入数据目录下的 `out/`。覆盖接口包括工作台摘要（`workspace`）、旧项目详情（`project`）和参考单元列表（`units`）。可通过 `--only` 选择子集单独测量工作台入口。
+[命令入口](bench.py)中的 `all` 子命令会依次完成项目构建、空闲请求测量和高峰模拟，并将结果写入数据目录下的 `out/`。覆盖接口包括工作台摘要（`workspace`）、旧项目详情（`project`）、费用估算（`cost`）、无参制作状态（`wf_status`）、指定集制作状态（`wf_ep_status`）、无参工作流规划（`wf_plan`）、指定集工作流规划（`wf_ep_plan`）、逐集下一步首窗（`wf_episodes`）和参考单元列表（`units`）。可通过 `--only` 选择子集以对照历史 5 接口基线或单独测量工作流 v3 与工作台入口。
 
 | 指标 | 口径 |
 |---|---|
@@ -45,7 +45,7 @@ uv run python -m scripts.perf.bench all --episodes 686 --distribution tail --ep 
 
 每个接口另起进程记录请求前 RSS、10 ms 采样峰值与进程高水位（KiB）。`--tracemalloc` 增加独立轮次，记录 Python 分配峰值（字节）。采样轮次独立于首开和空闲延迟统计。JSON 读次数按项目、脚本和历史文件的只读打开次数计。版本写锁累计等待统计模拟视频提交持锁入口。生产观测及部署环境见 [Spec #4044](https://github.com/ArcReel/ArcReel/issues/4044)。
 
-行为样本位于 [tests/fixtures/perf_before](../../tests/fixtures/perf_before)。运行 `uv run python -m pytest tests/integration/lib/project/test_perf_before.py tests/integration/lib/artifacts/test_sqlite_history.py` 可检查两种归档的导入、再次导出及版本号分配。
+行为样本位于 [tests/fixtures/perf_before](../../tests/fixtures/perf_before)。运行 `uv run python -m pytest tests/integration/lib/project/test_perf_before.py tests/integration/lib/artifacts/test_sqlite_history.py` 可检查工作流 v2 输出、旧项目升级、两种归档的导入及版本号分配。
 
 [before 报告](before/)内的 `argv` 给出复跑命令。90 集使用默认的 240 秒高峰。300 集混合分布和 686 集尾集未完成分布使用 1 KiB 媒体、1 次热读和 8 秒高峰；前者覆盖五个接口，后者测量第 686 集单元列表，写入后的高峰重拉仍按写入集取数。300 集全完成与 stale 混合报告单测无参 `workflow-status`。各轮共用一台 4 核 Linux 主机，部分构建和测量时段重叠。比较时需同时查看请求数与排空时间，单样本 p95 等于本次耗时。
 

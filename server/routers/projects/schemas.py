@@ -4,28 +4,27 @@ import logging
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 logger = logging.getLogger(__name__)
 
-from lib.agent.profile_manifest import ContentMode
 from lib.db import async_session_factory
 from lib.episode.episode_target_duration import (
     MAX_EPISODE_TARGET_DURATION,
     MIN_EPISODE_TARGET_DURATION,
     is_valid_episode_target_duration,
 )
-from lib.project.project_migration_report import MigrationReport
-from lib.project.project_summary import (
-    EpisodeProductionStatus,
-    EpisodeScriptStatus,
-    EpisodesSummary,
-)
+from lib.episode.source_kinds import SourceKind
 from lib.speech.narration_config import (
     POST_PRODUCTION,
     NarrationDelivery,
 )
 from lib.speech.speech_rate import MAX_SPEECH_RATE_UPS, MIN_SPEECH_RATE_UPS, is_valid_speech_rate
+from lib.workflow.workflow_state import (
+    EpisodeProductionStatus,
+    EpisodeScriptStatus,
+    EpisodesSummary,
+)
 from server.http.i18n import Translator
 
 router = APIRouter()
@@ -90,13 +89,14 @@ class CreateProjectRequest(BaseModel):
     name: str | None = None
     title: str | None = None
     style: str | None = ""
-    content_mode: ContentMode | None = "narration"
+    content_mode: Literal["ad"] = "ad"
     aspect_ratio: str | None = "9:16"
     default_duration: int | None = None
     episode_target_duration: int | None = None
     target_duration: int | None = Field(default=None, gt=0)
     brief: str | None = None
-    generation_mode: Literal["storyboard", "reference_video"]
+    generation_mode: Literal["reference_video"] = "reference_video"
+    grid_storyboard: Literal[False] = False
     speech_rate_units_per_second: SpeechRateOverride = None
     style_template_id: str | None = None
     video_backend: str | None = None
@@ -135,19 +135,16 @@ PatchDuration = Annotated[int | None, BeforeValidator(_reject_invalid_duration_t
 
 
 class UpdateProjectRequest(BaseModel):
-    @model_validator(mode="before")
-    @classmethod
-    def reject_legacy_brief(cls, value: Any) -> Any:
-        if isinstance(value, dict) and "brief" in value:
-            raise ValueError("Use the episode source endpoint with its revision")
-        return value
-
+    cut_short_edge: Literal[720, 1080] | None = None
+    cut_fps: Literal[24, 25, 30] | None = None
     title: str | None = None
     style: str | None = None
     aspect_ratio: str | None = None
     default_duration: PatchDuration = Field(default=None, gt=0)
     episode_target_duration: PatchDuration = None
     target_duration: PatchDuration = Field(default=None, gt=0)
+    brief: str | None = None
+    grid_storyboard: bool | None = None
     video_backend: str | None = None
     video_provider_i2v: str | None = None
     video_provider_r2v: str | None = None
@@ -202,14 +199,12 @@ class WorkspaceResponse(BaseModel):
     project: dict[str, Any]
     summary: WorkspaceSummary
     asset_fingerprints: dict[str, int]
-    migration_report: MigrationReport | None = None
 
 
 class InsertScriptItemRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     script_file: str
-    base_revision: int = Field(ge=1, strict=True)
     after_id: str | None = Field(default=None, min_length=1)
     novel_text: str | None = None
 
@@ -218,74 +213,47 @@ class MoveScriptItemRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     script_file: str
-    base_revision: int = Field(ge=1, strict=True)
     after_id: str | None = Field(min_length=1)
 
 
 class UpdateSceneRequest(BaseModel):
     script_file: str
-    base_revision: int = Field(ge=1, strict=True)
     updates: dict
 
 
 class UpdateShotRequest(BaseModel):
     script_file: str
-    base_revision: int = Field(ge=1, strict=True)
     updates: dict
 
 
 class UpdateSegmentRequest(BaseModel):
     script_file: str
-    base_revision: int = Field(ge=1, strict=True)
     duration_seconds: int | None = None
     segment_break: bool | None = None
     novel_text: str | None = None
-    utterances: list[dict] | None = None
-    image_model: str | None = None
-    video_model: str | None = None
-    image_prompt: str | None = None
-    video_prompt: str | None = None
+    image_prompt: dict | str | None = None
+    video_prompt: dict | str | None = None
     note: str | None = None
     characters_in_segment: list[str] | None = None
     scenes: list[str] | None = None
     props: list[str] | None = None
 
 
-OverviewField = Literal["synopsis", "genre", "theme", "world_setting"]
-
-
 class UpdateOverviewRequest(BaseModel):
-    """故事设定的手动编辑。只提交改动的字段，并附上提交方读到的原值，过期即拒绝。"""
-
-    model_config = ConfigDict(extra="forbid")
-
     synopsis: str | None = None
     genre: str | None = None
     theme: str | None = None
     world_setting: str | None = None
-    base: dict[OverviewField, str] = Field(description="各改动字段在编辑前读到的值，未设置的字段为空字符串")
-
-    def changes(self) -> dict[OverviewField, str]:
-        values: dict[OverviewField, str | None] = {
-            "synopsis": self.synopsis,
-            "genre": self.genre,
-            "theme": self.theme,
-            "world_setting": self.world_setting,
-        }
-        return {field: value for field, value in values.items() if value is not None}
-
-    @model_validator(mode="after")
-    def check_base(self) -> UpdateOverviewRequest:
-        changes = self.changes()
-        if not changes:
-            raise ValueError("至少提交一个故事设定字段")
-        if set(changes) != set(self.base):
-            raise ValueError("base 必须恰好覆盖本次提交的字段")
-        return self
 
 
 class UpdateEpisodeRequest(BaseModel):
     title: str
+
+
+class UpdateEpisodeSourceRequest(BaseModel):
+    text: str
+    source_kind: SourceKind | None = None
+    confirm: bool = False
 
 
 __all__ = [
@@ -296,6 +264,7 @@ __all__ = [
     "PatchDuration",
     "RegisteredCount",
     "UpdateEpisodeRequest",
+    "UpdateEpisodeSourceRequest",
     "UpdateOverviewRequest",
     "UpdateProjectRequest",
     "UpdateSceneRequest",

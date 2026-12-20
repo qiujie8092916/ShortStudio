@@ -88,8 +88,8 @@ async def test_unlisted_builtin_tts_model_returns_catalog_error(tmp_path, monkey
             "/api/v1/projects",
             json={
                 "title": "Demo2",
-                "content_mode": "narration",
-                "generation_mode": "storyboard",
+                "content_mode": "ad",
+                "generation_mode": "reference_video",
                 "narration_delivery": "use_tts",
                 **unlisted,
             },

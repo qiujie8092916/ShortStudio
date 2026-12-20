@@ -1,4 +1,4 @@
-"""剪辑时间线：一集的一套具名剪辑决策，成片与剪映草稿的唯一真相源（ADR 0007）。"""
+"""剪辑时间线：一集的一套具名剪辑决策，成片与剪映草稿的唯一真相源（``docs/adr/0090``）。"""
 
 from lib.edit_timeline.errors import EditTimelineError, EditTimelineErrorCode
 from lib.edit_timeline.model import RevisionAuthor
@@ -10,6 +10,7 @@ from lib.edit_timeline.readout import (
     TimelineIssue,
 )
 from lib.edit_timeline.service import (
+    ConcurrentRevision,
     EditTimelineService,
     EditTimelineWriteResult,
     RevisionHistory,
@@ -18,6 +19,7 @@ from lib.edit_timeline.service import (
 )
 
 __all__ = [
+    "ConcurrentRevision",
     "EditTimelineError",
     "EditTimelineErrorCode",
     "EditTimelineReadout",

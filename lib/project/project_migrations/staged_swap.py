@@ -2,7 +2,7 @@
 
 v6 迁移在同父目录 staging 树上改写，全部成功后用两次 ``os.replace`` 把项目目录换成 staging 树：
 先把原目录改名为 rollback 目录，再把 staging 树改名为项目目录。迁移器进程内的 ``finally`` 负责把
-失败的交换改回；两次改名之间进程被强杀属于非常规条件，不做自动恢复，只保证清理端
+失败的交换改回；两次改名之间进程被强杀属于非常规条件，不做自动恢复（ADR 0022），只保证清理端
 不删项目目录缺失时的 rollback 目录，留给人工改回。
 """
 
@@ -112,7 +112,7 @@ def cleanup_completed_swap_dirs(
                 continue
         except OSError:
             continue
-        shutil.rmtree(child, ignore_errors=True)
+        shutil.rmtree(child, ignore_errors=True)  # hard-delete: infra -- 迁移完成后的回滚与暂存交换目录
         if child.exists():
             logger.warning("无法删除迁移中间目录：%s", child)
 

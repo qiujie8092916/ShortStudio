@@ -3,6 +3,7 @@ import { ApiRequestError } from "@/api/errors";
 import { API } from "@/api";
 import { useAppStore } from "@/stores/app-store";
 import { episodeScriptRevisionKey, useProjectsStore } from "@/stores/projects-store";
+import { DEMO_PROJECT_NAME } from "@/onboarding/demo-project";
 import type { ProjectData } from "@/types";
 import { createDeferred } from "@/test/deferred";
 import { makeWorkspaceResponse } from "@/test/factories";
@@ -94,7 +95,7 @@ describe("projects-store refreshProject & script coordination", () => {
 
     const script = vi.spyOn(API, "getScript").mockResolvedValue({
       script: { episode: 1, segments: [] } as never,
-      revision: 1,
+      revision: "r1",
     });
     await store.loadEpisodeScript("demo", 1, "one.json");
     const revision = useProjectsStore.getState().projectWideRevisions.demo;
@@ -177,17 +178,17 @@ describe("projects-store refreshProject & script coordination", () => {
     expect(useProjectsStore.getState().currentProjectData?.title).toBe("C-数据");
   });
 
-  it("rejects stale responses after project switch, or null transition window", async () => {
+  it("rejects stale responses after demo takeover, project switch, or null transition window", async () => {
     const store = useProjectsStore.getState();
 
-    // Project switch
+    // Demo project takeover
     const dReal = createDeferred<GetWorkspaceResult>();
     const spy = vi.spyOn(API, "getWorkspace").mockReturnValueOnce(dReal.promise);
     const pReal = store.refreshProject("real-project");
-    store.setCurrentProject("another", makeProject("演示"), {}, {});
+    store.setCurrentProject(DEMO_PROJECT_NAME, makeProject("演示"), {}, {});
     dReal.resolve(makeResult("迟到真实"));
     expect(await pReal).toBe("cancelled");
-    expect(useProjectsStore.getState().currentProjectName).toBe("another");
+    expect(useProjectsStore.getState().currentProjectName).toBe(DEMO_PROJECT_NAME);
 
     // Null transition window after loading a project
     store.setCurrentProject("A", makeProject("A-数据"), {}, {});
@@ -258,9 +259,9 @@ describe("projects-store refreshProject & script coordination", () => {
       store.setCurrentProject("demo", project.project);
       vi.spyOn(API, "getWorkspace").mockResolvedValue(project);
       vi.spyOn(API, "getScript")
-        .mockResolvedValueOnce({ script: { episode: 1, segments: [] } as never, revision: 1 })
+        .mockResolvedValueOnce({ script: { episode: 1, segments: [] } as never, revision: "old" })
         .mockRejectedValueOnce(failure)
-        .mockResolvedValueOnce({ script: { episode: 1, segments: [] } as never, revision: 2 });
+        .mockResolvedValueOnce({ script: { episode: 1, segments: [] } as never, revision: "new" });
 
       expect(await store.loadEpisodeScript("demo", 1, "episode_1.json")).toBe("success");
       const onError = vi.fn();
@@ -270,7 +271,7 @@ describe("projects-store refreshProject & script coordination", () => {
       expect(useProjectsStore.getState().currentScripts).toEqual({});
 
       expect(await store.refreshProject("demo")).toBe("success");
-      expect(useProjectsStore.getState().activeEpisodeScript.revision).toBe(2);
+      expect(useProjectsStore.getState().activeEpisodeScript.revision).toBe("new");
     },
   );
 
@@ -281,7 +282,7 @@ describe("projects-store refreshProject & script coordination", () => {
     });
     const store = useProjectsStore.getState();
     store.setCurrentProject("demo", project.project);
-    const snapshot = { script: { episode: 1, segments: [] } as never, revision: 1 };
+    const snapshot = { script: { episode: 1, segments: [] } as never, revision: "r1" };
     const reread = createDeferred<typeof snapshot>();
     const started = createDeferred<void>();
     vi.spyOn(API, "getWorkspace").mockResolvedValue(project);
@@ -310,13 +311,13 @@ describe("projects-store refreshProject & script coordination", () => {
         episodes: [{ episode: 1, title: "EP1", script_file: "scripts/episode_1.json", script_status: "generated" }],
       };
       store.setCurrentProject("demo", null);
-      const old = { script: { episode: 1, segments: [] } as never, revision: 1 };
+      const old = { script: { episode: 1, segments: [] } as never, revision: "old" };
       vi.spyOn(API, "getScript")
         .mockImplementationOnce(async (_p, _f, options) => {
           options?.onVersion?.("one");
           return old;
         })
-        .mockResolvedValue({ ...old, revision: 2 });
+        .mockResolvedValue({ ...old, revision: "new" });
       vi.spyOn(API, "getWorkspace").mockResolvedValue(makeWorkspaceResponse(project));
       const stat = vi.spyOn(API, "getScriptVersion").mockResolvedValue({ file_version: "one" });
 
@@ -326,7 +327,7 @@ describe("projects-store refreshProject & script coordination", () => {
       expect(await store.refreshProject("demo")).toBe("success");
       await reading;
       expect(stat).toHaveBeenCalledTimes(1);
-      expect(useProjectsStore.getState().activeEpisodeScript.revision).toBe(1);
+      expect(useProjectsStore.getState().activeEpisodeScript.revision).toBe("old");
 
       // Mismatched later baseline invalidates stale degraded read
       vi.mocked(API.getWorkspace).mockRejectedValueOnce(new Error("503"));
@@ -336,7 +337,7 @@ describe("projects-store refreshProject & script coordination", () => {
       expect(useProjectsStore.getState().activeEpisodeScript).toMatchObject({ status: "error", error: "503" });
 
       expect(await store.refreshProject("demo", { scope: { episodes: [1] } })).toBe("success");
-      expect(useProjectsStore.getState().activeEpisodeScript.revision).toBe(2);
+      expect(useProjectsStore.getState().activeEpisodeScript.revision).toBe("new");
     } finally {
       vi.useRealTimers();
     }
@@ -352,7 +353,7 @@ describe("projects-store refreshProject & script coordination", () => {
       });
       const read = vi.spyOn(API, "getScript").mockImplementation(async (_project, _file, options) => {
         options?.onVersion?.("one");
-        return { script: { segments: [] } as never, revision: 1 };
+        return { script: { segments: [] } as never, revision: "r1" };
       });
       const probe = createDeferred<{ file_version: string }>();
       vi.spyOn(API, "getScriptVersion").mockReturnValue(probe.promise);
@@ -363,7 +364,7 @@ describe("projects-store refreshProject & script coordination", () => {
       probe.reject(new Error("503"));
 
       expect(await reading).toBe("success");
-      expect(useProjectsStore.getState().activeEpisodeScript).toMatchObject({ status: "ready", revision: 1 });
+      expect(useProjectsStore.getState().activeEpisodeScript).toMatchObject({ status: "ready", revision: "r1" });
       expect(read).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
@@ -387,7 +388,7 @@ describe("projects-store refreshProject & script coordination", () => {
         options?.onVersion?.("A-old");
         first.resolve();
       }
-      return { script: { segments: [] } as never, revision: file === "episode_2.json" ? 2 : 1 };
+      return { script: { segments: [] } as never, revision: file };
     });
 
     const ep1Read = store.loadEpisodeScript("demo", 1, "episode_1.json", { speculative: true });
@@ -400,7 +401,7 @@ describe("projects-store refreshProject & script coordination", () => {
     expect(useProjectsStore.getState().activeEpisodeScript).toMatchObject({
       episode: 2,
       status: "ready",
-      revision: 2,
+      revision: "episode_2.json",
     });
     expect(read).toHaveBeenCalledTimes(2);
   });
@@ -408,7 +409,7 @@ describe("projects-store refreshProject & script coordination", () => {
   it("cancels speculative script read when initial workspace load fails", async () => {
     const store = useProjectsStore.getState();
     store.setCurrentProject("demo", null);
-    vi.spyOn(API, "getScript").mockResolvedValue({ script: { episode: 1, segments: [] } as never, revision: 1 });
+    vi.spyOn(API, "getScript").mockResolvedValue({ script: { episode: 1, segments: [] } as never, revision: "r1" });
     vi.spyOn(API, "getWorkspace").mockRejectedValue(new Error("workspace failed"));
 
     const read = store.loadEpisodeScript("demo", 1, "episode_1.json", { speculative: true });
@@ -439,7 +440,7 @@ describe("projects-store refreshProject & script coordination", () => {
     expect(await useProjectsStore.getState().refreshProject("demo")).toBe("success");
 
     vi.spyOn(API, "getScript").mockImplementation((_proj, file) =>
-      Promise.resolve({ script: { episode: 1, segments: [], file } as never, revision: 1 }),
+      Promise.resolve({ script: { episode: 1, segments: [], file } as never, revision: `rev:${file}` }),
     );
     expect(await useProjectsStore.getState().loadEpisodeScript("demo", 1, "episode_1.json")).toBe("success");
 
@@ -493,7 +494,7 @@ describe("projects-store refreshProject & script coordination", () => {
     });
     const scriptSpy = vi.spyOn(API, "getScript").mockResolvedValue({
       script: { episode: 2, segments: [] } as never,
-      revision: 2,
+      revision: "r2",
     });
 
     const store = useProjectsStore.getState();

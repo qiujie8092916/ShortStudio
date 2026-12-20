@@ -16,6 +16,9 @@ MESSAGES = {
     "val_field_must_be_nonempty_string": "{field} must be a non-empty string",
     "val_field_must_be_object": "{field} must be an object",
     "val_field_invalid": "{field} is invalid: {detail}",
+    "val_ledger_source_file_not_relative": "source_file must be a project-relative POSIX path",
+    "val_ledger_source_file_escapes": "source_file must not be absolute or contain ..",
+    "val_ledger_start_after_end": "start must not be greater than end",
     "val_field_bad_timestamp": "{field} is not a valid ISO8601 timestamp: {value}",
     "val_item_must_be_object": "{prefix}: must be an object",
     "val_item_format_object": "{prefix}: malformed data, expected an object",
@@ -36,7 +39,9 @@ MESSAGES = {
     "val_cannot_load_script": "Cannot load script file: {path}",
     "val_unrecognized_entry": "Unrecognized extra file/directory found: {name}",
     "val_novel_must_be_object": "The novel field must be an object",
+    "val_ledger_status_type": "{prefix}: ledger_status must be a string, got: {value}",
     "val_source_origin_invalid": "{prefix}: invalid source_origin '{value}', must be one of {allowed}",
+    "val_source_range_requires_whole_source": "{prefix}: only an episode cut from the whole source (source_origin whole_source) can have source_range",
     "val_whole_source_file_invalid": "whole_source_files[{index}] must be an object with source_file pointing to a .txt or .md file directly under source/",
     "val_episode_missing_num_at": "{prefix}: missing required field episode (integer)",
     "val_episode_missing_title_at": "{prefix}: missing required field title (string, may be empty)",
@@ -54,6 +59,7 @@ MESSAGES = {
         "Ad/short-film projects do not carry episode_target_duration "
         "(overall episode length is budgeted against target_duration)"
     ),
+    "val_ad_no_grid_storyboard": "Ad/short-film projects do not support multi-grid storyboards (grid_storyboard)",
     "val_ad_episodes_single": "Ad/short-film projects must always have exactly one episode entry (episode 1)",
     "val_ad_shots_missing": "The ad script is missing the shots array",
     "val_ad_duration_drift": (
@@ -108,21 +114,25 @@ MESSAGES = {
     "val_skeleton_mismatch_reference_known": (
         "Script skeleton does not match the project generation mode: the mode is {route}, which requires the "
         "{expected} ({expected_noun}) skeleton, but this script uses {actual} ({actual_noun}). "
+        "Call generate_script_plan to re-split this episode, then regenerate the script. "
         "The script can still be viewed, edited and exported."
     ),
     "val_skeleton_mismatch_reference_none": (
         "Script skeleton does not match the project generation mode: the mode is {route}, which requires the "
         "{expected} ({expected_noun}) skeleton, but this script has no skeleton array at all. "
+        "Call generate_script_plan to re-split this episode, then regenerate the script. "
         "The script can still be viewed, edited and exported."
     ),
     "val_skeleton_mismatch_storyboard_known": (
         "Script skeleton does not match the project generation mode: the mode is {route}, which requires the "
         "{expected} ({expected_noun}) skeleton, but this script uses {actual} ({actual_noun}). "
+        "Re-run episode splitting (script_plan) to re-split this episode, then regenerate the script. "
         "The script can still be viewed, edited and exported."
     ),
     "val_skeleton_mismatch_storyboard_none": (
         "Script skeleton does not match the project generation mode: the mode is {route}, which requires the "
         "{expected} ({expected_noun}) skeleton, but this script has no skeleton array at all. "
+        "Re-run episode splitting (script_plan) to re-split this episode, then regenerate the script. "
         "The script can still be viewed, edited and exported."
     ),
     "val_unit_duration_clamped": (
@@ -168,6 +178,7 @@ MESSAGES = {
     "arch_canonical_path_normalized": "{location}: normalized to {path}",
     "arch_current_asset_materialized": "{location}: restored the current file {target} from {source}",
     "arch_current_asset_restored_from_version": "{location}: restored the current file {target} from {source}",
+    "arch_shorts_only": "Only reference-video projects can be imported. The archive was skipped. Existing works are unchanged.",
     "arch_invalid_conflict_policy": "Invalid conflict policy",
     "arch_conflict_policy_unsupported": "conflict_policy only supports prompt, rename or overwrite; got: {value}",
     "arch_import_validation_failed": "Import package validation failed",
@@ -434,6 +445,33 @@ MESSAGES = {
     "val_market_cli_check_failed": "Market source check failed with {count} issue(s)",
     "val_market_cli_generate_written": "Wrote {path} ({count} entries)",
     "val_market_cli_generate_failed": "Cannot generate the index: {count} issue(s)",
+    "draft_violation_source_text_empty": "{label}: source_text is empty. Copy the original passage used by this video unit.",
+    "draft_violation_empty_script_plan": "The script plan is empty. Add at least one entry before confirming.",
+    "draft_violation_episode_source_unavailable": "The episode source {path} is unreadable or empty. Restore the episode source before confirming.",
+    "draft_violation_source_text_not_verbatim": "{label}: source_text is not a verbatim passage: {excerpt}. Copy the original without rewriting or translating.",
+    "draft_violation_fullwidth_braces": "{label}: full-width braces in {excerpt}. Use ASCII braces for dialogue and voiceover.",
+    "draft_violation_malformed_mention": "{label}: malformed asset reference {excerpt}. Use `@[asset name]` with a nonempty name and paired brackets.",
+    "draft_violation_dialogue_line_syntax": "{label}: invalid dialogue syntax in {excerpt}. Use a nonempty speaker reference followed by dialogue in ASCII braces; otherwise it becomes a visual description.",
+    "draft_violation_unclosed_brace": "{label}: unclosed brace in {excerpt}. Close each ASCII brace pair.",
+    "draft_violation_braces_in_description": "{label}: braces in visual description {excerpt}. Braces are reserved for dialogue and voiceover and must not be nested.",
+    "draft_violation_empty_text": "{label}: text is empty. Add a visual description and any required dialogue.",
+    "draft_violation_blank_description": "{label}: visual description is missing. Dialogue and voiceover alone cannot produce a visual scene.",
+    "draft_violation_unregistered_asset": "{label}: {field} references unregistered assets: {names}. Use registered names or add decisions in new_assets.",
+    "draft_violation_unregistered_speaker": "{label}: speakers are not registered characters: {names}. Speakers select reference audio and must be registered characters.",
+    "draft_violation_unregistered_speaker_derivative": "{label}: unregistered speaker derivatives: {names}. Register the derivative or use the base character name.",
+    "draft_violation_refs_over_limit": "{label}: {count} reference images exceed the limit of {limit}. Describe secondary characters in the background without `@` references.",
+    "draft_violation_speakers_over_limit": "{label}: {count} speakers exceed the model reference-audio limit of {limit}. Split shots by speaker so each video unit stays within the limit.",
+    "draft_violation_dialogue_overload": "{label}: dialogue needs about {spoken}s, exceeding {duration}s ({tolerance} tolerance, maximum {budget}s). Choose a longer tier, split the unit, or shorten dialogue.",
+    "draft_violation_dialogue_line_count_changed": "{label}: dialogue count changed from {before} to {after}. Prompt authoring must preserve dialogue verbatim.",
+    "draft_violation_dialogue_rewritten": "{label}: dialogue {index} was rewritten ({before} → {after}). Prompt authoring must preserve dialogue verbatim.",
+    "draft_violation_duration_off_tier": "{label}: duration {duration}s is outside supported tiers {tiers}. Choose a supported duration; if a confirmed duration is no longer supported, adjust references or split the script plan again.",
+    "draft_violation_invalid_segment_id": "{label}: segment_id must use E{episode}S## and match the episode number.",
+    "draft_violation_duplicate_segment_id": "Duplicate segment_id values: {ids}. Each shot ID must be unique within the episode.",
+    "draft_violation_duplicate_scene_id": "Duplicate scene_id values: {ids}. Each shot ID must be unique within the episode.",
+    "draft_violation_duplicate_unit_id": "Duplicate unit_id values: {ids}. Each video unit ID must be unique within the episode.",
+    "draft_violation_blank_novel_text": "{label}: novel_text is blank. Each shot must contain narration copied verbatim from the original.",
+    "draft_violation_novel_text_coverage": "Shot novel_text does not cover the original verbatim, completely, and in order. Source: {source}. Copy and join passages in order; if the draft source range is wrong, update it first.",
+    "draft_violation_schema_invalid": "Draft {path} does not match the output structure: {detail}. Check required fields, types, and values.",
     "draft_schema_narration_dialogue_forbidden": "narration segments must not contain dialogue; retell character speech in the narration text",
     "draft_schema_dialogue_speaker_required": "dialogue utterances must have a non-empty speaker",
     "draft_schema_voiceover_speaker_forbidden": "voiceover utterances must not have a speaker",
@@ -464,4 +502,19 @@ MESSAGES = {
     "draft_schema_prompt_authoring_unreadable": "cannot be read as a prompt authoring result",
     "draft_schema_with_value": "{reason} (current value: {value})",
     "draft_schema_choice_separator": ", ",
+    "draft_violation_formal_revision_conflict": "Formal content changed during generation. The result is saved as a draft. Merge the latest formal content before promotion.",
+    "draft_violation_draft_revision_conflict": "A draft is pending or changed during generation. Promote, discard, or merge the existing draft before retrying.",
+    "draft_violation_unit_count_changed": "Prompt authoring produced {actual} video units; expected {expected}. Do not merge, split, add, or remove units at this stage.",
+    "draft_violation_formal_revision_missing": "The draft has no formal-script baseline from generation and cannot be promoted safely. Generate a new draft and retry.",
+    "draft_violation_new_asset_invalid": "{label}: invalid structure. Check the array, required fields, and decision.",
+    "draft_violation_new_asset_name_invalid": "{label}: invalid {field} name: {name}. Use a valid asset name.",
+    "draft_violation_new_asset_name_taken": "{label}: name {name} conflicts with {existing} ({asset_type}). Use a different name.",
+    "draft_violation_new_asset_derivative_not_character": "{label}: only characters can have derivatives. Use register, merge, or skip.",
+    "draft_violation_new_asset_merge_cycle": "{label}: merge cycle: {chain}. Correct target or use register / skip.",
+    "draft_violation_new_asset_target_unresolved": "{label}: target {target} is not a registered or newly registered asset of the same type ({asset_type}). Correct target or use register / skip.",
+    "draft_violation_new_asset_base_unresolved": "{label}: base {target} is not a registered or newly registered character. Correct target or use register / skip.",
+    "draft_violation_mixed_speech": "{label} ({location}): Dialogue and voiceover cannot be mixed. Split the video unit.",
+    "draft_violation_needs_replan": "{label} ({location}): The speech combination requires replanning. Split the video unit.",
+    "draft_violation_parse_failed": "{label} ({location}): Speech could not be parsed. Correct the input format.",
+    "draft_violation_empty_speaker": "{label} ({location}): Dialogue has no speaker. Assign a character.",
 }

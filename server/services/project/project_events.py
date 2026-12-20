@@ -4,29 +4,30 @@ Project data change detection and SSE fanout for workspace realtime updates.
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections import Counter
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
-
 from lib import PROJECT_ROOT
 from lib.artifacts.artifact_manifest import (
     MANIFEST_FILENAME,
+    ArtifactKey,
+    ArtifactManifestEntry,
+    ArtifactManifestError,
+    ProjectArtifactManifestAdapter,
 )
-from lib.artifacts.formal_write import project_metadata_lock
+from lib.episode.episode_paths import AGENT_PROTECTED_SCRIPT_PLAN_FILENAMES
 from lib.infra.content_digest import FileIdentity, file_identity, file_version
 from lib.infra.path_safety import try_safe_join
-from lib.project.asset_types import ASSET_SPECS
-from lib.project.focus import AssetTarget, ChangeSource, EpisodeTarget, FocusTarget, ShotTarget, UnknownSource
 from lib.project.project_change_hints import (
     ProjectChangeBatch,
     ProjectChangeSource,
-    current_origin,
     register_project_change_batch_listener,
     register_project_change_listener,
 )
@@ -38,32 +39,79 @@ from server.services.project.project_state_projection import (
     build_snapshot,
     diff_snapshots,
     locate_items,
+    script_plan_state_key,
 )
 from server.services.sse_channel import IDLE, DropSubscriber, SseChannel, empty_stream
 
 logger = logging.getLogger(__name__)
 
 PROJECT_EVENTS_POLL_SECONDS = 0.5
-_PROJECT_QUEUE_SIZE = 100
 
 PROJECT_DELETED_EVENT = "project_deleted"
-ASSISTANT_SESSION_ACTIVITY_EVENT = "assistant_session_activity"
+ASSISTANT_SESSION_RESUMED_EVENT = "assistant_session_resumed"
 
 ProjectStateReader = Callable[[str], ProjectState]
-_ExplicitBatch = tuple[ChangeSource, tuple[ProjectChangeBatch, ...]]
 
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _episode_draft_dirs(project_path: Path) -> list[tuple[int, Path]]:
+    """``drafts/`` 下名为 ``episode_<数字>`` 的目录列表，路径沿用磁盘真实目录名。"""
+    drafts_root = project_path / "drafts"
+    dirs: list[tuple[int, Path]] = []
+    if not drafts_root.is_dir():
+        return dirs
+    for episode_dir in sorted(drafts_root.glob("episode_*")):
+        suffix = episode_dir.name.removeprefix("episode_")
+        if not suffix.isdigit() or not episode_dir.is_dir():
+            continue
+        dirs.append((int(suffix), episode_dir))
+    return dirs
+
+
+def _script_plan_paths(project_path: Path) -> list[tuple[str, Path]]:
+    """可能在场的正式脚本规划文件（状态键 → 路径）。"""
+    filenames = sorted(AGENT_PROTECTED_SCRIPT_PLAN_FILENAMES)
+    return [
+        (script_plan_state_key(episode, filename), episode_dir / filename)
+        for episode, episode_dir in _episode_draft_dirs(project_path)
+        for filename in filenames
+    ]
+
+
+def _read_script_plan_manifest_entries(project_path: Path) -> Mapping[ArtifactKey, ArtifactManifestEntry]:
+    try:
+        return ProjectArtifactManifestAdapter(project_path).snapshot_entries()
+    except ArtifactManifestError, OSError:
+        return {}
+
+
+def _read_script_plan_states(project_path: Path, paths: list[tuple[str, Path]]) -> dict[str, str]:
+    manifest_entries = _read_script_plan_manifest_entries(project_path)
+    states: dict[str, str] = {}
+    for key, path in paths:
+        try:
+            payload = path.read_bytes()
+        except FileNotFoundError:
+            continue
+        digest = hashlib.sha256(payload).hexdigest()
+        episode = int(key.partition(":")[0])
+        entry = manifest_entries.get(ArtifactKey.episode_script_plan(episode))
+        rel_path = path.relative_to(project_path).as_posix()
+        if entry is not None and entry.artifact_path == rel_path:
+            states[key] = f"{digest}:registered:{entry.basis_digest}"
+        else:
+            states[key] = digest
+    return states
+
+
 def read_project_state(pm: ProjectManager, project_name: str) -> ProjectState:
     """只读加载项目状态：不回写剧本迁移、不同步集索引，无法解析的剧本跳过。"""
     project_path = pm.get_project_path(project_name)
     scripts_dir = project_path / "scripts"
-    # 与资产写入共用锁，避免在文件提交和来源投递之间把同一改动当成未知来源。
-    with project_metadata_lock(project_path, journal=False):
-        project = pm.load_project(project_name)
+    project = pm.load_project(project_name)
     scripts: dict[str, dict[str, Any]] = {}
     if scripts_dir.exists():
         for script_path in sorted(scripts_dir.glob("*.json")):
@@ -74,6 +122,7 @@ def read_project_state(pm: ProjectManager, project_name: str) -> ProjectState:
     return ProjectState(
         project=project,
         scripts=scripts,
+        script_plans=_read_script_plan_states(project_path, _script_plan_paths(project_path)),
     )
 
 
@@ -89,7 +138,7 @@ def _file_stat(path: Path) -> FileIdentity | None:
 
 def project_input_stamp(pm: ProjectManager, project_name: str) -> ProjectInputStamp:
     """:func:`read_project_state` 读取的全部输入文件的 stat 标识：``project.json``、产物清单、
-    ``scripts/*.json``。只做 stat，不读内容；项目目录不存在时抛 ``FileNotFoundError``。
+    ``scripts/*.json`` 与正式脚本规划。只做 stat，不读内容；项目目录不存在时抛 ``FileNotFoundError``。
 
     标识不变就说明输入没变，轮询据此跳过重新解析与重建。读盘入口新增输入文件时须同步纳入这里，
     否则那类变更不会被轮询发现。
@@ -102,6 +151,7 @@ def project_input_stamp(pm: ProjectManager, project_name: str) -> ProjectInputSt
     scripts_dir = project_path / "scripts"
     if scripts_dir.exists():
         candidates.extend((f"scripts/{path.name}", path) for path in sorted(scripts_dir.glob("*.json")))
+    candidates.extend((f"script_plans:{key}", path) for key, path in _script_plan_paths(project_path))
     stamp: list[tuple[str, FileIdentity]] = []
     for label, path in candidates:
         identity = _file_stat(path)
@@ -126,68 +176,17 @@ def _change_identity(change: dict[str, Any]) -> tuple[Any, Any, Any]:
     return (change.get("entity_type"), action, change.get("entity_id"))
 
 
-class ProjectChange(BaseModel):
-    """各实体保留专有数据，共用定位、字段和通知契约。"""
-
-    model_config = ConfigDict(extra="allow")
-    entity_type: str
-    entity_id: str
-    action: str
-    label: str
-    important: bool
-    target: FocusTarget | None = None
-    fields: list[str] | None = None
-
-
-class ProjectChangeBatchPayload(BaseModel):
-    project_name: str
-    batch_id: str
-    fingerprint: str
-    generated_at: str
-    source: ProjectChangeSource
-    origin: ChangeSource
-    changes: list[ProjectChange]
-
-
-def _event_target(change: dict[str, Any]) -> FocusTarget | None:
-    """补齐生成回执和快照差分的定位，不用序号反推 ID。"""
-    entity = change.get("entity_type")
-    item_id = change.get("item_id") or change.get("entity_id")
-    if not isinstance(item_id, str) or not item_id:
-        return None
-    if entity in ASSET_SPECS:
-        return AssetTarget(asset_type=entity, asset_id=item_id)
-    episode = change.get("episode")
-    if type(episode) is int and episode > 0:
-        if entity in SKELETON_ENTITY_TYPES.values():
-            return ShotTarget(episode_id=episode, shot_id=item_id)
-        if entity in {"episode", "grid"}:
-            return EpisodeTarget(episode_id=episode)
-    return None
-
-
 @dataclass
 class _ProjectChannel:
     sse: SseChannel
     ready_event: asyncio.Event = field(default_factory=asyncio.Event)
     scan_now: asyncio.Event = field(default_factory=asyncio.Event)
     rebuild_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    inflight_batches: list[_ExplicitBatch] = field(default_factory=list)
-    deferred_batches: list[_ExplicitBatch] = field(default_factory=list)
+    inflight_batch_identities: Counter[tuple[Any, Any, Any]] = field(default_factory=Counter)
     pending_sources: set[ProjectChangeSource] = field(default_factory=set)
     task: asyncio.Task | None = None
     snapshot: ProjectSnapshot | None = None
     input_stamp: ProjectInputStamp | None = None
-
-    def defer_batch(self, batch: _ExplicitBatch) -> None:
-        """扫描可能已推进基线并跳过本批身份。交给下次成功重建，即使输入标识未变也要读盘。"""
-        if len(self.deferred_batches) >= _PROJECT_QUEUE_SIZE:
-            # 与订阅队列溢出一致，结束流让客户端重连对齐快照。
-            self.deferred_batches.clear()
-            self.sse.end_streams()
-            return
-        self.deferred_batches.append(batch)
-        self.input_stamp = None
 
 
 class ProjectEventService:
@@ -250,7 +249,6 @@ class ProjectEventService:
     def _create_channel(self, project_name: str) -> _ProjectChannel:
         """构造项目通道：溢出策略「移除订阅者」，首/末订阅者钩子启停后台扫描。"""
         sse = SseChannel(
-            queue_maxsize=_PROJECT_QUEUE_SIZE,
             overflow=DropSubscriber(
                 on_removed=lambda count: logger.warning(
                     "项目事件订阅队列溢出，移除 %s 个订阅者 project=%s",
@@ -364,7 +362,7 @@ class ProjectEventService:
         When the subscriber's queue fills, :class:`DropSubscriber` removes it and
         the iterator ends; the client reconnects and the fresh snapshot realigns
         it. Subscription and unsubscribe live behind this seam; cleanup is
-        carried by ``__aexit__``. Consume as
+        carried by ``__aexit__`` (see ADR-0046). Consume as
         ``async with stream_events(...) as stream: async for item in stream``.
         """
         if not self._stopping:
@@ -397,12 +395,13 @@ class ProjectEventService:
         channel = self._channels.get(project_name)
         return locate_items(channel.snapshot if channel else None, ids)
 
-    def publish_assistant_session_activity(self, project_name: str, payload: dict[str, Any]) -> None:
-        """向项目订阅者广播会话状态与待确认事项；没有订阅者时丢弃。须在事件循环线程调用。"""
+    def publish_assistant_session_resumed(self, project_name: str, session_id: str) -> None:
+        """向项目订阅者广播会话回到 running；没有订阅者时丢弃。须在事件循环线程调用。"""
         channel = self._channels.get(project_name)
         if channel is None:
             return
-        channel.sse.broadcast((ASSISTANT_SESSION_ACTIVITY_EVENT, {"project_name": project_name, **payload}))
+        payload = {"project_name": project_name, "session_id": session_id, "status": "running"}
+        channel.sse.broadcast((ASSISTANT_SESSION_RESUMED_EVENT, payload))
 
     def _on_hint(
         self,
@@ -432,7 +431,7 @@ class ProjectEventService:
         loop.call_soon_threadsafe(
             self._apply_emitted_batch,
             project_name,
-            current_origin(source),
+            source,
             changes,
         )
 
@@ -457,20 +456,20 @@ class ProjectEventService:
     def _apply_emitted_batch(
         self,
         project_name: str,
-        origin: ChangeSource,
+        source: ProjectChangeSource,
         changes: tuple[ProjectChangeBatch, ...],
     ) -> None:
         channel = self._channels.get(project_name)
-        if channel is None or not channel.sse.has_subscribers or not changes:
+        if channel is None or not changes:
             return
 
         channel.scan_now.clear()
 
-        batch = (origin, changes)
-        channel.inflight_batches.append(batch)
+        identities = Counter(_change_identity(change) for change in changes)
+        channel.inflight_batch_identities.update(identities)
 
         task = asyncio.create_task(
-            self._async_rebuild_and_broadcast(project_name, channel, batch),
+            self._async_rebuild_and_broadcast(project_name, channel, source, changes, identities),
             name=f"batch-rebuild-{project_name}",
         )
         self._pending_batch_tasks.add(task)
@@ -480,34 +479,51 @@ class ProjectEventService:
         self,
         project_name: str,
         channel: _ProjectChannel,
-        batch: _ExplicitBatch,
+        source: ProjectChangeSource,
+        changes: tuple[ProjectChangeBatch, ...],
+        identities: Counter[tuple[Any, Any, Any]],
     ) -> None:
         """文件 I/O 在线程中执行，状态更新和广播在事件循环线程中执行。"""
         try:
             async with channel.rebuild_lock:
-                if self._channels.get(project_name) is not channel or not channel.sse.has_subscribers:
-                    return
                 covered_sources = channel.pending_sources
                 channel.pending_sources = set()
                 try:
                     stamp, snapshot = await asyncio.to_thread(self._rebuild_snapshot, project_name)
-                except Exception as exc:
+                except FileNotFoundError:
                     channel.pending_sources |= covered_sources
-                    if isinstance(exc, FileNotFoundError):
-                        if await self._handle_scan_file_not_found(
-                            project_name, channel, log_message="构建显式项目事件快照失败 project=%s"
-                        ):
-                            return
-                    else:
-                        logger.exception("构建显式项目事件快照失败 project=%s", project_name)
-
-                    if self._channels.get(project_name) is channel and channel.sse.has_subscribers:
-                        channel.defer_batch(batch)
+                    await self._handle_scan_file_not_found(
+                        project_name, channel, log_message="构建显式项目事件快照失败 project=%s"
+                    )
+                    return
+                except Exception:
+                    channel.pending_sources |= covered_sources
+                    logger.exception("构建显式项目事件快照失败 project=%s", project_name)
                     return
 
-                await self._apply_scan_result(project_name, channel, stamp, snapshot, covered_sources, batch=batch)
+                previous = channel.snapshot
+                channel.snapshot = snapshot
+                channel.input_stamp = stamp
+
+                self._broadcast_changes(
+                    project_name,
+                    channel,
+                    fingerprint=snapshot.fingerprint,
+                    source=source,
+                    changes=[dict(change) for change in changes],
+                )
+
+                swept = self._sweep_uncovered_changes(previous, snapshot, channel.inflight_batch_identities)
+                if swept:
+                    self._broadcast_changes(
+                        project_name,
+                        channel,
+                        fingerprint=snapshot.fingerprint,
+                        source=self._settled_source(channel, covered_sources),
+                        changes=swept,
+                    )
         finally:
-            channel.inflight_batches.remove(batch)
+            channel.inflight_batch_identities -= identities
 
     def _broadcast_changes(
         self,
@@ -516,7 +532,6 @@ class ProjectEventService:
         *,
         fingerprint: str,
         source: ProjectChangeSource,
-        origin: ChangeSource,
         changes: list[dict[str, Any]],
     ) -> None:
         """向订阅者广播一批变更（轮询扫描与显式重建两条路径共用同一 payload 形状）。"""
@@ -534,26 +549,21 @@ class ProjectEventService:
                 position=location["position"],
                 episode=change.get("episode") or location["episode"],
             )
-        for change in changes:
-            if not change.get("target") and (target := _event_target(change)):
-                change["target"] = target.model_dump(exclude_none=True)
         payload = {
             "project_name": project_name,
             "batch_id": uuid.uuid4().hex,
             "fingerprint": fingerprint,
             "generated_at": _utc_now_iso(),
             "source": source,
-            "origin": origin.model_dump(exclude_none=True),
             "changes": changes,
         }
-        batch = ProjectChangeBatchPayload.model_validate(payload)
-        channel.sse.broadcast(("changes", batch.model_dump(exclude_unset=True)))
+        channel.sse.broadcast(("changes", payload))
 
     def _sweep_uncovered_changes(
         self,
         previous: ProjectSnapshot | None,
         snapshot: ProjectSnapshot,
-        covered: list[_ExplicitBatch],
+        covered: Counter[tuple[Any, Any, Any]],
     ) -> list[dict[str, Any]]:
         """新快照相对基线多出、而任何在途显式批次都未描述的变更。
 
@@ -561,32 +571,13 @@ class ProjectEventService:
         新快照被无条件写回基线，捎带进来的变更若不在本次广播里，后续扫描与基线已无
         差异，就再没有任何机制为它补发——故在此对基线做一次 diff 补发未覆盖的部分。
 
-        在途和延迟批次按身份合并覆盖字段。任一方没有字段时仍按整条去重。
-        若产物已落盘但 emit 晚于本次读盘返回，该身份尚未在册，仍可能重复一次。
+        ``covered`` 是在途批次身份登记表（含本批自己），这些身份让给各自那一批广播，
+        免得同一件事被补扫先发一次、再被它自己的批次发一次。残留窗口：某批次的产物已
+        落盘、而它的 emit 调用晚于本次读盘返回，此时该身份尚未在册，仍会重复一次。
         """
         if previous is None:
             return []
-        fields_by_identity: dict[tuple[Any, Any, Any], set[str] | None] = {}
-        for _, explicit in covered:
-            for change in explicit:
-                identity = _change_identity(change)
-                if not (fields := change.get("fields")):
-                    fields_by_identity[identity] = None
-                elif (known := fields_by_identity.setdefault(identity, set())) is not None:
-                    known.update(fields)
-
-        uncovered = []
-        for change in diff_snapshots(previous, snapshot):
-            identity = _change_identity(change)
-            if identity in fields_by_identity:
-                known = fields_by_identity[identity]
-                if known is None or not (fields := change.get("fields")):
-                    continue
-                change["fields"] = [name for name in fields if name not in known]
-                if not change["fields"]:
-                    continue
-            uncovered.append(change)
-        return uncovered
+        return [change for change in diff_snapshots(previous, snapshot) if _change_identity(change) not in covered]
 
     def _rebuild_snapshot(self, project_name: str) -> tuple[ProjectInputStamp, ProjectSnapshot]:
         """同步方法（在线程池中执行）：只读加载项目状态并归一成快照，连同读盘前的输入标识。
@@ -659,8 +650,6 @@ class ProjectEventService:
             while channel.sse.has_subscribers:
                 try:
                     async with channel.rebuild_lock:
-                        if not channel.sse.has_subscribers:
-                            return
                         known_stamp = None if forced or channel.snapshot is None else channel.input_stamp
                         covered_sources = channel.pending_sources
                         channel.pending_sources = set()
@@ -670,7 +659,8 @@ class ProjectEventService:
                             channel.pending_sources |= covered_sources
                             raise
                         if snapshot is not None:
-                            await self._apply_scan_result(project_name, channel, stamp, snapshot, covered_sources)
+                            channel.input_stamp = stamp
+                            self._apply_scan_result(project_name, channel, snapshot, covered_sources)
                 except asyncio.CancelledError:
                     raise
                 except FileNotFoundError:
@@ -694,45 +684,21 @@ class ProjectEventService:
         except asyncio.CancelledError:
             raise
 
-    async def _apply_scan_result(
+    def _apply_scan_result(
         self,
         project_name: str,
         channel: _ProjectChannel,
-        stamp: ProjectInputStamp,
         snapshot: ProjectSnapshot,
         covered_sources: set[ProjectChangeSource],
-        *,
-        batch: _ExplicitBatch | None = None,
     ) -> None:
-        """在事件循环线程中更新基线，先交付显式批次，再补扫未覆盖的变更。"""
-        # 线程池可能在 to_thread 让出执行权前就完成读盘。持有重建锁让已排队的
-        # call_soon_threadsafe 回调先登记在途批次，避免扫描抢先广播同一变更。
-        await asyncio.sleep(0)
-        if self._channels.get(project_name) is not channel or not channel.sse.has_subscribers:
-            return
-        channel.input_stamp = stamp
+        """在事件循环线程中更新 channel 状态并广播变更。"""
         previous = channel.snapshot
         channel.snapshot = snapshot
-        batches, channel.deferred_batches = channel.deferred_batches, []
-        covered = channel.inflight_batches + batches
-        if batch is not None:
-            batches.append(batch)
-        for origin, explicit in batches:
-            source: ProjectChangeSource = (
-                "webui" if origin.kind == "webui" else "filesystem" if origin.kind == "unknown" else "worker"
-            )
-            self._broadcast_changes(
-                project_name,
-                channel,
-                fingerprint=snapshot.fingerprint,
-                source=source,
-                origin=origin,
-                changes=[dict(change) for change in explicit],
-            )
-
+        source = self._settled_source(channel, covered_sources)
         if previous is None or previous.fingerprint == snapshot.fingerprint:
             return
-        changes = self._sweep_uncovered_changes(previous, snapshot, covered)
+
+        changes = diff_snapshots(previous, snapshot)
         if not changes:
             return
 
@@ -740,8 +706,7 @@ class ProjectEventService:
             project_name,
             channel,
             fingerprint=snapshot.fingerprint,
-            source=self._settled_source(channel, covered_sources),
-            origin=UnknownSource(),
+            source=source,
             changes=changes,
         )
 
@@ -756,12 +721,19 @@ class ProjectEventService:
             "generated_at": _utc_now_iso(),
         }
 
+    @classmethod
+    def _settled_source(
+        cls, channel: _ProjectChannel, covered_sources: set[ProjectChangeSource]
+    ) -> ProjectChangeSource:
+        """一轮读盘的来源：读盘前换出的标记，加上读盘期间已送达、仍留给下一轮的标记。"""
+        return cls._resolve_batch_source(covered_sources | channel.pending_sources)
+
     @staticmethod
-    def _settled_source(channel: _ProjectChannel, covered_sources: set[ProjectChangeSource]) -> ProjectChangeSource:
-        """hint 仅用于旧版 source。扫描也会读到尚未发 hint 的写入，不能据此推断 origin。"""
-        sources = covered_sources | channel.pending_sources
-        if "worker" in sources:
+    def _resolve_batch_source(
+        pending_sources: set[ProjectChangeSource],
+    ) -> ProjectChangeSource:
+        if "worker" in pending_sources:
             return "worker"
-        if "webui" in sources:
+        if "webui" in pending_sources:
             return "webui"
         return "filesystem"

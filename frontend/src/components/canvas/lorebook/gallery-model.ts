@@ -42,13 +42,20 @@ export function sheetStateOf(asset: GalleryAsset, row: AssetSheetStatusRow | und
   return asset.sheetPath ? "current" : "missing";
 }
 
-export type GalleryMarker = "description" | "generating" | "no-description" | "missing" | "stale" | "current";
+export type GalleryMarker = "generating" | "no-description" | "missing" | "stale" | "current";
 
 export function markerOf(asset: GalleryAsset, row: AssetSheetStatusRow | undefined, generating: boolean): GalleryMarker {
   if (generating) return "generating";
-  if (row?.keep_token) return "description";
   if (!asset.description.trim()) return "no-description";
   return sheetStateOf(asset, row);
+}
+
+export type GalleryFilter = "all" | "pending" | "stale";
+
+export function matchesGalleryFilter(asset: GalleryAsset, row: AssetSheetStatusRow | undefined, filter: GalleryFilter): boolean {
+  if (filter === "all") return true;
+  const state = sheetStateOf(asset, row);
+  return filter === "pending" ? state === "missing" : state === "stale";
 }
 
 export const VERSION_RESOURCE = {

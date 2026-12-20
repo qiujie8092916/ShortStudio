@@ -1,3 +1,5 @@
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { Database } from "lucide-react";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, ExternalLink, Loader2, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -168,12 +170,12 @@ export function MarketSourceList({
   const names = new Map(sources.map((source) => [source.id, source.display_name]));
 
   return (
-    <section aria-labelledby={titleId} className="flex flex-col gap-3">
+    <section aria-labelledby={titleId} className="st-panel flex flex-col gap-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
-          <h3 id={titleId} className="text-sm font-medium">
+          <FormLabel icon={Database} id={titleId} className="text-sm font-medium">
             {t("market_sources_title")}
-          </h3>
+          </FormLabel>
           <p className="text-sm text-muted-foreground">{t("market_sources_desc")}</p>
         </div>
         <Button

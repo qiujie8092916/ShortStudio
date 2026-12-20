@@ -2,12 +2,14 @@
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from arcreel_catalog_core import ReasoningEffort
@@ -22,8 +24,8 @@ from lib.agent.session_config import (
 from lib.config.repository import SystemSettingRepository
 from lib.db.base import DEFAULT_USER_ID
 from lib.db.models.agent_connection import AgentConnection
+from lib.db.models.config import SystemSetting
 from lib.infra.logging_utils import redact_diagnostic_text
-from server.agent_runtime.authorization import SessionPermissions
 from server.agent_runtime.cli_manager import get_explicit_cli_paths_from_settings
 from server.agent_runtime.context_usage import ContextUsageTracker
 from server.agent_runtime.driver import (
@@ -40,17 +42,20 @@ from server.agent_runtime.drivers.base import cancel_and_drain_tasks
 from server.agent_runtime.entry_pipeline import SessionEntryPipeline
 from server.agent_runtime.models import SessionMeta
 from server.agent_runtime.session_models import (
+    APPROVAL_ALWAYS_SETTING_KEY,
     ManagedSession,
     PendingApproval,
     PendingQuestion,
     SessionArchivedError,
     SessionBusyError,
     SessionCapacityError,
+    approval_rule_key,
     build_append_system_prompt,
     build_process_env_overrides,
     credential_fingerprint_async,
     load_session_mcp_servers,
     make_agent_startup_error,
+    parse_always_rules,
     same_credential_fingerprint,
 )
 from server.agent_runtime.usage_extraction import TurnUsageMeter
@@ -166,6 +171,24 @@ class SessionLifecycle:
                 actual_account_ref=actual_account_ref,
             )
 
+    async def load_always_allowed_rules(self) -> set[str]:
+        factory = self._host._db_session_factory()
+        async with factory() as db:
+            raw = await SystemSettingRepository(db).get(APPROVAL_ALWAYS_SETTING_KEY)
+        return parse_always_rules(raw)
+
+    async def persist_always_allowed_rule(self, rule_key: str) -> None:
+        factory = self._host._db_session_factory()
+        async with factory() as db, db.begin():
+            repo = SystemSettingRepository(db)
+            await repo.insert_if_absent(APPROVAL_ALWAYS_SETTING_KEY, "[]")
+            locked = (
+                select(SystemSetting.value).where(SystemSetting.key == APPROVAL_ALWAYS_SETTING_KEY).with_for_update()
+            )
+            rules = parse_always_rules(await db.scalar(locked))
+            rules.add(rule_key)
+            await repo.upsert(APPROVAL_ALWAYS_SETTING_KEY, json.dumps(sorted(rules)))
+
     async def verify_live_account_via_initialize(
         self,
         *,
@@ -195,9 +218,7 @@ class SessionLifecycle:
         assert live_account_ref is not None
         return live_account_ref
 
-    def _issue_mcp_token(
-        self, session_id: str, project_name: str, permissions: SessionPermissions
-    ) -> tuple[str | None, str | None]:
+    def _issue_mcp_token(self, session_id: str, project_name: str) -> tuple[str | None, str | None]:
         if self._host._mcp_token_registry is None or self._host._mcp_url_provider is None:
             return None, None
         try:
@@ -208,7 +229,6 @@ class SessionLifecycle:
                 data_root=self._host.data_root,
                 user_id=DEFAULT_USER_ID,
                 role="main",
-                permissions=permissions,
             )
             return mcp_url, issued.token
         except RuntimeError, ValueError, OSError:
@@ -236,26 +256,18 @@ class SessionLifecycle:
                 answer_future=fut,
             )
             managed.channel.broadcast({"type": "ask_user_question", **normalized_payload})
-            self._host.notify_activity(session_id)
             try:
                 return await fut
             finally:
                 managed.pending_questions.pop(question_id, None)
-                self._host.notify_activity(session_id)
-                if (
-                    managed.deferred_idle
-                    and not managed.interrupt_requested
-                    and self._host.sessions.get(session_id) is managed
-                ):
-                    await self._host._event_loop.settle_turn_idle(managed)
 
         async def _on_approval(request: ApprovalRequest) -> ApprovalResolution:
             managed = managed_holder[0]
-            # A driver callback may arrive between the interrupted result and idle.
-            if not request.delegated_session_id and (managed.turn_result or {}).get("session_status") == "interrupted":
-                return ApprovalResolution(decision="deny")
-            request = request.model_copy(update={"session_id": session_id})
-            if request.grant_key in managed.session_allowed_rules:
+            rule_key = approval_rule_key(request.category, request.tool_name)
+            if rule_key in managed.session_allowed_rules:
+                return ApprovalResolution(decision="allow_once")
+            always_rules = await self.load_always_allowed_rules()
+            if rule_key in always_rules:
                 return ApprovalResolution(decision="allow_once")
 
             loop = asyncio.get_running_loop()
@@ -272,7 +284,6 @@ class SessionLifecycle:
                     "approval": request.model_dump(mode="json"),
                 }
             )
-            self._host.notify_activity(session_id)
             try:
                 return await fut
             except BaseException:
@@ -288,13 +299,6 @@ class SessionLifecycle:
                 raise
             finally:
                 managed.pending_approvals.pop(request.approval_id, None)
-                self._host.notify_activity(session_id)
-                if (
-                    managed.deferred_idle
-                    and not managed.interrupt_requested
-                    and self._host.sessions.get(session_id) is managed
-                ):
-                    await self._host._event_loop.settle_turn_idle(managed)
 
         return _on_question, _on_approval
 
@@ -331,6 +335,7 @@ class SessionLifecycle:
         pricing = runtime_source.pricing
         billing_mode = runtime_source.billing_mode
         env_overrides = build_process_env_overrides(api_binding=api_binding, model=model, role="main")
+        mcp_url, mcp_token = self._issue_mcp_token(session_id, project_name)
 
         stderr_lines: list[str] = []
 
@@ -342,8 +347,6 @@ class SessionLifecycle:
         managed_holder: list[ManagedSession] = []
         on_question, on_approval = self._make_interactive_handlers(session_id, managed_holder)
 
-        permissions = SessionPermissions(mode=effective_permission, prompt=on_approval, ready=False)
-        mcp_url, mcp_token = self._issue_mcp_token(session_id, project_name, permissions)
         handle = None
         try:
             effective_mcp_servers = await load_session_mcp_servers(
@@ -384,7 +387,7 @@ class SessionLifecycle:
                 pricing=pricing,
                 on_stderr=_on_stderr,
                 on_question=on_question,
-                on_approval=permissions.engine_approval,
+                on_approval=on_approval,
             )
 
             if (
@@ -423,7 +426,7 @@ class SessionLifecycle:
                 wire_protocol=api_binding.wire_protocol if api_binding is not None else None,
                 state_namespace=api_binding.state_namespace if api_binding is not None else None,
                 account_ref=live_account_ref,
-                permissions=permissions,
+                permission_mode=effective_permission,
                 model=model,
                 reasoning_effort=reasoning_effort,
                 mcp_token=mcp_token,
@@ -439,9 +442,6 @@ class SessionLifecycle:
             managed_holder.append(managed)
 
             await handle.start()
-            permissions.activate(permission_mode, handle.capabilities)
-            if permissions.fallback_reason:
-                managed.session_allowed_rules.clear()
             actual_account_ref = (handle.account_ref or live_account_ref) if is_oauth else live_account_ref
             if is_oauth and actual_account_ref is None and connection is not None:
                 expected_account_ref = expected_account_ref or connection.account_ref
@@ -473,19 +473,17 @@ class SessionLifecycle:
 
     def install_resident(self, managed: ManagedSession) -> None:
         self._host._pending_channels.pop(managed.session_id, None)
+        managed.queued_messages.extend(self._host._pending_messages.pop(managed.session_id, []))
         self._host.sessions[managed.session_id] = managed
         managed._event_task = asyncio.create_task(
             self._host._event_loop.consume_handle_events(managed),
             name=f"agent-events-{managed.session_id[:8]}",
         )
-        if managed.status == "running":
-            self._host.notify_activity(managed.session_id)
 
     def revoke_mcp_token(self, managed: ManagedSession) -> None:
         if self._host._mcp_token_registry is not None and managed.mcp_token:
             self._host._mcp_token_registry.revoke(managed.mcp_token)
         managed.mcp_token = None
-        managed.permissions.closed = True
 
     async def ensure_resident(
         self,
@@ -550,9 +548,6 @@ class SessionLifecycle:
                     and await self._host.event_log_store.has_entries(session_id)
                 ):
                     return current
-            else:
-                # A database outage may have outlasted both the idle and teardown reconciliation.
-                await self._host.reconcile_inputs(session_id)
             managed = await self.resume_resident(
                 session_id,
                 meta,
@@ -631,22 +626,6 @@ class SessionLifecycle:
                 )
                 if not updated:
                     raise FileNotFoundError(session_id)
-            if managed.permissions.fallback_reason or managed.handle.capabilities != driver.capabilities:
-                rev = self._host.config_revision(session_id) + 1
-                self._host._config_revisions[session_id] = rev
-                managed.channel.broadcast(
-                    {
-                        "type": "session_config",
-                        "session_id": session_id,
-                        "config_epoch": self._host.config_epoch,
-                        "config_revision": rev,
-                        **meta.config_payload(),
-                        "engine_kind": managed.engine_kind,
-                        "permission_mode": managed.permission_mode,
-                        "permission_fallback_reason": managed.permissions.fallback_reason,
-                        "capabilities": managed.handle.capabilities.model_dump(mode="json"),
-                    }
-                )
         except BaseException as exc:
             await self.teardown_managed(managed)
             if isinstance(exc, Exception):
@@ -654,29 +633,23 @@ class SessionLifecycle:
             raise
         return managed
 
-    @staticmethod
-    def _cancel_interactions(managed: ManagedSession) -> None:
-        for pq in list(managed.pending_questions.values()):
-            if not pq.answer_future.done():
-                pq.answer_future.cancel()
-        managed.pending_questions.clear()
-        for pa in list(managed.pending_approvals.values()):
-            if not pa.decision_future.done():
-                pa.decision_future.cancel()
-        managed.pending_approvals.clear()
-
     def detach_resident(self, managed: ManagedSession) -> None:
         sid = managed.session_id
         if self._host.sessions.get(sid) is not managed:
             return
-        if managed.attention():
-            self._cancel_interactions(managed)
-            self._host.notify_activity(sid)
         self._host.sessions.pop(sid)
         if managed.channel.has_subscribers:
             self._host._pending_channels[sid] = managed.channel
-        for message in managed.awaiting_receipts.values():
-            self._host._notify_wakeup_release(sid, message)
+        for queued in managed.queued_messages:
+            if queued.withdrawn:
+                continue
+            if queued.state == "unsent":
+                self._host._pending_messages.setdefault(sid, []).append(queued)
+            else:
+                if queued.client_key is not None:
+                    self._host._unrecorded_inputs.setdefault(sid, {}).setdefault(queued.client_key, None)
+                managed.channel.broadcast({"type": "queued_message", "op": "remove", "id": queued.id})
+                self._host._notify_wakeup_release(sid, queued)
 
     async def close_session(self, session_id: str, *, reason: str = "") -> None:
         managed = self._host.sessions.get(session_id)
@@ -706,17 +679,15 @@ class SessionLifecycle:
         self, managed: ManagedSession, *, close_channel: bool = False, interrupt_first: bool = False
     ) -> None:
         self.revoke_mcp_token(managed)
-        self._cancel_interactions(managed)
-        try:
-            if managed.accepted_pending_log or any(not msg.wakeup for msg in managed.awaiting_receipts.values()):
-                await self._host.reconcile_inputs(managed.session_id, owner=managed)
-        except Exception:
-            # Persisted inputs can still be reconciled on startup. Do not abort shutdown of other sessions.
-            logger.exception("拆卸会话时输入对账失败 session_id=%s", managed.session_id)
-        finally:
-            await self._close_handle(managed, close_channel=close_channel, interrupt_first=interrupt_first)
+        for pq in list(managed.pending_questions.values()):
+            if not pq.answer_future.done():
+                pq.answer_future.cancel()
+        managed.pending_questions.clear()
+        for pa in list(managed.pending_approvals.values()):
+            if not pa.decision_future.done():
+                pa.decision_future.cancel()
+        managed.pending_approvals.clear()
 
-    async def _close_handle(self, managed: ManagedSession, *, close_channel: bool, interrupt_first: bool) -> None:
         try:
             await managed.handle.close(interrupt_first=interrupt_first or managed.status == "running")
         except EngineError, OSError, TimeoutError, RuntimeError:
@@ -739,4 +710,5 @@ class SessionLifecycle:
         for sid in list(self._host.sessions):
             await self.close_session(sid, reason="server shutdown")
         self._host._pending_channels.clear()
-        self._host._unrecorded_wakeups.clear()
+        self._host._pending_messages.clear()
+        self._host._unrecorded_inputs.clear()

@@ -16,6 +16,9 @@ MESSAGES = {
     "val_field_must_be_nonempty_string": "{field} phải là chuỗi không rỗng",
     "val_field_must_be_object": "{field} phải là đối tượng",
     "val_field_invalid": "{field} không hợp lệ: {detail}",
+    "val_ledger_source_file_not_relative": "source_file phải là đường dẫn POSIX tương đối trong dự án",
+    "val_ledger_source_file_escapes": "source_file không được là đường dẫn tuyệt đối hoặc chứa ..",
+    "val_ledger_start_after_end": "start không được lớn hơn end",
     "val_field_bad_timestamp": "{field} không phải dấu thời gian ISO8601 hợp lệ: {value}",
     "val_item_must_be_object": "{prefix}: phải là đối tượng",
     "val_item_format_object": "{prefix}: dữ liệu sai định dạng, phải là đối tượng",
@@ -36,7 +39,9 @@ MESSAGES = {
     "val_cannot_load_script": "Không tải được tệp kịch bản: {path}",
     "val_unrecognized_entry": "Phát hiện tệp/thư mục bổ sung không nhận diện được: {name}",
     "val_novel_must_be_object": "Trường novel phải là đối tượng",
+    "val_ledger_status_type": "{prefix}: ledger_status phải là chuỗi, giá trị hiện tại: {value}",
     "val_source_origin_invalid": "{prefix}: source_origin không hợp lệ: '{value}', phải thuộc {allowed}",
+    "val_source_range_requires_whole_source": "{prefix}: chỉ tập được cắt từ toàn bộ văn bản nguồn (source_origin là whole_source) mới được có source_range",
     "val_whole_source_file_invalid": "whole_source_files[{index}] phải là đối tượng có source_file trỏ tới tệp .txt hoặc .md nằm trực tiếp trong source/",
     "val_episode_missing_num_at": "{prefix}: thiếu trường bắt buộc episode (số nguyên)",
     "val_episode_missing_title_at": "{prefix}: thiếu trường bắt buộc title (chuỗi, có thể rỗng)",
@@ -54,6 +59,7 @@ MESSAGES = {
         "Dự án quảng cáo/phim ngắn không có episode_target_duration "
         "(tổng thời lượng mỗi tập được hoạch định theo ngân sách target_duration)"
     ),
+    "val_ad_no_grid_storyboard": "Dự án quảng cáo/phim ngắn không hỗ trợ phân cảnh đa lưới (grid_storyboard)",
     "val_ad_episodes_single": "Dự án quảng cáo/phim ngắn phải luôn có đúng một mục tập (tập 1)",
     "val_ad_shots_missing": "Kịch bản ad thiếu mảng shots",
     "val_ad_duration_drift": (
@@ -108,21 +114,25 @@ MESSAGES = {
     "val_skeleton_mismatch_reference_known": (
         "Khung xương kịch bản không khớp chế độ tạo video của dự án: chế độ là {route}, yêu cầu khung "
         "{expected} ({expected_noun}), nhưng kịch bản hiện dùng {actual} ({actual_noun}). "
+        "Hãy gọi generate_script_plan để tách lại tập này rồi sinh lại kịch bản. "
         "Kịch bản vẫn có thể xem, sửa và xuất."
     ),
     "val_skeleton_mismatch_reference_none": (
         "Khung xương kịch bản không khớp chế độ tạo video của dự án: chế độ là {route}, yêu cầu khung "
         "{expected} ({expected_noun}), nhưng kịch bản không có mảng khung xương nào. "
+        "Hãy gọi generate_script_plan để tách lại tập này rồi sinh lại kịch bản. "
         "Kịch bản vẫn có thể xem, sửa và xuất."
     ),
     "val_skeleton_mismatch_storyboard_known": (
         "Khung xương kịch bản không khớp chế độ tạo video của dự án: chế độ là {route}, yêu cầu khung "
         "{expected} ({expected_noun}), nhưng kịch bản hiện dùng {actual} ({actual_noun}). "
+        "Hãy chạy lại bước tách tập (script_plan) để tách lại tập này rồi sinh lại kịch bản. "
         "Kịch bản vẫn có thể xem, sửa và xuất."
     ),
     "val_skeleton_mismatch_storyboard_none": (
         "Khung xương kịch bản không khớp chế độ tạo video của dự án: chế độ là {route}, yêu cầu khung "
         "{expected} ({expected_noun}), nhưng kịch bản không có mảng khung xương nào. "
+        "Hãy chạy lại bước tách tập (script_plan) để tách lại tập này rồi sinh lại kịch bản. "
         "Kịch bản vẫn có thể xem, sửa và xuất."
     ),
     "val_unit_duration_clamped": (
@@ -168,6 +178,7 @@ MESSAGES = {
     "arch_canonical_path_normalized": "{location}: đã chuẩn hóa thành {path}",
     "arch_current_asset_materialized": "{location}: đã khôi phục tệp hiện hành {target} từ {source}",
     "arch_current_asset_restored_from_version": "{location}: đã khôi phục tệp hiện hành {target} từ {source}",
+    "arch_shorts_only": "Chỉ nhập được dự án video tham chiếu. Đã bỏ qua tệp, các tác phẩm hiện có không thay đổi.",
     "arch_invalid_conflict_policy": "Chính sách xử lý xung đột không hợp lệ",
     "arch_conflict_policy_unsupported": "conflict_policy chỉ hỗ trợ prompt, rename hoặc overwrite; nhận được: {value}",
     "arch_import_validation_failed": "Kiểm tra gói nhập thất bại",
@@ -442,6 +453,33 @@ MESSAGES = {
     "val_market_cli_check_failed": "Kiểm tra nguồn chợ không đạt: {count} vấn đề",
     "val_market_cli_generate_written": "Đã ghi {path} ({count} mục)",
     "val_market_cli_generate_failed": "Không tạo được chỉ mục: {count} vấn đề",
+    "draft_violation_source_text_empty": "{label}: source_text trống. Sao chép đoạn văn gốc cho đơn vị video này.",
+    "draft_violation_empty_script_plan": "Kế hoạch kịch bản đang trống. Hãy thêm ít nhất một mục trước khi xác nhận.",
+    "draft_violation_episode_source_unavailable": "Không thể đọc nguyên văn tập tại {path}, hoặc tệp đang trống. Hãy khôi phục nguyên văn tập trước khi xác nhận.",
+    "draft_violation_source_text_not_verbatim": "{label}: source_text không khớp nguyên văn: {excerpt}. Sao chép nguyên văn, không viết lại hoặc dịch.",
+    "draft_violation_fullwidth_braces": "{label}: có dấu ngoặc nhọn toàn chiều rộng trong {excerpt}. Dùng ngoặc nhọn ASCII cho thoại và lời ngoài hình.",
+    "draft_violation_malformed_mention": "{label}: tham chiếu tài sản sai định dạng {excerpt}. Dùng `@[tên tài sản]` với tên không trống và đủ cặp ngoặc.",
+    "draft_violation_dialogue_line_syntax": "{label}: cú pháp thoại sai trong {excerpt}. Ghi người nói và lời thoại trong ngoặc nhọn ASCII; nếu không, văn bản sẽ thành mô tả hình ảnh.",
+    "draft_violation_unclosed_brace": "{label}: ngoặc nhọn chưa đóng trong {excerpt}. Đóng đủ từng cặp ngoặc nhọn ASCII.",
+    "draft_violation_braces_in_description": "{label}: mô tả hình ảnh chứa ngoặc nhọn {excerpt}. Ngoặc nhọn chỉ dành cho thoại và lời ngoài hình, không được lồng nhau.",
+    "draft_violation_empty_text": "{label}: nội dung trống. Thêm mô tả hình ảnh và lời thoại cần thiết.",
+    "draft_violation_blank_description": "{label}: thiếu mô tả hình ảnh. Chỉ có thoại và lời ngoài hình thì không thể tạo cảnh.",
+    "draft_violation_unregistered_asset": "{label}: {field} tham chiếu tài sản chưa đăng ký: {names}. Dùng tên đã đăng ký hoặc thêm quyết định trong new_assets.",
+    "draft_violation_unregistered_speaker": "{label}: người nói chưa được đăng ký là nhân vật: {names}. Người nói xác định âm thanh tham chiếu và phải là nhân vật đã đăng ký.",
+    "draft_violation_unregistered_speaker_derivative": "{label}: biến thể người nói chưa đăng ký: {names}. Đăng ký biến thể hoặc dùng tên nhân vật gốc.",
+    "draft_violation_refs_over_limit": "{label}: {count} ảnh tham chiếu vượt giới hạn {limit}. Mô tả nhân vật phụ trong bối cảnh, không dùng tham chiếu `@`.",
+    "draft_violation_speakers_over_limit": "{label}: {count} người nói vượt giới hạn âm thanh tham chiếu {limit} của mô hình. Chia cảnh theo người nói để mỗi đơn vị video không vượt giới hạn.",
+    "draft_violation_dialogue_overload": "{label}: thoại cần khoảng {spoken} giây, vượt {duration} giây (dung sai {tolerance}, tối đa {budget} giây). Chọn thời lượng dài hơn, chia đơn vị hoặc rút gọn thoại.",
+    "draft_violation_dialogue_line_count_changed": "{label}: số lời thoại đổi từ {before} thành {after}. Viết lời nhắc phải giữ nguyên lời thoại.",
+    "draft_violation_dialogue_rewritten": "{label}: lời thoại {index} bị viết lại ({before} → {after}). Viết lời nhắc phải giữ nguyên lời thoại.",
+    "draft_violation_duration_off_tier": "{label}: thời lượng {duration} giây không thuộc các mức hỗ trợ {tiers}. Chọn mức được hỗ trợ; nếu thời lượng đã xác nhận không còn phù hợp, chỉnh tham chiếu hoặc chia lại kế hoạch kịch bản.",
+    "draft_violation_invalid_segment_id": "{label}: segment_id phải có định dạng E{episode}S## và khớp số tập.",
+    "draft_violation_duplicate_segment_id": "segment_id trùng lặp: {ids}. ID mỗi cảnh phải là duy nhất trong tập.",
+    "draft_violation_duplicate_scene_id": "scene_id trùng lặp: {ids}. ID mỗi cảnh phải là duy nhất trong tập.",
+    "draft_violation_duplicate_unit_id": "unit_id trùng lặp: {ids}. ID mỗi đơn vị video phải là duy nhất trong tập.",
+    "draft_violation_blank_novel_text": "{label}: novel_text trống. Mỗi cảnh phải có lời dẫn sao chép nguyên văn từ bản gốc.",
+    "draft_violation_novel_text_coverage": "novel_text các cảnh không bao phủ nguyên văn đầy đủ và đúng thứ tự. Nguồn: {source}. Sao chép và nối theo thứ tự; nếu phạm vi nguồn của bản nháp sai, hãy cập nhật trước.",
+    "draft_violation_schema_invalid": "{path} của bản nháp không đúng cấu trúc đầu ra: {detail}. Kiểm tra trường bắt buộc, kiểu và giá trị.",
     "draft_schema_narration_dialogue_forbidden": "phân đoạn thuyết minh không được chứa lời thoại; thuật lại lời nhân vật trong nội dung thuyết minh",
     "draft_schema_dialogue_speaker_required": "lượt lời dialogue phải có speaker không trống",
     "draft_schema_voiceover_speaker_forbidden": "lượt lời voiceover không được có speaker",
@@ -472,4 +510,19 @@ MESSAGES = {
     "draft_schema_prompt_authoring_unreadable": "không đọc được theo cấu trúc kết quả viết lời nhắc",
     "draft_schema_with_value": "{reason} (giá trị hiện tại: {value})",
     "draft_schema_choice_separator": ", ",
+    "draft_violation_formal_revision_conflict": "Nội dung chính thức đã đổi khi tạo. Kết quả được lưu thành bản nháp. Hợp nhất nội dung mới nhất trước khi chuyển chính thức.",
+    "draft_violation_draft_revision_conflict": "Có bản nháp đang chờ xử lý hoặc đã đổi khi tạo. Chuyển chính thức, bỏ hoặc hợp nhất bản nháp trước khi thử lại.",
+    "draft_violation_unit_count_changed": "Viết lời nhắc tạo {actual} đơn vị video, cần {expected}. Không gộp, chia, thêm hoặc xóa đơn vị ở bước này.",
+    "draft_violation_formal_revision_missing": "Bản nháp thiếu mốc kịch bản chính thức lúc tạo nên không thể chuyển an toàn. Tạo lại bản nháp và thử lại.",
+    "draft_violation_new_asset_invalid": "{label}: cấu trúc sai. Kiểm tra mảng, trường bắt buộc và quyết định.",
+    "draft_violation_new_asset_name_invalid": "{label}: tên {field} không hợp lệ: {name}. Dùng tên tài sản hợp lệ.",
+    "draft_violation_new_asset_name_taken": "{label}: tên {name} xung đột với {existing} ({asset_type}). Dùng tên khác.",
+    "draft_violation_new_asset_derivative_not_character": "{label}: chỉ nhân vật mới có biến thể. Dùng register, merge hoặc skip.",
+    "draft_violation_new_asset_merge_cycle": "{label}: vòng lặp gộp: {chain}. Sửa target hoặc dùng register / skip.",
+    "draft_violation_new_asset_target_unresolved": "{label}: đích {target} không phải tài sản cùng loại đã đăng ký hoặc mới đăng ký ({asset_type}). Sửa target hoặc dùng register / skip.",
+    "draft_violation_new_asset_base_unresolved": "{label}: nhân vật gốc {target} chưa được đăng ký hoặc đăng ký mới trong tập. Sửa target hoặc dùng register / skip.",
+    "draft_violation_mixed_speech": "{label} ({location}): Không thể trộn thoại và lời ngoài hình. Chia đơn vị video.",
+    "draft_violation_needs_replan": "{label} ({location}): Tổ hợp lời nói cần lập kế hoạch lại. Chia đơn vị video.",
+    "draft_violation_parse_failed": "{label} ({location}): Không thể phân tích lời nói. Sửa định dạng đầu vào.",
+    "draft_violation_empty_speaker": "{label} ({location}): Thoại thiếu người nói. Chỉ định nhân vật.",
 }

@@ -54,7 +54,6 @@ from typing import Any
 import blockbuster
 import pytest
 from blockbuster import BlockBuster, BlockBusterFunction
-from coverage.collector import Collector
 
 EXEMPTIONS_RELPATH = "tests/blocking_guard/exemptions.toml"
 EXPECT_ALL_EXEMPTIONS_OPTION = "--blocking-guard-expect-all-exemptions"
@@ -83,6 +82,11 @@ _STDLIB_DIRS = tuple(
 # asyncpg 解析连接参数时在事件循环上探测 ~/.pgpass 与 ~/.postgresql 下的证书文件，每条新连接
 # 一次。违规会记到恰好让连接池新建连接的调用方头上，随运行顺序变化，也只在 PostgreSQL 下出现，
 # 只在 PostgreSQL 下出现的违规在 SQLite 的运行里看不到。
+# coverage 的 tracer 每进入或恢复一个被测帧，都经 lock_data 阻塞地获取自身的数据锁（concurrency 含
+# thread 时才有这把锁），工作线程上的 tracer 恰好持锁时事件循环线程就等它。违规会随线程交错落在任意
+# 被测协程头上，常见的是生成队列 worker 主循环在 await 处恢复的那一刻；这把锁只在开 coverage 的运行里
+# 存在，生产路径上没有。只放行经 lock_data 的这一条；栈里没有 lock_data 的 lock.acquire 照常记为违规，
+# 拿锁的非仓库帧见栈预览。
 _ALWAYS_ALLOWED_FRAMES: tuple[tuple[str, frozenset[str] | None], ...] = (
     ("posixpath.py", frozenset({"realpath", "_joinrealpath"})),
     ("<frozen posixpath>", frozenset({"realpath", "_joinrealpath"})),
@@ -90,6 +94,7 @@ _ALWAYS_ALLOWED_FRAMES: tuple[tuple[str, frozenset[str] | None], ...] = (
     ("<frozen importlib._bootstrap>", None),
     ("<frozen importlib._bootstrap_external>", None),
     ("asyncpg/connect_utils.py", frozenset({"_parse_connect_arguments"})),
+    ("coverage/collector.py", frozenset({"lock_data"})),
 )
 
 _REPO_PREVIEW_FRAMES = 6
@@ -151,13 +156,7 @@ class BlockingGuard:
         def predicate(*args: Any, **kwargs: Any) -> bool:
             # blockbuster 只在当前线程有运行中的事件循环时才走到这里，并在谓词期间
             # 屏蔽了嵌套拦截；返回 True 即放行原调用，所以这里只判定和记录，从不抛错。
-            # coverage 7.18 的 tracer 直接调用绑定的 Lock.acquire，栈里没有 lock_data。
-            # 按活动 collector 的数据锁对象识别，避免把测量工具内部的锁等待记到被测协程上。
-            if not allowed(*args, **kwargs) and not (
-                call == "lock.acquire"
-                and args
-                and any(args[0] is collector.data_lock for collector in Collector._collectors)
-            ):
+            if not allowed(*args, **kwargs):
                 self._inspect(call, allowed_frames, sys._getframe(1))
             return True
 
@@ -476,7 +475,7 @@ def _describe(violations: list[Violation]) -> str:
         lines.extend(f"      {frame}" for frame in items[0].stack)
     lines.append(
         "把这段同步工作整体放进 asyncio.to_thread（写正式文件用 run_sync_transaction），"
-        "或改用异步锁；见 docs/agents/testing.md「事件循环阻塞」与 lib/infra/async_thread.py。"
+        "或改用异步锁；见 docs/agents/testing.md「事件循环阻塞」与 docs/standards/backend.md「供应商返回之后的落账段不可中断」。"
     )
     return "\n".join(lines)
 

@@ -1,4 +1,4 @@
-"""衍生资产图随改名一起搬迁：图、版本历史与产物清单键（见 ADR 0006）。
+"""衍生资产图随改名一起搬迁：图、版本历史与产物清单键（见 ``docs/adr/0072``）。
 
 衍生资产图的落盘坐标完全由两段名字决定（``characters/derivatives/{本体}/{衍生}.png``、
 版本资源 id ``本体/衍生``、清单键 ``asset_sheet("character", "本体/衍生")``）。任一段名字
@@ -64,7 +64,7 @@ class DerivativeSheetRelocation:
             self._version_manager.rename_resource(CHARACTER_DERIVATIVE_RESOURCE_TYPE, old_id, new_id)
         for directory in self.retired_dirs:
             with contextlib.suppress(OSError):
-                directory.rmdir()
+                directory.rmdir()  # hard-delete: infra -- 衍生图搬走后的空目录
 
     def commit_manifest(self) -> None:
         """把每个衍生的清单条目重键到新 id。各计划的键互不相交，逐个 CAS 提交安全。"""

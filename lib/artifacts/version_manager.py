@@ -23,7 +23,6 @@ import portalocker
 
 from lib.artifacts.formal_write import formal_write_transaction, project_metadata_lock
 from lib.artifacts.sqlite_history import ResourceBatch, SQLiteHistory
-from lib.artifacts.version_media import MEDIA_INFO, MEDIA_KINDS, VersionMedia, record_media, version_media
 from lib.generation.generation_admission import generation_admission_lock_sync
 from lib.infra.api_errors import BadRequestError, ConflictError, NotFoundError
 from lib.infra.content_digest import sha256_file
@@ -63,7 +62,6 @@ _LOCKS_GUARD = threading.Lock()
 _LOCKS_BY_VERSIONS_FILE: dict[str, threading.RLock] = {}
 _PREVIOUS_CURRENT_VERSION = "_previous_current_version"
 MANUAL_UPLOAD_VERSION_SOURCE = "manual_upload"
-KEPT_SHEET_BASIS_DIGEST = "kept_sheet_basis_digest"
 VERSION_CONTENT_DIGEST = CONTENT_DIGEST
 logger = logging.getLogger(__name__)
 
@@ -75,7 +73,7 @@ class UnmanagedSnapshotPathError(BadRequestError):
         super().__init__("version_snapshot_path_unmanaged", resource_type=resource_type)
 
 
-def content_version_of(resource_type: str, resource_id: str, record: Mapping[str, Any]) -> ContentVersion:
+def _content_version_of(resource_type: str, resource_id: str, record: Mapping[str, Any]) -> ContentVersion:
     """把一条版本记录读成内容版本；``file`` 须已由调用方确认是受管快照路径。"""
 
     content_version_id = record.get(CONTENT_VERSION_ID)
@@ -99,21 +97,18 @@ def verify_version_snapshot(resource_type: str, resource_id: str, record: Mappin
     ``VersionManager.ensure_content_version`` records it for one of them once it is referenced.
     """
 
-    verify_content(content_version_of(resource_type, resource_id, record), snapshot)
+    verify_content(_content_version_of(resource_type, resource_id, record), snapshot)
 
 
 def _new_version_record(
     *,
     version: int,
     rel_path: str,
-    resource_type: str,
-    source: Path | None,
     digest: str | None,
     prompt: str,
     created_at: str,
     metadata: Mapping[str, Any],
     previous_current_version: int,
-    measured_audio: float | None = None,
     content_version_id: str | None = None,
     stored: ObjectLocator | None = None,
 ) -> dict[str, Any]:
@@ -133,16 +128,8 @@ def _new_version_record(
         record[CONTENT_DIGEST] = digest
     if stored is not None:
         record[STORAGE] = stored.to_record()
-    if resource_type in MEDIA_KINDS and source is not None and digest is not None and version_media(record) is None:
-        record_media(record, source, measured_audio=measured_audio)
     record[_PREVIOUS_CURRENT_VERSION] = previous_current_version
     return record
-
-
-@dataclass(frozen=True, slots=True)
-class PreparedMedia:
-    content: ContentVersion
-    media: VersionMedia | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +181,7 @@ def _unlink_paths(*paths: Path | None) -> list[tuple[Path, OSError]]:
         if path is None:
             continue
         try:
+            # hard-delete: temp -- 暂存、回滚与恢复失败时撤下的快照文件；数据删除都经项目回收站
             path.unlink(missing_ok=True)
         except OSError as exc:
             failures.append((path, exc))
@@ -448,7 +436,7 @@ class VersionManager:
         if self.sqlite.path.is_file():
             return
         if snapshot is None:
-            self.versions_file.unlink(missing_ok=True)
+            self.versions_file.unlink(missing_ok=True)  # hard-delete: rollback -- remove uncommitted history
         else:
             atomic_write_bytes(self.versions_file, snapshot)
 
@@ -589,8 +577,6 @@ class VersionManager:
                 persisted = self._persist_snapshot(resource_type, Path(source_file), version_rel_path, [])
 
             version_record = _new_version_record(
-                resource_type=resource_type,
-                source=source_file,
                 version=new_version,
                 rel_path=version_rel_path,
                 digest=persisted.digest if persisted else None,
@@ -674,6 +660,7 @@ class VersionManager:
                 try:
                     if current_backup is None:
                         if not current_existed:
+                            # hard-delete: rollback -- 提交失败时移除本次新建的当前文件
                             current_file.unlink(missing_ok=True)
                     else:
                         os.replace(current_backup, current_file)
@@ -685,7 +672,7 @@ class VersionManager:
                     rollback_errors.append(exc)
                 for path in created_snapshots:
                     try:
-                        path.unlink(missing_ok=True)
+                        path.unlink(missing_ok=True)  # hard-delete: rollback -- 提交失败时移除本次新建的快照
                     except OSError as exc:
                         rollback_errors.append(exc)
                 if rollback_errors:
@@ -733,8 +720,6 @@ class VersionManager:
         )
         records.append(
             _new_version_record(
-                resource_type=resource_type,
-                source=source,
                 version=new_version,
                 rel_path=rel_path,
                 digest=persisted.digest,
@@ -902,8 +887,6 @@ class VersionManager:
                 persisted = self._persist_snapshot(commit.resource_type, source, rel_path, created_snapshots)
                 records.append(
                     _new_version_record(
-                        resource_type=commit.resource_type,
-                        source=source,
                         version=version,
                         rel_path=rel_path,
                         digest=persisted.digest,
@@ -961,6 +944,7 @@ class VersionManager:
                     try:
                         if backup is None:
                             if not current_existed:
+                                # hard-delete: rollback -- 提交失败时移除本次新建的当前文件
                                 current_file.unlink(missing_ok=True)
                         else:
                             os.replace(backup, current_file)
@@ -972,7 +956,7 @@ class VersionManager:
                     rollback_errors.append(exc)
                 for path in created_snapshots:
                     try:
-                        path.unlink(missing_ok=True)
+                        path.unlink(missing_ok=True)  # hard-delete: rollback -- 提交失败时移除本次新建的快照
                     except OSError as exc:
                         rollback_errors.append(exc)
                 if rollback_errors:
@@ -999,7 +983,6 @@ class VersionManager:
         select_current: bool | Callable[[], bool],
         expected_current_version: int | None = None,
         on_select: Callable[[], None] | None = None,
-        measured_audio: float | None = None,
         **metadata,
     ) -> PaidVersionCommit:
         """Record paid output and decide current selection inside one version lock.
@@ -1046,8 +1029,6 @@ class VersionManager:
                 persisted = self._persist_snapshot(resource_type, source, rel_path, created_snapshots)
                 records.append(
                     _new_version_record(
-                        resource_type=resource_type,
-                        source=source,
                         version=version,
                         rel_path=rel_path,
                         digest=persisted.digest,
@@ -1055,7 +1036,6 @@ class VersionManager:
                         prompt=version_prompt,
                         created_at=self._generate_iso_timestamp(),
                         metadata=version_metadata,
-                        measured_audio=measured_audio if source == staged_file else None,
                         previous_current_version=previous,
                     )
                 )
@@ -1139,6 +1119,7 @@ class VersionManager:
                 try:
                     if current_backup is None:
                         if not current_existed:
+                            # hard-delete: rollback -- 选择失败时移除本次新建的当前文件
                             current_file.unlink(missing_ok=True)
                     else:
                         os.replace(current_backup, current_file)
@@ -1248,6 +1229,7 @@ class VersionManager:
                     current_backup = _create_rollback_backup(current_file)
                 if previous is None or previous_file is None:
                     track_write(current_file)
+                    # hard-delete: derived -- 拒绝唯一版本：被拒版本的快照仍留在版本历史，当前文件只是它的副本
                     current_file.unlink(missing_ok=True)
                     resource_data["current_version"] = 0
                 else:
@@ -1268,6 +1250,7 @@ class VersionManager:
                 try:
                     if current_backup is None:
                         if not current_existed:
+                            # hard-delete: rollback -- 拒绝失败时移除本次新建的当前文件
                             current_file.unlink(missing_ok=True)
                     else:
                         os.replace(current_backup, current_file)
@@ -1651,43 +1634,6 @@ class VersionManager:
                 self._save_versions(data)
                 record_project_activity(self.project_path)
 
-    def prepare_media(self, content: ContentVersion, *, retry: bool = False) -> PreparedMedia | None:
-        """只测已核验的不可变快照。测量在版本写锁和还原事务之前完成。"""
-        kind, key = content.material.resource_type, content.material.resource_id
-        if self.sqlite.is_enabled():
-            records = self.sqlite.selected_resources([(kind, key)], proof_version=content.version)
-            history = records.get(kind, {}).get(key, {})
-        else:
-            history = self.get_versions(kind, key)
-        record = next((r for r in history.get("versions", []) if r["version"] == content.version), None)
-        if not record or content_version_of(kind, key, record) != content:
-            raise NotFoundError("version_not_found", version=content.version)
-        if not retry and MEDIA_INFO in record:
-            return None
-        self._resolve_snapshot(kind, record)
-        media = version_media(record)
-        if media is None and content.id and content.digest:
-            path = LocalMaterialStorage(self.project_path).open(content)
-            record_media(record, path)
-            media = version_media(record)
-        return PreparedMedia(content, media)
-
-    def backfill_remote_media(self, content: ContentVersion) -> None:
-        """回取后仅补写该版本，不随 current 移动。失败留空，选回该版本时可显式重测。"""
-        prepared = self.prepare_media(content)
-        if prepared is None:
-            return
-        kind, key = content.material.resource_type, content.material.resource_id
-        with self._lock:
-            data = self._resources([(kind, key)])
-            for record in data.get(kind, {}).get(key, {}).get("versions", []):
-                if record.get("version") != content.version:
-                    continue
-                if MEDIA_INFO not in record and content_version_of(kind, key, record) == content:
-                    record[MEDIA_INFO] = prepared.media.model_dump() if prepared.media else None
-                    self._save_versions(data)
-                return
-
     def restore_version(
         self,
         resource_type: str,
@@ -1696,7 +1642,6 @@ class VersionManager:
         current_file: Path,
         *,
         on_restore: Callable[[dict[str, Any]], None] | None = None,
-        prepared: PreparedMedia | None = None,
     ) -> dict:
         """
         切换到指定版本
@@ -1734,13 +1679,9 @@ class VersionManager:
                 raise NotFoundError("version_not_found", version=version)
 
             self._resolve_snapshot(resource_type, target_version)
-            content = content_version_of(resource_type, resource_id, target_version)
-            if prepared is not None:
-                if prepared.content != content:
-                    raise NotFoundError("version_not_found", version=version)
-                if prepared.media is not None and version_media(target_version) is None:
-                    target_version[MEDIA_INFO] = prepared.media.model_dump()
-            target_file = LocalMaterialStorage(self.project_path).open(content)
+            target_file = LocalMaterialStorage(self.project_path).open(
+                _content_version_of(resource_type, resource_id, target_version)
+            )
 
             versions_snapshot = self._legacy_snapshot()
             current_backup: Path | None = None
@@ -1762,6 +1703,7 @@ class VersionManager:
                 try:
                     if current_backup is None:
                         if not current_existed:
+                            # hard-delete: rollback -- 还原失败时移除本次新建的当前文件
                             current_file.unlink(missing_ok=True)
                     else:
                         os.replace(current_backup, current_file)
@@ -1848,7 +1790,7 @@ class VersionManager:
                 changed = True
             if changed:
                 self._save_versions(data)
-            return content_version_of(resource_type, resource_id, record)
+            return _content_version_of(resource_type, resource_id, record)
 
     def find_content_version(self, resource_type: str, content_version_id: str) -> ContentVersion | None:
         """按内容版本身份查找它此刻的版本记录；资源改名会移动快照并改写记录，身份不变。
@@ -1871,45 +1813,8 @@ class VersionManager:
             for record in records if isinstance(records, list) else ():
                 if isinstance(record, dict) and record.get(CONTENT_VERSION_ID) == content_version_id:
                     self._resolve_snapshot(resource_type, record)
-                    return content_version_of(resource_type, resource_id, record)
+                    return _content_version_of(resource_type, resource_id, record)
         return None
-
-    def commit_sheet_keep(
-        self,
-        resource_type: str,
-        resource_id: str,
-        *,
-        snapshot: str,
-        basis_digest: str,
-        on_commit: Callable[[], bool],
-    ) -> bool:
-        """持项目锁调用。只给选中的快照记认可摘要，清单比较交换失败时一并撤回。"""
-
-        class ClaimChanged(Exception):
-            pass
-
-        with self._lock:
-            keys = self.sqlite.equivalent_keys(resource_type, resource_id) if self.sqlite.is_enabled() else ()
-            data = self._resources(keys)
-            bucket = data.get(resource_type, {})
-            identity = resolve_asset_key(bucket, resource_id)
-            if identity is None:
-                return False
-            history = bucket[identity]
-            current = history["current_version"]
-            record = next((v for v in history["versions"] if v["version"] == current), None)
-            if record is None or record.get("file") != snapshot:
-                return False
-            try:
-                with formal_write_transaction(self.versions_file):
-                    record[KEPT_SHEET_BASIS_DIGEST] = basis_digest
-                    self._save_versions(data)
-                    if not on_commit():
-                        raise ClaimChanged
-            except ClaimChanged:
-                return False
-            record_project_activity(self.project_path)
-            return True
 
     def update_version_metadata(self, resource_type: str, resource_id: str, version: int, **metadata) -> bool:
         """为既有版本记录补写元数据键（覆盖同名键）。
@@ -1929,7 +1834,7 @@ class VersionManager:
         """
         if resource_type not in self.RESOURCE_TYPES:
             raise ValueError(f"不支持的资源类型: {resource_type}")
-        protected = {CONTENT_VERSION_ID, CONTENT_DIGEST, STORAGE, MEDIA_INFO} & metadata.keys()
+        protected = {CONTENT_VERSION_ID, CONTENT_DIGEST, STORAGE} & metadata.keys()
         if protected:
             raise ValueError(f"version metadata cannot overwrite {sorted(protected)}")
 

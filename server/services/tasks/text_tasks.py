@@ -1,89 +1,84 @@
 """后台队列文本任务统一执行入口（由 generation_tasks 调度）。"""
 
 import asyncio
-from dataclasses import asdict, is_dataclass
 from typing import Any
 
-from pydantic import BaseModel
-
-from lib.episode.episode_planner import EpisodePlanner
-from lib.generation.generation_queue import TaskType
 from lib.generation.generation_result import QueuedGenerationError
 from lib.infra.data_root_layout import DataRootLayout
 from lib.project.project_manager import ProjectManager
-from server.services.episodes.planning import (
-    PlanEpisodesRequest,
-    PlanningChain,
-    clear_stopped_planning_window,
-    execute_plan_episodes,
-)
 from server.services.episodes.text_task_queue import (
-    TEXT_EPISODE_PLAN,
+    TEXT_BATCH_SERVICES,
+    TEXT_EPISODE_SCRIPT,
+    execute_text_handler,
     queued_generation_problem,
 )
-from server.services.episodes.writing import execute_writing
-from server.services.runtime import ProjectScope, Services, ToolRequest
+from server.services.runtime import ProjectScope, Services
+from server.text_generation import (
+    ReferenceAuthoringResult,
+    TextGenerationRequest,
+    TextGenerationResult,
+)
+from server.text_generation import (
+    generate_episode_script as generate_episode_script_handler,
+)
 
-# 写稿按镜提交并保存断点，只有这类流可以在执行期间停止。由 worker 完成终态写入，
-# 等待中的脚本事务仍会完成；绝不能先把任务标为已取消，再让旧流继续写入。
-_active_writers: dict[tuple[str, str], asyncio.Task[Any]] = {}
 
-
-async def stop_script_writer(project_name: str, task_id: str) -> bool:
-    writer = _active_writers.get((project_name, task_id))
-    if writer is None or writer is asyncio.current_task():
-        return False
-    if not writer.cancelling():
-        writer.cancel()
-    await asyncio.wait({writer})
-    return writer.cancelled()
+def _text_result_payload(value: TextGenerationResult) -> dict[str, Any]:
+    """任务结果里的文本回执：``warnings``、``new_assets`` 与 ``no_pending_authoring`` 只在非空时写入，读侧按 ``result.warnings`` 渲染。"""
+    payload: dict[str, Any] = {"message": value.message}
+    if value.warnings:
+        payload["warnings"] = list(value.warnings)
+    if value.new_assets:
+        payload["new_assets"] = list(value.new_assets)
+    if isinstance(value, ReferenceAuthoringResult):
+        payload.update(outcome=value.outcome, written_ids=value.written_ids, failed_units=value.failed_units)
+    if value.blocking_issues:
+        payload["blocking_issues"] = value.blocking_issues
+    if value.no_pending_authoring:
+        payload["no_pending_authoring"] = True
+    return payload
 
 
 async def execute_queued_text_task(
     task: dict[str, Any],
     *,
-    planner_cls: type[EpisodePlanner] = EpisodePlanner,
     services: Services | None = None,
 ) -> dict[str, Any]:
-    """任务只依赖持久化请求和执行时的数据根，不需要提交进程继续在线。"""
+    """Execute one durable text task through the same host-independent handlers.
+
+    ``services`` 缺省时按当前配置解析（全局生成队列）；嵌入式宿主登记过的任务沿用提交方的协作者。
+    """
     payload = task.get("payload") or {}
-    if services is None:
-        root = await asyncio.to_thread(DataRootLayout.current)
-        services = await asyncio.to_thread(lambda: Services.defaults(ProjectManager(root.root)))
-    scope = ProjectScope(project_name=str(task["project_name"]), data_root=services.projects.data_root)
+    batch_id = task.get("batch_id")
+    registered = TEXT_BATCH_SERVICES.pop(batch_id, None) if isinstance(batch_id, str) and batch_id else None
     task_type = task["task_type"]
-    if task_type == TaskType.TEXT_SCRIPT_WRITING:
-        key = (scope.project_name, task["task_id"])
-        writer = asyncio.current_task()
-        assert writer is not None
-        _active_writers[key] = writer
-        try:
-            outcome = await execute_writing(task, scope, services)
-        finally:
-            _active_writers.pop(key, None)
-    elif task_type == TEXT_EPISODE_PLAN and "replan" not in payload and "gap" not in payload:
-        try:
-            outcome = await execute_plan_episodes(
-                ToolRequest(PlanEpisodesRequest(instructions=payload.get("instructions"))),
-                scope,
-                services,
-                planner_cls=planner_cls,
-                chain=PlanningChain(task=task, services=services) if payload.get("continue_to_end") else None,
-            )
-        finally:
-            clear_stopped_planning_window(str(task["task_id"]))
-    else:
+    if task_type != TEXT_EPISODE_SCRIPT:
         raise ValueError(f"unsupported text task_type: {task_type}")
+    if registered is not None:
+        scope, services = registered
+    else:
+        layout = await asyncio.to_thread(DataRootLayout.current)
+        scope = ProjectScope(project_name=str(task["project_name"]), data_root=layout.root)
+        services = services or Services.defaults(await asyncio.to_thread(ProjectManager, scope.data_root))
+    request = TextGenerationRequest(
+        episode=payload["episode"],
+        source=payload.get("source"),
+        instructions=payload.get("instructions"),
+        dry_run=bool(payload.get("dry_run")),
+        entry_ids=tuple(payload.get("entry_ids") or ()),
+        rewrite=bool(payload.get("rewrite")),
+        overwrite_revision=payload.get("overwrite_revision"),
+        regenerate=bool(payload.get("regenerate")),
+    )
+    outcome = await execute_text_handler(
+        "generate_episode_script", generate_episode_script_handler, request, scope, services
+    )
     if outcome.problem is not None:
         raise QueuedGenerationError(queued_generation_problem(outcome.problem))
     value = outcome.value
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
-    if is_dataclass(value) and not isinstance(value, type):
-        return asdict(value)
+    if isinstance(value, TextGenerationResult):
+        return _text_result_payload(value)
     raise RuntimeError("text task returned no result")
 
 
-__all__ = ["execute_queued_text_task", "stop_script_writer"]
+__all__ = ["execute_queued_text_task"]

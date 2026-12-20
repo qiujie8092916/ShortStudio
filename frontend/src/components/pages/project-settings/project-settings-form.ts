@@ -1,6 +1,5 @@
 import { API } from "@/api";
 import type { ProjectSettingsTab } from "@/app-routes";
-import type { MergeEdits } from "@/components/shared/edit-unit/useEditUnit";
 import { executingImageModel, executingVideoModel } from "@/components/shared/model-config/model-layers";
 import type { ModelConfigValue } from "@/components/shared/model-config/ModelConfigSection";
 import type { NarrationDeliveryValue } from "@/components/shared/model-config/narration-delivery";
@@ -12,7 +11,6 @@ import type {
   ProjectData,
 } from "@/types";
 import { DEFAULT_CHARACTER_VOICE_BINDING } from "@/types";
-import { isoTimestampMicros } from "@/utils/date-format";
 import { normalizeRoute, type GenerationRoute } from "@/utils/generation-mode";
 
 export interface GlobalModelDefaults {
@@ -40,19 +38,9 @@ export type ProjectStyle =
       file: File | null;
     };
 
-/** 故事设定：分集规划与写稿的上下文，首次导入原文时自动生成一次，之后由作者编辑。 */
-export const STORY_FIELDS = ["synopsis", "genre", "theme", "world_setting"] as const;
-export type StoryField = (typeof STORY_FIELDS)[number];
-export type StorySetting = Record<StoryField, string>;
-type StoryAttempt = { changes: Partial<StorySetting>; rejected: boolean };
-
 export interface ProjectSettingsForm {
-  /** 项目快照的写入时间，仅用于核对回执顺序，不参与草稿比较。 */
-  updatedAt?: number;
   aspectRatio: string;
-  story: StorySetting;
-  /** 回读失败时保留待核对的提交。已观察到冲突后只保留字段名，不能再认领后来的相同内容。 */
-  pendingStory?: StoryAttempt | { conflicts: StoryField[] };
+  gridStoryboard: boolean;
   speechRate: number | null;
   episodeTargetDuration: number | null;
   adTargetDuration: number | null;
@@ -67,7 +55,7 @@ export interface ProjectSettingsForm {
 }
 
 export const FORM_TAB_FIELDS = {
-  basics: ["aspectRatio", "story", "pendingStory", "speechRate", "episodeTargetDuration", "adTargetDuration"],
+  basics: ["aspectRatio", "gridStoryboard", "speechRate", "episodeTargetDuration", "adTargetDuration"],
   style: ["style"],
   models: ["models"],
   voice: ["narration", "voiceBinding"],
@@ -94,8 +82,7 @@ function sameFields(a: ProjectSettingsForm, b: ProjectSettingsForm, fields: read
 
 const ALL_FIELDS = Object.keys({
   aspectRatio: 0,
-  story: 0,
-  pendingStory: 0,
+  gridStoryboard: 0,
   speechRate: 0,
   episodeTargetDuration: 0,
   adTargetDuration: 0,
@@ -104,7 +91,7 @@ const ALL_FIELDS = Object.keys({
   narration: 0,
   voiceBinding: 0,
   modelSettings: 0,
-} satisfies Record<Exclude<keyof ProjectSettingsForm, "updatedAt">, 0>) as (keyof ProjectSettingsForm)[];
+} satisfies Record<keyof ProjectSettingsForm, 0>) as (keyof ProjectSettingsForm)[];
 
 export function formEqual(a: ProjectSettingsForm, b: ProjectSettingsForm): boolean {
   return a === b || sameFields(a, b, ALL_FIELDS);
@@ -141,72 +128,6 @@ function finiteOrNull(value: unknown): number | null {
 function settingEntry(value: unknown): ModelSettingEntry {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
-
-export function storySetting(overview: unknown): StorySetting {
-  const record = overview !== null && typeof overview === "object" ? (overview as Record<string, unknown>) : {};
-  return Object.fromEntries(STORY_FIELDS.map((field) => [field, str(record[field])])) as StorySetting;
-}
-
-/** 本次改动的故事设定字段，以及编辑前读到的原值（服务端按原值核对是否已被别处修改）。 */
-export function storyEdit(
-  value: ProjectSettingsForm,
-  saved: ProjectSettingsForm,
-): { changes: Partial<StorySetting>; base: Partial<StorySetting> } | null {
-  // 在途改回原值，回读时却已被另窗改写，仍需按原值校验，不能跳过它继续保存画幅。
-  const pending = value.pendingStory;
-  const changed = STORY_FIELDS.filter((field) =>
-    (pending && "conflicts" in pending && pending.conflicts.includes(field)) ||
-    (value.story[field] !== saved.story[field] && value.story[field].trim() !== saved.story[field]),
-  );
-  if (changed.length === 0) return null;
-  return {
-    changes: Object.fromEntries(changed.map((field) => [
-      field, value.story[field] === saved.story[field] ? saved.story[field] : value.story[field].trim(),
-    ])),
-    base: Object.fromEntries(changed.map((field) => [field, saved.story[field]])),
-  };
-}
-
-/** 一次写入的字段在同一份回读中全部吻合，才确认这一批。未提交字段仍按编辑前的原值校验。 */
-export function reconcileStory(
-  base: StorySetting,
-  attempt: StoryAttempt,
-  observed: StorySetting | null,
-): { confirmed?: StorySetting; pendingStory?: ProjectSettingsForm["pendingStory"] } {
-  if (!observed) return { pendingStory: attempt };
-  const { changes, rejected } = attempt;
-  const fields = STORY_FIELDS.filter((field) => changes[field] !== undefined);
-  // 409 后即使另窗写了同样的内容，也只核对冲突字段，不把它当作自己的回执。
-  if (!rejected && fields.every((field) => changes[field] === observed[field])) {
-    return { confirmed: { ...base, ...changes } };
-  }
-  const conflicts = fields.filter((field) => observed[field] !== base[field]);
-  return conflicts.length ? { pendingStory: { conflicts } } : {};
-}
-
-/** 回执中的其他窗口改动只接到未继续编辑的字段。续写以本次实际写入值或原先读到的值为准。 */
-export const mergeSettingsEdits: MergeEdits<ProjectSettingsForm> = ({
-  base, submitted, current, saved, value,
-}) => {
-  const draft = { ...value, story: { ...value.story } };
-  for (const field of ALL_FIELDS) {
-    if (field !== "story" && !sameFields(current, submitted, [field])) {
-      Object.assign(draft, { [field]: current[field] });
-    }
-  }
-  // 失败时只有已确认的上一次提交可以推进原值。其余字段仍要接上回读，不能整份换回旧草稿。
-  const confirmed = !value.pendingStory && sameFields(value, saved, ["story"]);
-  const written = confirmed ? storyEdit(submitted, base)?.changes : undefined;
-  const story = { ...saved.story };
-  for (const field of STORY_FIELDS) {
-    if (current.story[field] === submitted.story[field]) continue;
-    draft.story[field] = current.story[field];
-    if (current.story[field] === saved.story[field]) continue;
-    if (confirmed) story[field] = written?.[field] ?? base.story[field];
-    else if (submitted.story[field] === base.story[field]) story[field] = base.story[field];
-  }
-  return { saved: { ...saved, story }, value: draft };
-};
 
 export function deriveForm(
   projectData: ProjectData,
@@ -255,9 +176,8 @@ export function deriveForm(
   const templateId = str(project.style_template_id);
 
   return {
-    updatedAt: isoTimestampMicros(projectData.metadata?.updated_at),
     aspectRatio: str(project.aspect_ratio) || "9:16",
-    story: storySetting(project.overview),
+    gridStoryboard: project.grid_storyboard === true,
     speechRate: finiteOrNull(project.speech_rate_units_per_second),
     episodeTargetDuration: finiteOrNull(project.episode_target_duration),
     adTargetDuration: typeof rawTarget === "number" && Number.isInteger(rawTarget) && rawTarget > 0 ? rawTarget : null,
@@ -293,6 +213,10 @@ export function deriveForm(
 export interface ProjectFacts {
   contentMode: string;
   generationRoute: GenerationRoute;
+}
+
+export function gridToggleVisible(facts: ProjectFacts): boolean {
+  return facts.generationRoute === "storyboard" && facts.contentMode !== "ad";
 }
 
 type ProjectPatch = Partial<ProjectData> & { clear_style_image?: boolean };
@@ -347,6 +271,7 @@ function fullProjectPatch(
     text_reasoning_effort_simple: models.textReasoningEffortSimple || null,
     text_reasoning_effort_complex: models.textReasoningEffortComplex || null,
     aspect_ratio: value.aspectRatio || undefined,
+    ...(gridToggleVisible(facts) ? { grid_storyboard: value.gridStoryboard } : {}),
     ...(facts.contentMode === "ad"
       ? value.adTargetDuration !== null
         ? { target_duration: value.adTargetDuration }

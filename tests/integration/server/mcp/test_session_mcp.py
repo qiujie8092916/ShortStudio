@@ -12,12 +12,10 @@ Covers:
 - Real loopback TCP listener + ultra-thin stdio-to-HTTP bridge.
 """
 
-import asyncio
 import logging
 import os
 import signal
 import sys
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -33,16 +31,13 @@ from lib.generation.generation_queue import GenerationQueue
 from lib.infra.logging_config import setup_logging
 from lib.infra.logging_utils import redact_diagnostic_text
 from lib.project.project_manager import ProjectManager
-from server.agent_runtime.delegated_runner import DriverDelegatedSessionRunner
 from server.agent_runtime.delegation import (
     DELEGATE_TASK_TOOL_NAME,
     DelegatedExecutionOutcome,
     DelegatedSessionSpec,
     DelegatedTaskOrchestrator,
 )
-from server.agent_runtime.driver import ApprovalRequest, ApprovalResolution
 from server.agent_runtime.event_log import ENTRY_SUBTYPE_SUBAGENT_OUTCOME, EventLogStore
-from server.agent_runtime.fake_driver import FakeEngineDriver
 from server.agent_runtime.keyed_locks import KeyedLocks
 from server.agent_runtime.session_store import SessionMetaStore
 from server.agent_runtime.wakeup_delivery import WakeupDeliveryCoordinator, WakeupDeliveryEnvelope
@@ -64,11 +59,10 @@ from server.mcp.session_mcp_stdio_bridge import (
     build_stdio_bridge_server,
     validate_loopback_mcp_url,
 )
+from server.services.project.workflow_planner import WorkflowPlanner
 from server.services.runtime import Services
 from tests.factories import register_project_sources
 from tests.fakes import FakeConfigResolver, bind_session_factory
-from tests.integration.server.agent_runtime.test_multi_engine_runtime import _wait_idle
-from tests.integration.server.agent_runtime.test_session_delivery_consistency import wait_message
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -111,7 +105,9 @@ async def test_loopback_enforcement_and_revocable_bearer_auth(tmp_path: Path) ->
     registry = SessionMCPTokenRegistry()
     host = SessionMCPHost(
         registry=registry,
-        services_factory=lambda _grant: Services(projects=pm, capabilities=FakeConfigResolver()),
+        services_factory=lambda _grant: Services(
+            projects=pm, workflow_planner=WorkflowPlanner(pm), capabilities=FakeConfigResolver()
+        ),
     )
     issued = registry.issue(session_id="sess-auth", project_name="demo", data_root=pm.data_root, role="main")
 
@@ -246,7 +242,9 @@ async def test_session_mcp_binds_project_enforces_unscoped_policy_and_submits_as
     registry = SessionMCPTokenRegistry()
     host = SessionMCPHost(
         registry=registry,
-        services_factory=lambda _grant: Services(projects=pm, capabilities=FakeConfigResolver(), queue=queue),
+        services_factory=lambda _grant: Services(
+            projects=pm, workflow_planner=WorkflowPlanner(pm), capabilities=FakeConfigResolver(), queue=queue
+        ),
     )
     issued = registry.issue(session_id="sess-work", project_name="demo", data_root=pm.data_root, role="main")
 
@@ -270,12 +268,12 @@ async def test_session_mcp_binds_project_enforces_unscoped_policy_and_submits_as
         assert content.is_error is False
         assert content.structured_content["project_content"]["project"]["title"] == "Demo"
 
-        assert {
+        dry = await session.call_tool(
             "generate_script_plan",
-            "confirm_script_review",
-            "get_workflow_plan",
-            "generate_episode_script",
-        }.isdisjoint(listed)
+            {"episode_id": 1, "source": "source/episode_1.txt", "dry_run": True},
+        )
+        assert dry.is_error is True
+        assert "generation_batch" not in (dry.structured_content or {})
 
         submitted = await session.call_tool(
             "generate_assets",
@@ -288,15 +286,6 @@ async def test_session_mcp_binds_project_enforces_unscoped_policy_and_submits_as
         assert batch_data["done"] is False
         assert batch_data["members"][0]["unit_id"] == "character/张三"
         assert batch_data["members"][0]["status"] == "queued"
-
-        pm.add_character("demo", "李四", "")
-        blocked = await session.call_tool(
-            "submit_generation", {"scope": "single", "action": "asset", "unit_ids": ["character/李四"]}
-        )
-        batch = blocked.structured_content["generation_batch"]
-        assert batch["done"]
-        assert batch["members"][0]["problem"]["code"] == "asset_description_required"
-        assert blocked.is_error is True
 
     async with db_factory() as db:
         deliveries = await WakeupDeliveryRepository(db).list_by_batch(batch_data["batch_id"])
@@ -379,7 +368,9 @@ async def test_delegate_task_blocks_nesting_and_enforces_physical_readonly_for_r
     )
     host = SessionMCPHost(
         registry=registry,
-        services_factory=lambda _grant: Services(projects=pm, capabilities=FakeConfigResolver(), queue=queue),
+        services_factory=lambda _grant: Services(
+            projects=pm, workflow_planner=WorkflowPlanner(pm), capabilities=FakeConfigResolver(), queue=queue
+        ),
         orchestrator=orchestrator,
     )
     host_box.append(host)
@@ -459,32 +450,28 @@ async def test_delegate_task_blocks_nesting_and_enforces_physical_readonly_for_r
 
 
 def test_review_role_mounts_only_the_pinned_read_only_tool_set() -> None:
-    """review 子会话的工具面钉死为固定名单：任何声明改标只读 都必须在此显式审阅。"""
+    """review 子会话的工具面钉死为固定名单：任何声明改标 read_only 都必须在此显式审阅。"""
     assert set(REVIEW_ROLE_TOOL_IDS) == {
-        "estimate_generation",
         "get_asset_sheet_status",
         "get_episode_script",
-        "get_episode_source",
         "get_generation_batch",
         "get_model_capabilities",
-        "get_pending_items",
         "get_project_content",
         "get_project_cost",
         "get_prompt_preview",
+        "get_script_plan_content",
         "get_timeline",
+        "get_workflow_plan",
         "inspect_images",
         "inspect_video_units",
         "list_active_tasks",
         "list_character_derivatives",
         "list_global_assets",
-        "list_grids",
         "list_project_files",
         "list_project_memory",
         "list_resource_versions",
         "list_trash_records",
         "list_user_memory",
-        "preview_video_generation",
-        "query_provider_assets",
         "read_project_file",
         "read_project_memory",
         "read_user_memory",
@@ -511,7 +498,9 @@ async def test_real_loopback_tcp_listener_and_stdio_bridge_roundtrip(tmp_path: P
     registry = SessionMCPTokenRegistry()
     host = SessionMCPHost(
         registry=registry,
-        services_factory=lambda _grant: Services(projects=pm, capabilities=FakeConfigResolver()),
+        services_factory=lambda _grant: Services(
+            projects=pm, workflow_planner=WorkflowPlanner(pm), capabilities=FakeConfigResolver()
+        ),
     )
     issued = registry.issue(session_id="sess-tcp", project_name="demo", data_root=pm.data_root, role="review")
     loopback = SessionMCPLoopbackServer(host, bind_host="127.0.0.1", bind_port=0)
@@ -564,7 +553,7 @@ async def test_stdio_bridge_forwards_meta_call_id_to_declared_handler(tmp_path: 
     """经 SessionMCPHost(declarations=...) 注入声明，验证 stdio 桥接透传 _meta.callId 到 CallerContext.tool_call_id。"""
     from pydantic import BaseModel
 
-    from server.agent_toolset.declaration import Exempt, ToolDeclaration, ToolRisk
+    from server.agent_toolset.declaration import Exempt, ToolDeclaration
     from server.services.runtime import CallerContext, ProjectScope, ToolOutcome
 
     class _EchoCallIdRequest(BaseModel):
@@ -577,7 +566,6 @@ async def test_stdio_bridge_forwards_meta_call_id_to_declared_handler(tmp_path: 
 
     echo_declaration = ToolDeclaration(
         name="echo_tool_call_id",
-        risk=ToolRisk.READ_ONLY,
         description="Echo caller tool_call_id.",
         request_model=_EchoCallIdRequest,
         migration=Exempt("test"),
@@ -589,7 +577,9 @@ async def test_stdio_bridge_forwards_meta_call_id_to_declared_handler(tmp_path: 
     host = SessionMCPHost(
         registry=registry,
         declarations=(echo_declaration,),
-        services_factory=lambda _grant: Services(projects=pm, capabilities=FakeConfigResolver()),
+        services_factory=lambda _grant: Services(
+            projects=pm, workflow_planner=WorkflowPlanner(pm), capabilities=FakeConfigResolver()
+        ),
     )
     issued = registry.issue(session_id="sess-meta", project_name="demo", data_root=pm.data_root, role="main")
 
@@ -675,7 +665,9 @@ async def test_session_mcp_records_engine_tool_use_id_on_wakeup_delivery(
     registry = SessionMCPTokenRegistry()
     host = SessionMCPHost(
         registry=registry,
-        services_factory=lambda _grant: Services(projects=pm, capabilities=FakeConfigResolver(), queue=queue),
+        services_factory=lambda _grant: Services(
+            projects=pm, workflow_planner=WorkflowPlanner(pm), capabilities=FakeConfigResolver(), queue=queue
+        ),
     )
     issued = registry.issue(session_id="sess-meta", project_name="demo", data_root=pm.data_root, role="main")
 
@@ -695,220 +687,3 @@ async def test_session_mcp_records_engine_tool_use_id_on_wakeup_delivery(
         assert deliveries[0].tool_call_id == expected
     else:
         assert deliveries[0].tool_call_id.startswith("call-")
-
-
-_MOVE = {"op": "move", "clip": "c1", "after": None}
-_EDIT = {"timeline": "tl-1", "summary": "move", "base_revision": 1, "operations": [_MOVE]}
-_MIXED = {**_EDIT, "operations": [_MOVE, {"op": "delete_bgm", "clip": "b1"}]}
-_GENERATE = {"type": "character", "names": ["A", "B"]}
-
-
-@pytest.fixture
-async def authorized_host(tmp_path):
-    from dataclasses import replace
-
-    from server.agent_toolset.toolset import AGENT_TOOLSET
-    from server.services.runtime import ToolOutcome, ToolProblem
-    from tests.integration.server.agent_runtime.test_multi_engine_runtime import _make_env
-
-    driver = FakeEngineDriver()
-    engine, factory, service, _, root = await _make_env(tmp_path, driver)
-    manager = service.session_manager
-    effects = []
-    projects = ProjectManager(root)
-    projects.create_project("work", content_mode="drama")
-    projects.create_project_metadata("work", "Work", "", "drama")
-
-    async def record(request, scope, caller, services):
-        effects.append(request)
-        return ToolOutcome(problem=ToolProblem("recorded", "Reached the test service"))
-
-    tools = {"get_project_content", "edit_timeline", "rename_timeline", "generate_assets", "redo_script"}
-    host = SessionMCPHost(
-        declarations=[replace(d, handler=record) for d in AGENT_TOOLSET if d.name in tools],
-        services_factory=lambda _: Services(projects=projects, capabilities=FakeConfigResolver()),
-    )
-    manager.configure_session_mcp(host.registry, lambda: "http://127.0.0.1/mcp")
-    host.set_orchestrator(
-        DelegatedTaskOrchestrator(
-            token_registry=host.registry,
-            mcp_url_provider=lambda: "http://127.0.0.1/mcp",
-            runner=DriverDelegatedSessionRunner(
-                drivers=manager.drivers, meta_store=service.meta_store, session_factory=factory
-            ),
-            session_factory=factory,
-        )
-    )
-    try:
-        yield service, driver, host, effects
-    finally:
-        await service.shutdown()
-        await engine.dispose()
-
-
-@asynccontextmanager
-async def _tools(host, spec):
-    async with (
-        await _connect_session_mcp(host, spec.mcp_bearer_token) as client,
-        Client(streamable_http_client(spec.mcp_url, http_client=client)) as session,
-    ):
-        yield session
-
-
-@pytest.mark.parametrize("engine", ["claude_code", "codex", "pi", "acp"])
-async def test_engine_permission_matrix(authorized_host, engine):
-    from server.agent_runtime.drivers.acp import negotiate_acp_capabilities
-    from server.agent_runtime.drivers.claude_code import CLAUDE_CODE_CAPABILITIES
-    from server.agent_runtime.drivers.codex import CODEX_CAPABILITIES
-    from server.agent_runtime.drivers.pi import PI_CAPABILITIES
-
-    service, driver, host, effects = authorized_host
-    manager = service.session_manager
-    driver.engine_kind = engine
-    manager.drivers.register(driver)
-    driver.capabilities = {
-        "claude_code": CLAUDE_CODE_CAPABILITIES,
-        "codex": CODEX_CAPABILITIES,
-        "pi": PI_CAPABILITIES,
-        "acp": negotiate_acp_capabilities({}, {"modes": {"availableModes": [{"id": "manual"}, {"id": "acceptEdits"}]}})[
-            0
-        ],
-    }[engine]
-    actions = [
-        ("get_project_content", {}, "read_only"),
-        ("edit_timeline", _EDIT, "edit"),
-        ("generate_assets", _GENERATE, "generate"),
-        ("edit_timeline", _MIXED, "destructive"),
-    ]
-    # Native auto engines elected to run all four calls. Pi must still ask about deletion.
-    for mode, allowed in [
-        ("approval-required", 1),
-        ("auto-accept-edits", 2),
-        ("auto", 3 if engine == "pi" else 4),
-        ("full-access", 4),
-    ]:
-        sid = await manager.send_new_session("work", "work", engine_kind=engine, permission_mode=mode)
-        fallback = engine == "acp" and mode in ("auto", "full-access")
-        meta = await service.get_session(sid)
-        assert meta.permission_mode == ("auto-accept-edits" if fallback else mode)
-        assert meta.engine_kind == engine
-        assert bool(meta.permission_fallback_reason) == fallback
-        async with (
-            asyncio.timeout(5),
-            host.run(),
-            _tools(host, driver.opened_specs[-1]) as session,
-            manager.stream_messages(sid) as stream,
-        ):
-            if mode == "auto":
-                # A native reviewer can also choose to ask. Static engines defer to tools/call.
-                callback = driver.opened_specs[-1].on_approval
-                decision = asyncio.create_task(
-                    callback(
-                        ApprovalRequest(
-                            approval_id="native",
-                            session_id=sid,
-                            category="mcp_elicitation",
-                            tool_name="mcp__arcreel__edit_timeline",
-                            tool_input=_MIXED,
-                        )
-                    )
-                )
-                if engine in ("claude_code", "codex"):
-                    prompt = (await wait_message(stream, "approval"))["approval"]
-                    assert prompt["category"] == "destructive"
-                    await service.respond_approval(sid, prompt["approval_id"], ApprovalResolution(decision="deny"))
-                    assert (await decision).decision == "deny"
-                else:
-                    assert (await decision).decision == "allow_once"
-            for index, (name, args, risk) in enumerate(actions):
-                effects.clear()
-                call = asyncio.create_task(session.call_tool(name, args))
-                if index >= (2 if fallback else allowed):
-                    prompt = (await wait_message(stream, "approval"))["approval"]
-                    assert prompt["category"] == risk
-                    await service.respond_approval(sid, prompt["approval_id"], ApprovalResolution(decision="deny"))
-                    assert (await call).structured_content["problem"]["code"] == "permission_denied"
-                    assert not effects
-                else:
-                    assert (await call).structured_content["problem"]["code"] == "recorded"
-                    assert len(effects) == 1
-        await manager.close_session(sid)
-
-
-async def test_session_grants_follow_request_risk_and_expire_on_tightening(authorized_host):
-    service, driver, host, _ = authorized_host
-    manager = service.session_manager
-    sid = await manager.send_new_session("work", "first", permission_mode="approval-required")
-    await _wait_idle(service, sid)
-    async with (
-        asyncio.timeout(5),
-        host.run(),
-        _tools(host, driver.opened_specs[-1]) as session,
-        manager.stream_messages(sid) as stream,
-    ):
-
-        async def respond(name, args, category, decision="deny"):
-            call = asyncio.create_task(session.call_tool(name, args))
-            prompt = (await wait_message(stream, "approval"))["approval"]
-            assert prompt["category"] == category
-            await service.respond_approval(sid, prompt["approval_id"], ApprovalResolution(decision=decision))
-            await call
-
-        rename = {"timeline": "tl-1", "name": "new"}
-        await respond("edit_timeline", _EDIT, "edit", "allow_session")
-        assert (await session.call_tool("rename_timeline", rename)).structured_content["problem"]["code"] == "recorded"
-        await respond("edit_timeline", _MIXED, "destructive")
-        await respond("redo_script", {"episode_id": 1, "base_revision": 1}, "destructive")
-        for mode in ("auto-accept-edits", "approval-required"):
-            await service.update_session_config("work", sid, permission_mode_provided=True, permission_mode=mode)
-        await respond("rename_timeline", rename, "edit")
-
-
-@pytest.mark.parametrize(
-    ("arguments", "scope"),
-    [
-        (_GENERATE, {"unit_ids": ["character/A", "character/B"], "force": True}),
-        ({}, {"force": False}),
-        ({"all": True}, {"force": False}),
-        ({"type": "character", "all": True}, {"asset_type": "character", "force": False}),
-    ],
-)
-async def test_delegated_generation_needs_parent_approval_even_after_delegate_allowed_once(
-    authorized_host, arguments, scope
-):
-    service, driver, host, effects = authorized_host
-    manager = service.session_manager
-    sid = await manager.send_new_session("work", "first", permission_mode="auto-accept-edits")
-    await _wait_idle(service, sid)
-
-    async def generate(ctx):
-        async with _tools(host, ctx.spec) as child:
-            result = await child.call_tool("generate_assets", arguments)
-            ctx.emit({"type": "result", "result": result.structured_content["problem"]["code"]})
-
-    driver.turn_handler = generate
-    async with (
-        asyncio.timeout(5),
-        host.run(),
-        _tools(host, driver.opened_specs[-1]) as session,
-        manager.stream_messages(sid) as stream,
-    ):
-        call = asyncio.create_task(
-            session.call_tool(
-                "delegate_task", {"role": "general", "task": "generate", "mode": "wait"}, meta={"callId": "task-1"}
-            )
-        )
-        for decision in ("allow_once", "deny"):
-            prompt = (await wait_message(stream, "approval"))["approval"]
-            assert prompt["category"] == "generate"
-            assert prompt["session_id"] == sid
-            if decision == "deny":
-                assert prompt["tool_name"].endswith("generate_assets")
-                assert prompt["estimate_request"] == {"scope": "batch", "action": "asset", **scope}
-            await service.respond_approval(sid, prompt["approval_id"], ApprovalResolution(decision=decision))
-        result = (await call).structured_content["delegated_task"]
-        assert driver.opened_specs[-1].permission_mode == "auto-accept-edits"
-        assert prompt["delegated_session_id"] == result["delegated_session_id"]
-        assert prompt["parent_tool_use_id"] == "task-1"
-        assert result["summary"] == "permission_denied"
-        assert not effects

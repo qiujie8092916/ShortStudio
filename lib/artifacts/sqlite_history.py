@@ -403,7 +403,7 @@ class SQLiteHistory:
             os.link(temp, self.path)
         finally:
             for suffix in ("-wal", "-shm", "-journal", ""):
-                Path(temp + suffix).unlink(missing_ok=True)
+                Path(temp + suffix).unlink(missing_ok=True)  # hard-delete: temp -- private database candidate files
 
     @staticmethod
     def _kinds(db: sqlite3.Connection) -> Iterator[str]:

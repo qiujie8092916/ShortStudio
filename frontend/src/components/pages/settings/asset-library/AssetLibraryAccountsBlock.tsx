@@ -1,3 +1,5 @@
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { ContactRound } from "lucide-react";
 import { useCallback, useId, useRef, useState } from "react";
 import { Loader2, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -62,12 +64,12 @@ export function AssetLibraryAccountsBlock({
   }, [onChanged]);
 
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
+    <section aria-labelledby={headingId} className="st-panel flex flex-col gap-3">
       <div className="flex items-start gap-4">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h3 id={headingId} className="text-base font-medium">
+          <FormLabel icon={ContactRound} id={headingId} className="text-base font-medium">
             {t("asset_library_accounts_title")}
-          </h3>
+          </FormLabel>
           <p className="text-sm text-muted-foreground">{t("asset_library_accounts_desc")}</p>
         </div>
         <Button variant="outline" size="sm" className="shrink-0" onClick={() => setDialog({ mode: "add" })}>

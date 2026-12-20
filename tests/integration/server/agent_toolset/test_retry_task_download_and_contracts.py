@@ -37,6 +37,7 @@ from server.agent_toolset.declaration import invoke_declaration
 from server.agent_toolset.generation_batches import RETRY_TASK_DOWNLOAD
 from server.agent_toolset.media_generation import GET_ASSET_SHEET_STATUS
 from server.agent_toolset.remote import remote_tool
+from server.services.project.workflow_planner import WorkflowPlanner
 from server.services.runtime import CallerContext, ProjectScope, Services
 from tests.integration.server.agent_tool_support import session_mcp_client
 
@@ -49,7 +50,7 @@ def _video_checkpoint_json(task_id: str, *, project_name: str, provider_id: str)
         kind_version=1,
         inputs={
             "resource_id": "E1S01",
-            "visual_prompt": "Run.",
+            "visual_prompt": {"action": "Run.", "camera_motion": "Static"},
             "canvas": {"aspect_ratio": "9:16"},
             "frames": [{"role": "storyboard", "sha256": "a" * 64}],
         },
@@ -169,6 +170,7 @@ def _make_services(tmp_path: Path, db_factory, *, worker: Any = None) -> tuple[P
     queue = GenerationQueue(session_factory=db_factory, project_manager=pm)
     services = Services(
         projects=pm,
+        workflow_planner=WorkflowPlanner(pm),
         capabilities=ConfigResolver(db_factory),
         queue=queue,
         sessions=db_factory,
@@ -271,13 +273,13 @@ async def test_retry_task_download_reopens_in_place_without_creating_paid_task_o
     )
     assert offline_retry.problem is not None
     assert offline_retry.problem.code == "task_retry_download_unavailable"
-    assert offline_retry.problem.action == "get_generation_batch"
+    assert offline_retry.problem.action == "refresh_workflow_plan"
     assert offline_retry.problem.params == {"task_id": task_id, "status": "succeeded"}
 
     stopping_retry = await invoke_declaration(RETRY_TASK_DOWNLOAD, {"task_id": task_id}, scope, caller, services)
     assert stopping_retry.problem is not None
     assert stopping_retry.problem.code == "task_retry_download_unavailable"
-    assert stopping_retry.problem.action == "get_generation_batch"
+    assert stopping_retry.problem.action == "refresh_workflow_plan"
     assert stopping_retry.problem.params == {"task_id": task_id, "status": "succeeded"}
 
 
@@ -320,7 +322,7 @@ async def test_retry_task_download_rejects_cross_project_task_id(tmp_path: Path,
 @pytest.mark.parametrize(
     ("status", "error_message", "expected_action"),
     [
-        ("succeeded", None, "get_generation_batch"),
+        ("succeeded", None, "refresh_workflow_plan"),
         ("running", None, "wait_for_task"),
         ("queued", None, "wait_for_task"),
         ("failed", encode_failure("internal_server_error"), "inspect_task_failure"),
@@ -477,20 +479,3 @@ async def test_new_bypass_replacement_tools_match_across_embedded_and_remote_hos
         assert emb_asset_payload["asset_sheet_status"]["scope"] == "project"
     finally:
         await asyncio.wait_for(worker.stop(), timeout=5)
-
-
-async def test_project_cost_reports_only_the_bound_projects_calls(tmp_path: Path, db_factory) -> None:
-    pm, services = _make_services(tmp_path, db_factory)
-    for project in ("proj-a", "proj-b"):
-        await _seed_task(db_factory, task_id=project, project_name=project)
-    async with session_mcp_client(
-        project_name="proj-a", data_root=pm.data_root, services_factory=lambda _: services
-    ) as client:
-        result = await client.call_tool("get_project_cost", {})
-        assert result.structured_content is not None
-        summary = result.structured_content["project_cost"]["summary"]
-        assert (summary["calls"], summary["failed"], summary["unpriced_calls"]) == (1, 1, 0)
-        result = await client.call_tool("get_project_cost", {"view": "usage", "status": "failed"})
-        assert result.structured_content is not None
-        assert [row["task_id"] for row in result.structured_content["project_cost"]["usage"]["items"]] == ["proj-a"]
-        assert (await client.call_tool("get_project_cost", {"view": "estimate"})).is_error

@@ -233,23 +233,6 @@ def build_video_speech_basis(
     )
 
 
-def with_staged_reference_audio(request: ArtifactBasis, staged: ArtifactBasis) -> ArtifactBasis:
-    """只用实发音频更新原稿。逐图绑定等约束排除的角色沿用原稿冻结的摘要。"""
-    inputs = request.to_evidence_dict()["inputs"]
-    sent = staged.to_evidence_dict()["inputs"]
-    if not isinstance(inputs, Mapping) or not isinstance(sent, Mapping):
-        raise TypeError("speech basis inputs must be objects")
-    digests = {
-        voice["speaker"]: voice["reference_audio_digest"]
-        for voice in sent.get("voices", ())
-        if voice["reference_audio_digest"] is not None
-    }
-    for voice in inputs.get("voices", ()):
-        if voice["speaker"] in digests:
-            voice["reference_audio_digest"] = digests[voice["speaker"]]
-    return ArtifactBasis.build(request.kind, kind_version=request.kind_version, inputs=inputs)
-
-
 def speech_preparation_gaps(preparation: SpeechPreparation) -> tuple[InputGap, ...]:
     """发声准入的问题按缺口记：问题码指向单位，逐项去重。"""
 
@@ -259,7 +242,7 @@ def speech_preparation_gaps(preparation: SpeechPreparation) -> tuple[InputGap, .
 
 
 def build_blocked_video_speech_basis(preparation: SpeechPreparation) -> ArtifactBasis:
-    """发声准入不通过的单位的视频发声依据（ADR 0025）。
+    """发声准入不通过的单位的视频发声依据（``docs/adr/0098``）。
 
     没有唯一发声归属（``mode`` 为空），逐条记发声归属、说话人与文本，准入问题记为缺席。
     混合发声单位因此照常投影依据；改好单位后归属定下来，依据随之变化。
@@ -281,7 +264,7 @@ def build_blocked_subtitle_basis(
     narration_audio: SelectedMediaEvidence | None = None,
     timing_policy: Mapping[str, object] = _DEFAULT_SUBTITLE_TIMING_POLICY,
 ) -> ArtifactBasis:
-    """发声准入不通过的单位的机械字幕依据（ADR 0025）：不切句、不定时间轴。
+    """发声准入不通过的单位的机械字幕依据（``docs/adr/0098``）：不切句、不定时间轴。
 
     与 :func:`build_blocked_video_speech_basis` 同一口径记发声归属，准入问题记为缺席；带旁白版本
     有旁白配音时以它为外边界，否则以视频为外边界。
@@ -494,5 +477,4 @@ __all__ = [
     "project_character_voice_evidence",
     "project_subtitle_utterances",
     "speech_preparation_gaps",
-    "with_staged_reference_audio",
 ]

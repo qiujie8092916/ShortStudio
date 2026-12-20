@@ -19,15 +19,6 @@ export function parseIsoTimestamp(value: string): Date {
   return new Date(hasTz ? value : `${value}Z`);
 }
 
-/** 比较服务端 ISO 写入时间时保留毫秒以下的三位精度。 */
-export function isoTimestampMicros(stamp?: string | null): number | undefined {
-  if (!stamp) return undefined;
-  const millis = parseIsoTimestamp(stamp).getTime();
-  if (!Number.isFinite(millis)) return undefined;
-  const fraction = /\.(\d+)/.exec(stamp)?.[1] ?? "";
-  return millis * 1000 + Number(fraction.padEnd(6, "0").slice(3, 6));
-}
-
 export function formatDate(
   value: string | Date | null | undefined,
   lang: string,
@@ -46,6 +37,16 @@ export function formatClockTime(value: string | null | undefined): string | null
   if (Number.isNaN(d.getTime())) return null;
   const pad = (n: number) => n.toString().padStart(2, "0");
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Local wall time, kept identical across tables, expanded rows and detail dialogs. */
+export function formatTableDateTime(value: string | Date | null | undefined, fallback = "—"): string {
+  if (!value) return fallback;
+  const date = typeof value === "string" ? parseIsoTimestamp(value) : value;
+  if (Number.isNaN(date.getTime())) return fallback;
+  const pad = (n:number) => String(n).padStart(2,"0");
+  return [date.getFullYear(),pad(date.getMonth()+1),pad(date.getDate())].join("-")+" "+
+    [date.getHours(),date.getMinutes(),date.getSeconds()].map(pad).join(":");
 }
 
 export function formatShortDateTime(value: string | null | undefined): string | null {

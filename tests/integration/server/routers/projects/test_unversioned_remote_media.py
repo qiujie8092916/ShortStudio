@@ -520,7 +520,7 @@ def test_image_preview_during_project_deletion(
 
     def recreate():
         response = client.post(
-            "/api/v1/projects", json={"name": "demo", "title": "New", "generation_mode": "storyboard"}
+            "/api/v1/projects", json={"name": "demo", "title": "New", "generation_mode": "reference_video"}
         )
         assert response.status_code == 200, response.text
 

@@ -69,6 +69,13 @@ function renderPage(path = "/app/assets") {
 // 每条用例要渲染一到两页（60–121 张）卡片，jsdom 里单次渲染就要数百毫秒到数秒，
 // 机器负载高时默认 5 秒的上限不够；真正卡住的用例仍会在 15 秒时失败。
 describe("AssetLibraryPage", { timeout: 15_000 }, () => {
+  it("keeps only the header create action when the library is empty", async () => {
+    vi.spyOn(API, "listAssets").mockResolvedValue(page([], {total:0}));
+    renderPage();
+    await screen.findByText("还没有角色资产");
+    expect(screen.getAllByRole("button", { name: "新增资产" })).toHaveLength(1);
+  });
+
   beforeEach(() => {
     FakeIntersectionObserver.instances = [];
     vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);

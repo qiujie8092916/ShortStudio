@@ -23,7 +23,7 @@
 独立成行、且不在代码块和 HTML 块内的 ``<!-- unwrap-disable-file -->`` 会让整份文件跳过；
 代码示例里的同名标记不生效。
 
-已知简化：不进入引用块内部；
+已知简化：不进入引用块内部；列表标记后超过 4 个空格时，仍把空白算作标记前缀；
 未闭合的围栏延伸到所属列表项结束或文件末尾。
 """
 
@@ -35,11 +35,6 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-if __package__:
-    from .markdown_structure import front_matter_end
-else:
-    from markdown_structure import front_matter_end
-
 DEFAULT_TARGETS = ["."]
 FILE_IGNORE_MARKER = "<!-- unwrap-disable-file -->"
 SKIP_DIR_NAMES = {".git", ".venv", "node_modules", "vendor"}
@@ -48,13 +43,14 @@ CODE_INDENT = 4
 
 # 结构扫描给每一行的结论。
 KIND_VERBATIM = "verbatim"  # 原样输出，并终止当前拼接
-KIND_PIPE = "pipe"  # 可能是表格，也可能位于跨行代码中
 KIND_BLANK = "blank"
 KIND_TEXT = "text"  # 可参与拼接的正文行
 KIND_LIST_ITEM = "list-item"  # 列表项首行
 
-# 在剥离列表标记后识别围栏。
-FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+# 围栏：开栏允许写在列表标记之后；闭栏行只能有围栏字符和行尾空白。
+FENCE_OPEN_RE = re.compile(
+    r"^(\s*)((?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})(.*)$"
+)
 FENCE_CLOSE_RE = re.compile(r"^\s*(`{3,}|~{3,})[ \t]*$")
 
 # HTML 块的起始条件与对应收尾串，按 CommonMark 的判断顺序使用。
@@ -87,7 +83,7 @@ THEMATIC_BREAK_RE = re.compile(r"^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$")
 LIST_ITEM_RE = re.compile(r"^(\s*)([-*+]|\d{1,9}[.)])([ \t]+)(\S.*)$")
 BLOCKQUOTE_RE = re.compile(r"^ {0,3}>")
 HTML_BLOCK_RE = re.compile(r"^ {0,3}<")
-REFERENCE_DEF_RE = re.compile(r"^\s*\[[^\]]+\]:(.*)$")
+REFERENCE_DEF_RE = re.compile(r"^ {0,3}\[[^\]]+\]:\s")
 TABLE_CELL_RE = re.compile(r"(?<!\\)\|")
 HARD_BREAK_RE = re.compile(r"(?:[ \t]{2,}|\\)$")
 
@@ -165,11 +161,6 @@ def joiner(left: str, right: str) -> str:
     if not tail or not head:
         return ""
 
-    # 行内代码的外侧独立留白，即使代码内容本身是中文。
-    if ((left.endswith("`") and is_wide(head) and not is_wide_punct(head))
-            or (right.startswith("`") and is_wide(tail) and not is_wide_punct(tail))):
-        return " "
-
     if is_wide(tail) or is_wide(head):
         if is_wide(tail) and is_wide(head):
             return ""
@@ -187,7 +178,7 @@ def indent_width(line: str) -> int:
         if char == " ":
             width += 1
         elif char == "\t":
-            width += CODE_INDENT - width % CODE_INDENT
+            width += CODE_INDENT
         else:
             break
     return width
@@ -195,7 +186,7 @@ def indent_width(line: str) -> int:
 
 def visual_width(text: str) -> int:
     """按列宽计算前缀长度，用于判断续行缩进。"""
-    return len(text.expandtabs(CODE_INDENT))
+    return sum(CODE_INDENT if char == "\t" else 1 for char in text)
 
 
 def is_structural(line: str) -> bool:
@@ -307,7 +298,7 @@ def scan_structure(text: str) -> Scan:
     lines = text.splitlines()
     result: list[ScanLine] = []
     ignore_file = False
-    front_end = front_matter_end(lines)
+    in_front_matter = bool(lines and lines[0].strip() == "---")
     fence: _Fence | None = None
     html: _HtmlBlock | None = None
     code_floor: int | None = None
@@ -324,8 +315,10 @@ def scan_structure(text: str) -> Scan:
         def verbatim() -> ScanLine:
             return ScanLine(line_no, raw, KIND_VERBATIM, indent)
 
-        if index < front_end:
+        if in_front_matter:
             result.append(verbatim())
+            if line_no != 1 and stripped in {"---", "..."}:
+                in_front_matter = False
             index += 1
             continue
 
@@ -388,35 +381,24 @@ def scan_structure(text: str) -> Scan:
             index += 1
             continue
 
-        # 同一行可能打开多层列表。分隔线优先于列表标记。
-        content = raw
-        prefix = ""
-        while not THEMATIC_BREAK_RE.match(content.lstrip()):
-            item = LIST_ITEM_RE.match(content)
-            if not item:
-                break
-            marker_end = visual_width(prefix + content[:item.end(2)])
-            prefix += content[:item.start(4)]
-            content = item.group(4)
-            floor = visual_width(prefix)
-            # 超过四列时只有第一列属于列表，余下缩进开启代码块。
-            if floor - marker_end > CODE_INDENT:
-                floor = marker_end + 1
-                containers.append(floor)
-                code_floor = floor + CODE_INDENT
-                break
-            containers.append(floor)
-
-        if code_floor is not None:
-            result.append(verbatim())
-            paragraph_open = False
-            index += 1
-            continue
-
-        opener = FENCE_OPEN_RE.match(content)
-        if opener and fence_info_is_valid(*opener.groups()):
-            delimiter = opener.group(1)
-            fence = _Fence(delimiter[0], len(delimiter), indent, floor)
+        opener = FENCE_OPEN_RE.match(raw)
+        if opener and fence_info_is_valid(opener.group(3), opener.group(4)):
+            marker = opener.group(2)
+            if marker:
+                # 开栏写在列表标记之后，整行原样保留，代码归属列表正文列。
+                prefix = f"{opener.group(1)}{marker}"
+                content_indent = visual_width(prefix)
+                containers.append(content_indent)
+                fence = _Fence(
+                    opener.group(3)[0],
+                    len(opener.group(3)),
+                    content_indent,
+                    content_indent,
+                )
+            else:
+                fence = _Fence(
+                    opener.group(3)[0], len(opener.group(3)), indent, floor
+                )
             result.append(verbatim())
             paragraph_open = False
             index += 1
@@ -439,40 +421,18 @@ def scan_structure(text: str) -> Scan:
             index += 1
             continue
 
-        relative = content if prefix else raw.expandtabs(4)[min(indent, floor):]
-        definition = REFERENCE_DEF_RE.match(relative)
-        if definition and (definition.group(1).strip() or (
-            index + 1 < len(lines)
-            and re.fullmatch(r"\s*(?:<[^<>]*>|[^\s<>]+)(?:[ \t]+(?:\".*\"|'.*'|\(.*\)))?\s*", lines[index + 1])
-            and not FENCE_OPEN_RE.match(lines[index + 1])
-        )):
-            result.append(verbatim())
-            index += 1
-            # 目标和可选标题可以分别占一行，后一段正文不能拼入目标。
-            if not definition.group(1).strip():
-                result.append(ScanLine(index + 1, lines[index], KIND_VERBATIM, indent_width(lines[index])))
-                index += 1
-            if index < len(lines) and re.fullmatch(r'''\s*(?:"[^"]*"|'[^']*'|\(.*\))\s*''', lines[index]):
-                result.append(ScanLine(index + 1, lines[index], KIND_VERBATIM, indent_width(lines[index])))
-                index += 1
-            paragraph_open = False
-            continue
-
-        if ATX_HEADING_RE.match(relative) or (
-            THEMATIC_BREAK_RE.match(relative) and not SETEXT_UNDERLINE_RE.match(relative)
-        ):
-            result.append(verbatim())
-            paragraph_open = False
-            index += 1
-            continue
-
-        if prefix:
+        item = LIST_ITEM_RE.match(raw)
+        if item:
+            lead, marker, spaces, content = item.groups()
+            prefix = f"{lead}{marker}{spaces}"
+            content_indent = visual_width(prefix)
+            containers.append(content_indent)
             item_html = html_block_end(content)
             if item_html is not None:
                 # HTML 块写在列表标记之后，同样按整块保留。
                 result.append(verbatim())
                 if item_html == "blank" or item_html not in raw.lower():
-                    html = _HtmlBlock(item_html, floor)
+                    html = _HtmlBlock(item_html, content_indent)
                 paragraph_open = False
             else:
                 result.append(
@@ -490,14 +450,8 @@ def scan_structure(text: str) -> Scan:
             index += 1
             continue
 
-        if TABLE_CELL_RE.search(raw) and not BLOCKQUOTE_RE.match(relative):
-            result.append(ScanLine(line_no, raw, KIND_PIPE, indent))
-            paragraph_open = False
-            index += 1
-            continue
-
-        if is_structural(raw) or SETEXT_UNDERLINE_RE.match(relative):
-            if SETEXT_UNDERLINE_RE.match(relative) and paragraph_open:
+        if is_structural(raw):
+            if SETEXT_UNDERLINE_RE.match(raw) and paragraph_open:
                 # The preceding paragraph belongs to this Setext heading.
                 # Preserve every title line, not only its underline.
                 previous = len(result) - 1
@@ -590,9 +544,9 @@ def multiline_code_lines(scan: Scan) -> set[int]:
         group.clear()
 
     for item in scan.lines:
-        if item.kind not in {KIND_TEXT, KIND_PIPE}:
+        if item.kind != KIND_TEXT:
             finish()
-        if item.kind in {KIND_TEXT, KIND_LIST_ITEM, KIND_PIPE}:
+        if item.kind in {KIND_TEXT, KIND_LIST_ITEM}:
             group.append(item)
     finish()
     return protected
@@ -618,7 +572,7 @@ def join_scanned(scan: Scan) -> tuple[list[str], list[tuple[int, int, str]]]:
             block = None
 
     for item in scan.lines:
-        if item.kind in {KIND_VERBATIM, KIND_BLANK, KIND_PIPE} or item.line in protected:
+        if item.kind in {KIND_VERBATIM, KIND_BLANK} or item.line in protected:
             flush()
             output.append(item.raw)
             continue

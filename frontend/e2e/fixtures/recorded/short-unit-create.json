@@ -1,0 +1,9 @@
+{
+  "method": "POST",
+  "path": "/api/v1/shorts/demo/episodes/1/units",
+  "status": 201,
+  "body": {
+    "unit_id": "E1U1",
+    "revision": "dc88780f14a4913c398bc11ded8f28e7df593ca22ee869f2c694ce5502e9acc4"
+  }
+}

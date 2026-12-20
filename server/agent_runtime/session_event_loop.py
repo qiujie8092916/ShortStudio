@@ -20,7 +20,7 @@ from server.agent_runtime.event_log import (
     REPLAYED_USER_ECHO_ENTRY_UUID_KEY,
     REPLAYED_USER_ECHO_KEY,
 )
-from server.agent_runtime.models import ContextUsageSnapshot, InFlightInput, SessionStatus
+from server.agent_runtime.models import ContextUsageSnapshot, QueuedMessage, SessionStatus
 from server.agent_runtime.result_status import resolve_result_status
 from server.agent_runtime.session_models import ManagedSession, agent_model_call, content_text
 
@@ -57,7 +57,7 @@ class SessionEventLoop:
                     return
                 try:
                     await self.record_turn_usage(managed, "error")
-                    await self._host.persist_status(managed.session_id, "error")
+                    await self._host.meta_store.update_status(managed.session_id, "error")
                 finally:
                     managed.status = "error"
                     self._host._lifecycle.detach_resident(managed)
@@ -89,7 +89,7 @@ class SessionEventLoop:
         )
         managed.status = final_status
         try:
-            await self._host.persist_status(managed.session_id, final_status)
+            await self._host.meta_store.update_status(managed.session_id, final_status)
         except SQLAlchemyError, OSError:
             logger.warning(
                 "persisting session status=%s failed for session_id=%s", final_status, managed.session_id, exc_info=True
@@ -103,11 +103,20 @@ class SessionEventLoop:
         if msg_type == "system" and frame.get("subtype") == "session_state_changed":
             state = str(frame.get("state") or "").strip().lower()
             if state == "running":
-                managed.deferred_idle = False
                 managed.engine_turn_open = True
                 was_idle = managed.enter_running()
                 if was_idle:
-                    await self._host.persist_status(managed.session_id, "running", resumed=True)
+                    await self._host.meta_store.update_status(managed.session_id, "running")
+                    if self._host._autonomous_turn_listener is not None:
+                        try:
+                            self._host._autonomous_turn_listener(managed.project_name, managed.session_id)
+                        except RuntimeError, ValueError, OSError, LookupError:
+                            logger.warning(
+                                "autonomous turn listener failed project=%s session_id=%s",
+                                managed.project_name,
+                                managed.session_id,
+                                exc_info=True,
+                            )
             elif state == "idle" and managed.engine_turn_open:
                 await self.settle_turn_idle(managed)
             return
@@ -116,35 +125,15 @@ class SessionEventLoop:
             await self.handle_command_lifecycle(managed, frame)
             return
 
-        resolved_status = None
-        if msg_type == "result":
-            resolved_status = resolve_result_status(frame, interrupt_requested=managed.interrupt_requested)
-            frame = {**frame, "session_status": resolved_status}
-            managed.turn_result = frame
-            managed.interrupt_requested = False
-            if resolved_status == "interrupted":
-                # Withdraw this turn’s approvals before any I/O. Children only share the parent’s inbox.
-                for pending in managed.pending_approvals.values():
-                    if not pending.request.delegated_session_id:
-                        pending.decision_future.cancel()
-
-        # Retry before the next output takes a seq or opens a draft, not on every token.
-        if managed.accepted_pending_log:
-            event = frame.get("event")
-            if msg_type != "stream_event" or (isinstance(event, dict) and event.get("type") == "message_start"):
-                await self._flush_accepted_inputs(managed)
-
         if msg_type == "user":
             cli_uuid = frame.get("uuid")
             if isinstance(cli_uuid, str):
-                for accepted in tuple(self._host._unrecorded_wakeups.get(managed.session_id, {}).values()):
-                    if accepted.cli_uuid == cli_uuid:
+                unrecorded = self._host._unrecorded_inputs.get(managed.session_id, {})
+                for accepted in tuple(unrecorded.values()):
+                    if accepted is not None and accepted.cli_uuid == cli_uuid:
+                        managed.sent_message_entries[cli_uuid] = accepted.id
                         await self.record_accepted_input(managed, accepted)
                         break
-                if frame.get("engine_receipt"):
-                    managed.accept_episode(cli_uuid)
-                if frame.get("engine_receipt") and (message := managed.awaiting_receipts.get(cli_uuid)):
-                    await self.record_accepted_input(managed, message)
             if isinstance(cli_uuid, str) and cli_uuid in managed.sent_message_entries:
                 content = frame.get("content")
                 if isinstance(content, str | list):
@@ -163,96 +152,73 @@ class SessionEventLoop:
             managed.usage_meter.observe(frame)
             if managed.context_usage_tracker.observe_message(frame):
                 await self.update_context_usage_from_turn(managed)
-        elif resolved_status is not None:
+        elif msg_type == "result":
             model_usage = frame.get("model_usage")
             managed.context_usage_tracker.observe_result_model_usage(model_usage)
+            resolved_status = resolve_result_status(frame, interrupt_requested=managed.interrupt_requested)
+            frame = {**frame, "session_status": resolved_status}
+            managed.turn_result = frame
+            managed.interrupt_requested = False
             await self.record_turn_usage(managed, resolved_status, model_usage=model_usage)
             await self.update_context_usage_from_turn(managed)
 
         if managed.entry_pipeline is not None:
             await managed.entry_pipeline.handle_message(frame)
 
-    async def record_accepted_input(self, managed: ManagedSession, message: InFlightInput) -> None:
-        sid, command = managed.session_id, message.cli_uuid
-        if message.wakeup:
-            self._host._unrecorded_wakeups.setdefault(sid, {})[message.client_key] = message
-            await self._append_accepted_input(managed, message)
-            return
-        # The receipt is final even if the first write fails. Ignore any late "dropped".
-        managed.active_episode = managed.queued_episodes.pop(message.id, None)
-        managed.awaiting_receipts.pop(command)
-        managed.accepted_pending_log[command] = message
-        try:
-            await self._host.inputs.settle(sid, command, "accepted")
-        except SQLAlchemyError, OSError:
-            logger.warning("已接纳消息状态写入失败，继续写入事件日志 session_id=%s", sid, exc_info=True)
-        await self._flush_accepted_inputs(managed)
-
-    async def _flush_accepted_inputs(self, managed: ManagedSession) -> None:
-        for message in tuple(managed.accepted_pending_log.values()):
-            # Once logged, only idle/teardown needs to retry cleanup. Later inputs can still take their seq.
-            if message.logged:
-                continue
-            try:
-                await self._append_accepted_input(managed, message)
-            except SQLAlchemyError, OSError:
-                logger.warning("已接纳消息补写失败 session_id=%s", managed.session_id, exc_info=True)
-            if not message.logged:
-                break
-
-    async def _append_accepted_input(self, managed: ManagedSession, message: InFlightInput) -> None:
+    async def record_accepted_input(self, managed: ManagedSession, message: QueuedMessage) -> None:
         assert managed.entry_pipeline is not None
-        sid, command, key = managed.session_id, message.cli_uuid, message.client_key
-        message.logged = await managed.entry_pipeline.append_user_entry(message.entry, client_key=key)
-        if not message.logged:
-            existing = await self._host.event_log_store.find_by_client_key(sid, key)
-            message.logged = existing is not None and existing.get("uuid") == message.id
-        if message.logged:
-            if message.wakeup:
-                self._host._unrecorded_wakeups[sid].pop(key, None)
-            else:
-                await self._host.clear_recorded(sid, command, message.id, managed)
-        if message.wakeup:
-            managed.awaiting_receipts.pop(command, None)
-        elif not message.logged:
-            await self._host.publish_queue(sid)
-            return
-        managed.channel.broadcast({"type": "queued_message", "op": "remove", "id": message.id})
-        self._host._notify_wakeup_release(sid, message)
+        key = message.client_key
+        if key is not None:
+            self._host._unrecorded_inputs.setdefault(managed.session_id, {})[key] = message
+        await managed.entry_pipeline.append_user_entry(message.entry, client_key=key)
+        if key is not None:
+            try:
+                recorded = await self._host.event_log_store.find_by_client_key(managed.session_id, key)
+            except SQLAlchemyError, OSError:
+                logger.exception("无法确认已接纳消息的日志条目 session_id=%s", managed.session_id)
+                return
+            if recorded is not None:
+                unrecorded = self._host._unrecorded_inputs.get(managed.session_id, {})
+                unrecorded.pop(key, None)
+                if not unrecorded:
+                    self._host._unrecorded_inputs.pop(managed.session_id, None)
 
     async def handle_command_lifecycle(self, managed: ManagedSession, frame: dict[str, Any]) -> None:
-        command = frame.get("command_uuid")
-        if not isinstance(command, str):
+        cmd_uuid = frame.get("command_uuid")
+        if not isinstance(cmd_uuid, str):
             return
-        if frame.get("state") in ("started", "accepted"):
-            managed.accept_episode(command)
-        if not (message := managed.awaiting_receipts.get(command)):
+        queued = managed.find_queued_message(cli_uuid=cmd_uuid)
+        if queued is None:
             return
-        if frame.get("state") in ("started", "accepted"):
-            await self.record_accepted_input(managed, message)
-        elif frame.get("state") in ("cancelled", "dropped"):
-            managed.awaiting_receipts.pop(command)
-            if message.wakeup:
-                self._host._notify_wakeup_release(managed.session_id, message)
-            else:
-                await self._host.inputs.settle(managed.session_id, command, "unknown")
-                await self._host.publish_queue(managed.session_id)
+        state = frame.get("state")
+        if state in ("started", "accepted"):
+            if state == "started":
+                managed.last_user_prompt = content_text(queued.content)
+            await self.record_accepted_input(managed, queued)
+        elif state in ("cancelled", "dropped"):
+            if queued.withdrawal == "send_now":
+                self._host._queue_ops.confirm_send_now_withdrawal(managed, queued)
+                return
+            queued.withdrawn = True
+        else:
+            return
+        managed.queued_messages.remove(queued)
+        payload: dict[str, Any] = {
+            "type": "queued_message",
+            "op": "remove",
+            "id": queued.id,
+            "withdrawn": queued.withdrawn,
+        }
+        if queued.withdrawn:
+            payload["message"] = queued.to_payload() if queued.withdrawal == "edit" else None
+        managed.channel.broadcast(payload)
+        self._host._notify_wakeup_release(managed.session_id, queued)
 
     async def settle_turn_idle(self, managed: ManagedSession) -> None:
         async with managed.send_lock:
             if self._host.sessions.get(managed.session_id) is not managed or managed.status != "running":
                 return
-            if managed.attention():
-                managed.deferred_idle = True
-                return
-            managed.deferred_idle = False
             managed.engine_turn_open = False
-            managed.permissions.active_input_command = None
-            if managed.awaiting_receipts or managed.accepted_pending_log:
-                await self._host.reconcile_inputs(managed.session_id)
-                for message in managed.awaiting_receipts.values():
-                    self._host._notify_wakeup_release(managed.session_id, message)
-                managed.awaiting_receipts.clear()
             result_frame, managed.turn_result = managed.turn_result, None
             final_status: SessionStatus = (
                 resolve_result_status(result_frame)
@@ -261,7 +227,7 @@ class SessionEventLoop:
             )
             managed.interrupt_requested = False
             managed.status = final_status
-            await self._host.persist_status(managed.session_id, final_status)
+            await self._host.meta_store.update_status(managed.session_id, final_status)
             epoch = managed._running_epoch
             revision = self._host.config_revision(managed.session_id)
             handle = managed.handle
@@ -290,7 +256,6 @@ class SessionEventLoop:
                 payload["stop_reason"] = result_frame.get("stop_reason")
                 payload["is_error"] = bool(result_frame.get("is_error"))
             managed.channel.broadcast(payload)
-            await self._host._queue_ops.pump(managed)
 
     async def record_turn_usage(
         self,

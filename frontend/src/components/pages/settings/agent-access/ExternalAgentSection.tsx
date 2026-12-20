@@ -1,3 +1,6 @@
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { MessageSquareText } from "lucide-react";
+import { FormHeading } from "@/components/shared/page-shell/FormSurface";
 import { useId, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -23,11 +26,11 @@ export function ExternalAgentSection() {
   return (
     <div className="flex flex-col gap-8">
       <div className="flex flex-col gap-1">
-        <h2 className="text-lg font-medium">{t("settings_external_agent")}</h2>
+        <FormHeading className="text-lg font-medium">{t("settings_external_agent")}</FormHeading>
         <p className="max-w-[40em] text-sm text-muted-foreground">{t("ext_agent_desc")}</p>
       </div>
 
-      <section aria-labelledby={stepsLabelId} className="flex flex-col gap-3">
+      <section aria-labelledby={stepsLabelId} className="st-panel flex flex-col gap-3">
         <h3 id={stepsLabelId} className="sr-only">
           {t("ext_agent_steps")}
         </h3>
@@ -65,9 +68,9 @@ export function ExternalAgentSection() {
         </ol>
       </section>
 
-      <section className="flex flex-col gap-3">
+      <section className="st-panel flex flex-col gap-3">
         <div className="flex flex-col gap-1">
-          <h3 className="text-sm font-medium">{t("ext_agent_prompt_title")}</h3>
+          <FormLabel icon={MessageSquareText} className="text-sm font-medium">{t("ext_agent_prompt_title")}</FormLabel>
           <p className="max-w-[40em] text-sm text-muted-foreground">{t("ext_agent_prompt_desc")}</p>
         </div>
         <CopyableValue value={agentPrompt} copyLabel={t("ext_agent_copy_prompt")} multiline />

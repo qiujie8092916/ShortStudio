@@ -1,4 +1,4 @@
-"""正式脚本的增量编辑操作。"""
+"""脚本及脚本规划共用的增量编辑操作。"""
 
 from typing import Any, Literal
 
@@ -10,16 +10,13 @@ class PatchUpdateOperation(BaseModel):
 
     op: Literal["update"]
     id: str = Field(min_length=1, description="要修改的条目 id（segment_id / scene_id / shot_id / unit_id）")
-    fields: dict[str, Any] = Field(
-        min_length=1,
-        description="字段名到新值的映射。image_model、video_model 填供应商/模型，null 恢复继承。参考生视频仅支持 video_model",
-    )
+    fields: dict[str, Any] = Field(min_length=1, description="字段名到新值的映射")
 
 
 class PatchInsertOperation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    op: Literal["insert", "insert_after"]
+    op: Literal["insert"]
     after_id: str | None = Field(
         default=None,
         min_length=1,
@@ -40,7 +37,7 @@ class PatchRemoveOperation(BaseModel):
 class PatchMoveOperation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    op: Literal["move", "move_after"]
+    op: Literal["move"]
     id: str = Field(min_length=1, description="要移动的条目 id")
     after_id: str | None = Field(
         default=None,
@@ -55,10 +52,3 @@ class PatchSplitOperation(BaseModel):
     op: Literal["split"]
     id: str = Field(min_length=1, description="要拆分的条目 id；第一段沿用该 id，其余段按新增条目的规则分配新 id")
     parts: list[dict[str, Any]] = Field(min_length=2, description="拆分后的各段完整内容，按顺序排列，至少两段")
-
-
-class HistoryOperation(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    op: Literal["undo", "restore", "undo_generation"]
-    revision: int = Field(ge=1, strict=True, description="撤销这一版的修改、恢复到这一版，或撤销这一版所属的整次生成")

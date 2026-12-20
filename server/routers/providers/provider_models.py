@@ -1,12 +1,12 @@
-"""供应商模型 API：按供应商列出、读取单个、保存供应商设置、启用与停用、移除；内置供应商另可按 ID 添加（ADR 0013）。
+"""供应商模型 API：按供应商列出、读取单个、保存供应商设置、启用与停用、移除；内置供应商另可按 ID 添加（docs/adr/0099）。
 
 内置与自定义供应商共用。读取单个与保存对应供应商模型 Sheet 的「供应商设置」：官方收录的模型只有启用；用户负责的
 模型（自定义供应商的模型、内置供应商下用户添加的模型）另有模型 ID、供应商模型倍率与能力覆盖；自定义供应商的模型
 另有默认、调用端点、请求地址与默认分辨率。
 
 Sheet 下段「模型信息」是对应到的模型条目，由所有使用它的供应商共用：读取时带上条目由谁维护、官方值与共用它的
-其他供应商；保存时与供应商设置在同一个请求里原子写入，修改存为整个条目的用户副本（ADR 0013）。用户负责的模型
-另可「关联其他模型」（存为条目绑定，ADR 0013），或手动填写目录里没有的模型的信息（新建条目并绑定）。
+其他供应商；保存时与供应商设置在同一个请求里原子写入，修改存为整个条目的用户副本（docs/adr/0099）。用户负责的模型
+另可「关联其他模型」（存为条目绑定，docs/adr/0105），或手动填写目录里没有的模型的信息（新建条目并绑定）。
 """
 
 import asyncio
@@ -16,7 +16,7 @@ from datetime import date
 from typing import Annotated, Any, Literal, assert_never, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arcreel_catalog_core import (
@@ -72,11 +72,6 @@ from lib.db.repositories.builtin_provider_model_repo import BuiltinProviderModel
 from lib.db.repositories.credential_repository import CredentialRepository
 from lib.db.repositories.custom_endpoint_repo import CustomEndpointRepository
 from lib.db.repositories.custom_provider_repo import CustomProviderRepository
-from lib.infra.async_thread import EventLoopBridge, run_sync_transaction, settle_transaction
-from lib.infra.project_write_journal import MODEL_RENAME_SETTING
-from lib.project.project_manager import get_project_manager
-from lib.project.script_store import ModelReferenceUpdateError
-from lib.script.script_models import ShotModel
 from lib.video_runtime.model_test import run_saved_model_test
 from server.http.auth import reject_embedded_agent
 from server.http.i18n import Translator
@@ -90,7 +85,7 @@ from server.routers.providers.custom_providers import (
     discover_custom_provider_models,
     invalidate_provider_caches,
     remove_custom_model,
-    rename_global_model_refs,
+    rename_project_model_refs,
     update_custom_model,
 )
 from server.services.project.model_references import project_model_references
@@ -140,7 +135,7 @@ class ProviderModelItem(BaseModel):
     - ``lifecycle``：所对应条目在今天的生命周期。已下线的模型仍在列表里，但不进入任何候选、也不能调用。
     - ``min_app_version``：官方收录的模型标注的最低应用版本；没有标注、或不是官方收录的模型时为 ``null``。
     - ``min_app_version_satisfied``：应用版本达到 ``min_app_version``。不满足的模型排在列表末尾，``enabled`` 与
-      ``is_default`` 为假，不进入任何候选、不作默认模型、也不能调用；不能启用，也没有模型设置可读（ADR 0013）。
+      ``is_default`` 为假，不进入任何候选、不作默认模型、也不能调用；不能启用，也没有模型设置可读（docs/adr/0103）。
     """
 
     model_id: str
@@ -204,7 +199,7 @@ def get_model_test_ledger() -> Ledger:
 class AddProviderModelRequest(BaseModel):
     """按 ID 添加：``media_type`` 用来区分两栖模型，以及给对应不上条目的模型指定媒体类型；``entry_binding`` 是
     用户为它指定的条目（「模型厂商/官方模型名」）。``endpoint`` 是新模型的调用端点，不给时按名字推断
-    （ADR 0013）；内置供应商只接受它在该媒体类型下的内置调用端点，对上官方收录的模型时忽略。"""
+    （docs/adr/0105）；内置供应商只接受它在该媒体类型下的内置调用端点，对上官方收录的模型时忽略。"""
 
     model_id: Annotated[str, Field(min_length=1, max_length=128)]
     media_type: MediaType | None = None
@@ -592,7 +587,7 @@ async def _builtin_items(
     session: AsyncSession, provider_id: str, *, include_version_gated: bool = False
 ) -> list[ProviderModelItem]:
     """内置供应商的模型行。``include_version_gated`` 时在末尾加上应用版本不够的官方收录模型：只显示所需版本，
-    不启用、不作默认（ADR 0013）。"""
+    不启用、不作默认（docs/adr/0103）。"""
     from server.services.admission.cost_estimation import resolve_provider_billing_mode
 
     provider_multiplier = await get_provider_multiplier(session, provider_id)
@@ -1312,74 +1307,6 @@ async def update_provider_model(
     session: AsyncSession = Depends(get_async_session),
 ) -> ProviderModelDetail:
     """保存供应商模型 Sheet 的供应商设置与模型信息，一次请求原子保存；返回保存后的 Sheet 内容。"""
-    if body.model_id is not None and (target := body.model_id.strip()) != model_id:
-        try:
-            TypeAdapter(ShotModel).validate_python(f"{provider_id}/{target}")
-        except ValidationError as exc:
-            raise HTTPException(status_code=422, detail=_t("model_id_invalid_reference")) from exc
-
-        # 在读取模型行之前串行化改名，否则两个请求可同时读到旧 ID，后提交的请求会漏改引用。
-        pm = get_project_manager()
-        async with pm.model_rename_lock():
-            return await settle_transaction(
-                _save_provider_model(provider_id, model_id, body, request, _t, session, target)
-            )
-    return await _save_provider_model(provider_id, model_id, body, request, _t, session)
-
-
-@dataclass(frozen=True)
-class _SavedModel:
-    model_id: str
-    custom_id: int | None
-    entry_changed: bool
-
-
-async def _save_provider_model(
-    provider_id: str,
-    model_id: str,
-    body: ProviderModelSettingsUpdate,
-    request: Request,
-    _t: Translator,
-    session: AsyncSession,
-    target: str | None = None,
-) -> ProviderModelDetail:
-    if target is None:
-        saved = await _commit_provider_model(provider_id, model_id, body, _t, session)
-    else:
-        bridge = EventLoopBridge.capture()
-        pm = get_project_manager()
-
-        def rename() -> _SavedModel:
-            # 图片版本保存先锁项目再登记远端对象。改名同序，连条目写入和自动 flush 都在取锁之后。
-            with pm.rename_model_references(f"{provider_id}/{model_id}", f"{provider_id}/{target}") as token:
-                return bridge.run(_commit_provider_model(provider_id, model_id, body, _t, session, token))
-
-        try:
-            saved = await run_sync_transaction(rename)
-        except ModelReferenceUpdateError as exc:
-            logger.warning("模型改名时无法更新项目 %s", exc.project_name, exc_info=True)
-            raise HTTPException(
-                status_code=409, detail=_t("model_rename_project_failed", project=exc.project_name)
-            ) from exc
-
-    if saved.entry_changed:
-        await reload_user_entries(session)
-    if saved.custom_id is None:
-        await reload_user_added_models(session)
-    await invalidate_provider_caches(request)
-    if saved.custom_id is not None:
-        return await _custom_detail(session, provider_id, saved.custom_id, saved.model_id, _t)
-    return await _builtin_detail(session, provider_id, saved.model_id, _t)
-
-
-async def _commit_provider_model(
-    provider_id: str,
-    model_id: str,
-    body: ProviderModelSettingsUpdate,
-    _t: Translator,
-    session: AsyncSession,
-    rename_token: str | None = None,
-) -> _SavedModel:
     if not is_custom_provider(provider_id):
         _require_builtin(provider_id, _t)
     entry_saved = await _save_entry(session, provider_id, model_id, body.entry, _t) if body.entry else None
@@ -1402,21 +1329,19 @@ async def _commit_provider_model(
         if binding is not None:
             media_type = (await resolve_endpoint_spec(row.endpoint, CustomEndpointRepository(session).get)).media_type
             await _apply_binding(session, binding, media_type, _t)
-    else:
-        db_id = None
-        saved_model_id = await _save_builtin_settings(session, provider_id, model_id, body, binding, _t, pending)
-        if saved_model_id != model_id:
-            await rename_global_model_refs(session, provider_id, model_id, saved_model_id)
-    if rename_token is not None:
-        # 改名全局串行，写入下一次决定前已逐项目持锁恢复上次日志。只需保留最近一次提交。
-        await ConfigService(session).set_setting(MODEL_RENAME_SETTING, rename_token)
-    try:
         await session.commit()
-    except BaseException:
-        # SQLite 拒绝 COMMIT 后连接仍可能持有未提交的写入，归还连接前先回滚。
-        await session.rollback()
-        raise
-    return _SavedModel(saved_model_id, db_id, pending is not None)
+        if entry_saved or (binding is not None and binding.created is not None):
+            await reload_user_entries(session)
+        await invalidate_provider_caches(request)
+        await rename_project_model_refs(db_id, model_id, saved_model_id)
+        return await _custom_detail(session, provider_id, db_id, saved_model_id, _t)
+    saved_model_id = await _save_builtin_settings(session, provider_id, model_id, body, binding, _t, pending)
+    await session.commit()
+    if entry_saved or (binding is not None and binding.created is not None):
+        await reload_user_entries(session)
+    await reload_user_added_models(session)
+    await invalidate_provider_caches(request)
+    return await _builtin_detail(session, provider_id, saved_model_id, _t)
 
 
 def _project_references(reference: str) -> list[ProjectReference]:

@@ -6,7 +6,6 @@ const TONE: Record<Exclude<GalleryMarker, "current">, string> = {
   generating: "text-primary",
   "no-description": "text-warn",
   missing: "text-subtle-foreground",
-  description: "text-warn",
   stale: "text-warn",
 };
 

@@ -33,7 +33,7 @@ def test_review_role_allows_inspect_images_and_rubric_pages_through_results() ->
         assert f"`pagination.{key}`" in reference, key
 
 
-@pytest.mark.parametrize("skill", ["generate-assets", "generate-storyboard"])
+@pytest.mark.parametrize("skill", ["generate-assets"])
 def test_generation_checkpoint_dispatches_review_role_and_leaves_regeneration_to_the_user(skill: str) -> None:
     text = (PROFILE / ".agents/skills" / skill / "SKILL.md").read_text(encoding="utf-8")
     checkpoint = _section(text, CHECKPOINT)
@@ -43,3 +43,11 @@ def test_generation_checkpoint_dispatches_review_role_and_leaves_regeneration_to
     assert f"「{CHECKPOINT}」" in workflow
     for part in ("AskUserQuestion", "用户确认前"):
         assert part in checkpoint, part
+
+
+def test_short_workflow_requires_review_before_delivery() -> None:
+    text = (PROFILE / ".agents/skills/video-workflow/SKILL.md").read_text(encoding="utf-8")
+    assert text.index("逐帧比对") < text.index("导出后确认")
+    assert "音画同步" in text
+    assert "禁止另走命令行" in text
+    assert not (PROFILE / ".agents/skills/generate-storyboard/SKILL.md").exists()

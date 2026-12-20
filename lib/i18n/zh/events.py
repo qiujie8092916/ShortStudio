@@ -27,4 +27,5 @@ MESSAGES = {
     "event_label_project_settings": "项目设置",
     "event_label_overview": "项目概览",
     "event_label_episode": "集（id={episode}）",
+    "event_label_script_plan": "集（id={episode}）的脚本规划",
 }

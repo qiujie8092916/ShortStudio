@@ -155,7 +155,7 @@ class FieldInfo(BaseModel):
 class CredentialSecretField(BaseModel):
     """凭证表单需渲染的 secret 输入字段（按 provider 的 required ∩ secret ∩ 凭证键派生）。
 
-    驱动设置页凭证表单渲染：单 secret provider 给 ``[api_key]``，可灵给
+    驱动设置页凭证表单渲染：单 secret provider 给 ``[api_key]``（见 ADR 0037），可灵给
     ``[api_key, access_key, secret_key]``（二选一分组见 ``secret_field_groups``）。
     key 名全程同名，前端据此读写各字段。
     """
@@ -775,6 +775,7 @@ async def delete_credential(
         cred_file = Path(cred_path)
         if cred_file.is_file():  # noqa: ASYNC240 -- 凭证文件存在性检查，本地元数据
             try:
+                # hard-delete: out-of-scope -- 供应商凭证，不属于项目
                 cred_file.unlink()  # noqa: ASYNC240 -- 删除单个凭证文件，本地元数据
                 logger.info("已删除凭证文件: %s", cred_file)
             except OSError:

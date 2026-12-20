@@ -13,7 +13,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import AsyncGenerator, Callable, Generator, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, ExitStack, asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, Literal, Self
@@ -24,16 +24,14 @@ from pydantic import BaseModel, Field
 from lib.agent.profile_manifest import ContentMode
 from lib.artifacts.formal_write import formal_write_transaction, project_metadata_lock
 from lib.episode.episode_ids import raise_episode_id_high_water
-from lib.episode.episode_paths import episode_script_relpath, episode_source_relpath
+from lib.episode.episode_ledger import SOURCE_TEXT_SUFFIXES
+from lib.episode.episode_paths import episode_script_relpath
 from lib.episode.episode_sources import (
     SOURCE_ORIGIN_FIELD,
-    SOURCE_REMAINING_KEY,
     WHOLE_SOURCE_FILES_KEY,
     SourceOrigin,
-    episode_source_origin,
     record_source_remaining,
     source_planning_inputs,
-    whole_source_files,
 )
 from lib.episode.episode_target_duration import (
     EPISODE_TARGET_DURATION_FIELD,
@@ -81,10 +79,6 @@ _DEFAULT_GENERATION_MODE = "storyboard"
 
 class EmptySourceError(ValueError):
     """source 目录为空，无法生成概述；与「无可用文本供应商」等配置错误区分，避免路由层误判用户操作。"""
-
-
-class OverviewInputsChangedError(RuntimeError):
-    """首次生成故事设定期间，模型所用的项目输入已改变。"""
 
 
 class ProjectOverview(BaseModel):
@@ -274,7 +268,7 @@ class ProjectStore(AgentProfileSync):
         attempts = 5
         for attempt in range(attempts):
             try:
-                shutil.rmtree(project_dir)
+                shutil.rmtree(project_dir)  # hard-delete: rollback -- 撤销创建失败的项目
                 return
             except FileNotFoundError:
                 if not project_dir.exists():
@@ -297,7 +291,7 @@ class ProjectStore(AgentProfileSync):
             return
         for directory, _subdirs, _files in os.walk(project_dir, topdown=False):
             try:
-                os.rmdir(directory)
+                os.rmdir(directory)  # hard-delete: infra -- 已删除项目同名下被重新建出的空目录
             except OSError:
                 continue
 
@@ -507,12 +501,10 @@ class ProjectStore(AgentProfileSync):
         with self.locked_source_mutation(project_name) as source_dir:
             project = self._read_project_raw_unlocked(project_name)
             before = json.dumps(project, sort_keys=True, ensure_ascii=False)
-            planning_before = source_planning_inputs(project)
             undo = ExitStack()
             try:
                 yield source_dir, project, undo
-                if planning_before != source_planning_inputs(project) or SOURCE_REMAINING_KEY not in project:
-                    record_source_remaining(source_dir.parent, project)
+                record_source_remaining(source_dir.parent, project)
                 if json.dumps(project, sort_keys=True, ensure_ascii=False) != before:
                     self._apply_project_mutation_unlocked(project_name, project, lambda _project: None)
                     atomic_write_json(project_file, project)
@@ -526,10 +518,6 @@ class ProjectStore(AgentProfileSync):
             undo.pop_all()
         if changed:
             emit_project_change_hint(project_name, changed_paths=[self.PROJECT_FILE])
-
-    def model_rename_lock(self) -> AbstractAsyncContextManager[None]:
-        """串行化模型改名和现有项目移出，保证下次改名前能恢复所有待清理的项目日志。"""
-        return self.async_file_lock(self.layout.runtime_dir / "model-rename")
 
     @asynccontextmanager
     async def async_file_lock(
@@ -570,25 +558,17 @@ class ProjectStore(AgentProfileSync):
                 handle.close()
 
     @contextmanager
-    def file_lock(self, path: Path, *, blocking: bool = True):
+    def file_lock(self, path: Path):
         """通过隐藏 lock file 获取任意文件的排他锁，公开供跨模块共享同一把互斥。
 
         lock 文件命名为 `.{basename}.lock`（以 `.` 开头），位于该文件所在目录，
         与 `_project_lock` / `_script_lock` 同一约定，自动被目录 glob 过滤排除。
-        供同一份文件存在多个读-改-写入口
+        供同一份文件存在多个读-改-写入口（如 script_plan 草稿的迁移写回与正文保存）
         且需要相互串行化时使用——各入口对同一 real path 取本锁即可互斥，不必
         知道彼此的存在。
         """
         path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = path.parent / f".{path.name}.lock"
-        if not blocking:
-            with lock_path.open("a+b") as handle:
-                portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
-                try:
-                    yield
-                finally:
-                    portalocker.unlock(handle)
-            return
         lock_path.touch(exist_ok=True)
         with portalocker.Lock(lock_path, flags=portalocker.LOCK_EX):
             yield
@@ -799,7 +779,7 @@ class ProjectStore(AgentProfileSync):
                 for destination, backup in reversed(installed):
                     try:
                         if destination.exists() or destination.is_symlink():
-                            destination.unlink()
+                            destination.unlink()  # hard-delete: rollback -- 写入失败时移除本次新装的文件
                         if backup is not None:
                             os.replace(backup, destination)
                     except OSError:
@@ -808,7 +788,7 @@ class ProjectStore(AgentProfileSync):
             finally:
                 for temporary, _destination in staged:
                     try:
-                        temporary.unlink(missing_ok=True)
+                        temporary.unlink(missing_ok=True)  # hard-delete: temp -- 写入暂存文件
                     except OSError:
                         logger.warning("清理项目文件事务暂存失败: %s", temporary)
                 if committed:
@@ -816,7 +796,7 @@ class ProjectStore(AgentProfileSync):
                         if backup is None:
                             continue
                         try:
-                            backup.unlink(missing_ok=True)
+                            backup.unlink(missing_ok=True)  # hard-delete: temp -- 提交后的 .bak 备份
                         except OSError:
                             logger.warning("清理项目文件事务备份失败: %s", backup)
 
@@ -904,7 +884,7 @@ class ProjectStore(AgentProfileSync):
         `default_duration` 与 `episode_target_duration`，且 episodes 恒为第 1 集单条。
 
         `episode_target_duration` 为单集目标时长（秒），取值区间见
-        `lib.episode.episode_target_duration`；软偏好，用于折算分集目标体量，不做阻断。
+        `lib.episode.episode_target_duration`；软偏好，只注入脚本规划提示词与审核面板对比，不做阻断。
 
         `narration` 是旁白交付配置字段（交付方式与可选的项目配音覆盖，见 `lib.speech.narration_config`）。
         """
@@ -956,6 +936,7 @@ class ProjectStore(AgentProfileSync):
             project["target_duration"] = (
                 target_duration if target_duration is not None else self.AD_DEFAULT_TARGET_DURATION
             )
+            project["brief"] = brief if brief is not None else ""
             project["episodes"] = [dict(self.AD_SINGLE_EPISODE)]
         if default_duration is not None:
             project["default_duration"] = default_duration
@@ -986,27 +967,18 @@ class ProjectStore(AgentProfileSync):
         generation_mode = project.setdefault("generation_mode", _DEFAULT_GENERATION_MODE)
         if not isinstance(generation_mode, str) or generation_mode not in VALID_GENERATION_MODES:
             raise ValueError(f"generation_mode 值无效: {generation_mode!r}，必须是 {sorted(VALID_GENERATION_MODES)}")
+        grid_storyboard = project.setdefault("grid_storyboard", False)
+        if not isinstance(grid_storyboard, bool):
+            raise ValueError(f"grid_storyboard 必须是布尔值，当前为 {grid_storyboard!r}")
+        if resolved_mode == "ad" and grid_storyboard:
+            raise ValueError("广告/短片项目不支持宫格分镜（grid_storyboard）")
+
         from lib.artifacts.version_manager import VersionManager
 
         versions = VersionManager(self.get_project_path(project_name))
         if not versions.sqlite.is_enabled():
             versions.enable_sqlite_history()
-        with ExitStack() as undo:
-            if brief and brief.strip():
-                from lib.episode.episode_source_commands import write_episode_source_file
-                from lib.episode.source_kinds import DEFAULT_SOURCE_KIND
-                from lib.episode.source_text import normalize_source_text
-
-                write_episode_source_file(
-                    self.get_project_path(project_name),
-                    1,
-                    normalize_source_text(brief),
-                    archive_existing=True,
-                    undo=undo,
-                )
-                project["episodes"][0].update(source_origin="own", source_kind=DEFAULT_SOURCE_KIND)
-            self.save_project(project_name, project)
-            undo.pop_all()
+        self.save_project(project_name, project)
         return project
 
     def sync_project_status(self, project_name: str) -> dict:
@@ -1035,22 +1007,28 @@ class ProjectStore(AgentProfileSync):
 
     _LEGACY_ASSET_FIELDS = frozenset({"type", "importance"})
 
-    def _read_source_files(self, project_name: str, project: dict, max_chars: int = 50000) -> str:
-        """有分集原文时只读本集文件。切分前读已导入的整本，避免混入升级副本。"""
+    def _read_source_files(self, project_name: str, max_chars: int = 50000) -> str:
+        """
+        读取项目 source 目录下的所有 UTF-8 文本文件内容。
+
+        非 UTF-8 文件会抛 SourceDecodeError —— 上传路径已统一规范化为 UTF-8，
+        启动迁移已修历史项目；这里若仍遇到非 UTF-8，说明用户绕过 API 直接拷贝
+        文件，需显式报错而非"源目录为空"误导。
+        """
         from lib.script.source_loader.errors import SourceDecodeError
 
         project_dir = self.get_project_path(project_name)
-        files = [
-            episode_source_relpath(entry["episode"])
-            for entry in project.get("episodes", [])
-            if episode_source_origin(entry) is SourceOrigin.OWN
-        ] or whole_source_files(project)
+        source_dir = project_dir / "source"
+
+        if not source_dir.exists():
+            return ""
+
         contents = []
         total_chars = 0
-        for rel in files:
-            file_path = project_dir / rel
-            if not file_path.is_file() or file_path.is_symlink():
+        for file_path in sorted(source_dir.glob("*")):
+            if not (file_path.is_file() and file_path.suffix.lower() in SOURCE_TEXT_SUFFIXES):
                 continue
+
             raw = file_path.read_bytes()
             try:
                 content = raw.decode("utf-8")
@@ -1071,29 +1049,22 @@ class ProjectStore(AgentProfileSync):
         return "\n\n".join(contents)
 
     async def generate_overview(self, project_name: str) -> dict:
-        """生成故事设定，返回提交时实际保存的设定。
+        """
+        使用 Gemini API 异步生成项目概述
 
-        首次导入时优先保留已有设定。若尚无设定且模型输入已变化，
-        抛出 OverviewInputsChangedError，不写入过期设定或推断语言。
+        Args:
+            project_name: 项目名称
+
+        Returns:
+            生成的 overview 字典，包含 synopsis, genre, theme, world_setting, generated_at
         """
         from lib.backends.providers import CallPurpose
         from lib.backends.text_backends.base import TextGenerationRequest, TextTaskType
         from lib.backends.text_generator import TextGenerator
         from lib.prompts.prompt_builders_script import build_overview_prompt
 
-        def inputs(project: dict):
-            return (
-                self._read_source_files(project_name, project),
-                project_overview_source_kind(project),
-                project_source_language(project),
-            )
-
-        def snapshot():
-            with self.locked_source_mutation(project_name):
-                return inputs(self.load_project(project_name))
-
-        baseline = await asyncio.to_thread(snapshot)
-        source_content, source_kind, target_language = baseline
+        project_data = await asyncio.to_thread(self.load_project, project_name)
+        source_content = await asyncio.to_thread(self._read_source_files, project_name)
         if not source_content:
             raise EmptySourceError("source 目录为空，无法生成概述")
 
@@ -1101,6 +1072,8 @@ class ProjectStore(AgentProfileSync):
             TextTaskType.OVERVIEW, project_name, purpose=CallPurpose.PROJECT_OVERVIEW
         )
 
+        source_kind = project_overview_source_kind(project_data)
+        target_language = project_source_language(project_data)
         prompt = build_overview_prompt(source_content, source_kind=source_kind, target_language=target_language)
 
         result = await generator.generate(
@@ -1117,18 +1090,14 @@ class ProjectStore(AgentProfileSync):
         overview_dict["generated_at"] = datetime.now(UTC).isoformat()
 
         def _mutate(project: dict) -> None:
-            if project.get("overview"):
-                return
-            if inputs(project) != baseline:
-                raise OverviewInputsChangedError
             project["overview"] = overview_dict
             if target_language is None and project_source_language(project) is None:
                 project["source_language"] = overview_dict["language"]
 
-        from lib.infra.async_thread import run_noninterruptible_sync
+        await run_sync_transaction(self.update_project, project_name, _mutate)
 
-        saved = await run_noninterruptible_sync(self.update_project, project_name, _mutate)
-        return saved["overview"]
+        logger.info("项目概述已生成并保存")
+        return overview_dict
 
 
 def _default_project_manager_factory(data_root: Path) -> ProjectManager:

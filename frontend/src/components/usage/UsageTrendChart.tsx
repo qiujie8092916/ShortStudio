@@ -1,13 +1,13 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+// react-doctor-disable-next-line react-doctor/prefer-dynamic-import -- 本模块由 UsageTrendCard 经 lazyNamed 按需加载，recharts 随它进独立 chunk
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart";
 import { SeriesSwatch } from "./SeriesSwatch";
-import { UsageCostCell } from "./UsageCostCell";
 import { formatRatio } from "./usage-record-format";
 import type { TrendBucket, TrendMetric, TrendSeries } from "./usage-trend";
-import { bucketCalls, bucketSuccessRate, bucketTotal, seriesFor, shortDay, trendTicks } from "./usage-trend";
+import { bucketSuccessRate, bucketTotal, seriesFor, shortDay, trendTicks } from "./usage-trend";
 
 const MAX_BAR_WIDTH = 24;
 const BAR_RADIUS = 4;
@@ -21,24 +21,6 @@ export interface UsageTrendChartProps {
 }
 
 type TrendRow = Record<string, number | string | TrendBucket> & { from: string; bucket: TrendBucket };
-
-function TrendTotal({ bucket, metric, formatValue }: {
-  bucket: TrendBucket;
-  metric: TrendMetric;
-  formatValue: (value: number) => string;
-}) {
-  const total = bucketTotal(metric, bucket);
-  const main = total === undefined ? null : formatValue(total);
-  if (metric === "calls") return <span className="num">{main}</span>;
-  return (
-    <UsageCostCell
-      main={main}
-      others={[]}
-      subscription={bucket.subscription}
-      unpriced={bucket.unpriced}
-    />
-  );
-}
 
 function TrendTooltip({
   bucket,
@@ -58,28 +40,18 @@ function TrendTooltip({
     <div className="flex w-48 flex-col gap-1 rounded-lg bg-popover px-2.5 py-2 text-xs text-popover-foreground shadow-overlay ring-1 ring-foreground/10">
       <div className="text-muted-foreground">{bucketLabel(bucket)}</div>
       <ul className="flex flex-col gap-0.5">
-        {series.map((entry) => {
-          const value = entry.value(bucket);
-          if (value === undefined) return null;
-          return (
-            <li key={entry.key} className="flex items-center gap-2">
-              <SeriesSwatch series={entry} />
-              <span className="text-subtle-foreground">{t(entry.labelKey)}</span>
-              <span className="num ml-auto">{formatValue(value)}</span>
-            </li>
-          );
-        })}
+        {series.map((entry) => (
+          <li key={entry.key} className="flex items-center gap-2">
+            <SeriesSwatch series={entry} />
+            <span className="text-subtle-foreground">{t(entry.labelKey)}</span>
+            <span className="num ml-auto">{formatValue(entry.value(bucket))}</span>
+          </li>
+        ))}
       </ul>
       <div className="flex items-center justify-between border-t border-border pt-1">
         <span className="text-subtle-foreground">{t("usage_trend_total")}</span>
-        <TrendTotal bucket={bucket} metric={metric} formatValue={formatValue} />
+        <span className="num">{formatValue(bucketTotal(metric, bucket))}</span>
       </div>
-      {metric === "cost" && (
-        <div className="flex items-center justify-between text-muted-foreground">
-          <span>{t("usage_kpi_calls")}</span>
-          <span className="num">{bucketCalls(bucket)}</span>
-        </div>
-      )}
       {metric === "calls" && (
         <div className="flex items-center justify-between text-muted-foreground">
           <span>{t("usage_kpi_success_rate")}</span>
@@ -103,19 +75,19 @@ export function UsageTrendChart({ buckets, metric, name, formatValue, bucketLabe
       buckets.map((bucket) => ({
         from: bucket.from,
         bucket,
-        ...Object.fromEntries(series.map((entry) => [entry.key, entry.value(bucket) ?? 0])),
+        ...Object.fromEntries(series.map((entry) => [entry.key, entry.value(bucket)])),
       })),
     [buckets, series],
   );
   const ticks = useMemo(
-    () => trendTicks(metric, Math.max(0, ...buckets.map((bucket) => bucketTotal(metric, bucket) ?? 0))),
+    () => trendTicks(metric, Math.max(0, ...buckets.map((bucket) => bucketTotal(metric, bucket)))),
     [metric, buckets],
   );
 
   return (
-    <div>
+    <div className="relative">
       <div role="img" aria-label={name}>
-        <ChartContainer config={config} className="aspect-auto h-52 w-full">
+        <ChartContainer config={config} className="aspect-auto h-40 w-full">
           <BarChart data={rows} margin={{ top: 8, right: 4, bottom: 0, left: 0 }} accessibilityLayer={false}>
             <CartesianGrid vertical={false} />
             <XAxis
@@ -126,7 +98,7 @@ export function UsageTrendChart({ buckets, metric, name, formatValue, bucketLabe
               tickFormatter={(value: string) => shortDay(value, i18n.language)}
             />
             <YAxis
-              width={metric === "cost" ? 90 : 56}
+              width={56}
               tickLine={false}
               axisLine={false}
               domain={[0, ticks[ticks.length - 1]]}
@@ -164,32 +136,33 @@ export function UsageTrendChart({ buckets, metric, name, formatValue, bucketLabe
         </ChartContainer>
       </div>
 
-      <table className="sr-only">
-        <caption>{name}</caption>
-        <thead>
-          <tr>
-            <th scope="col">{t("usage_trend_col_bucket")}</th>
-            {series.map((entry) => (
-              <th key={entry.key} scope="col">
-                {t(entry.labelKey)}
-              </th>
-            ))}
-            <th scope="col">{t("usage_trend_total")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {buckets.map((bucket) => (
-            <tr key={bucket.from}>
-              <th scope="row">{bucketLabel(bucket)}</th>
-              {series.map((entry) => {
-                const value = entry.value(bucket);
-                return <td key={entry.key}>{value === undefined ? "—" : formatValue(value)}</td>;
-              })}
-              <td><TrendTotal bucket={bucket} metric={metric} formatValue={formatValue} /></td>
+      <div className="sr-only top-0 left-0">
+        <table>
+          <caption>{name}</caption>
+          <thead>
+            <tr>
+              <th scope="col">{t("usage_trend_col_bucket")}</th>
+              {series.map((entry) => (
+                <th key={entry.key} scope="col">
+                  {t(entry.labelKey)}
+                </th>
+              ))}
+              <th scope="col">{t("usage_trend_total")}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {buckets.map((bucket) => (
+              <tr key={bucket.from}>
+                <th scope="row">{bucketLabel(bucket)}</th>
+                {series.map((entry) => (
+                  <td key={entry.key}>{formatValue(entry.value(bucket))}</td>
+                ))}
+                <td>{formatValue(bucketTotal(metric, bucket))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

@@ -69,8 +69,8 @@ describe("api/errors position formatting without currentScripts", () => {
       success: false,
       script: "episode_2.json",
       episode: 2,
-      before_revision: 1,
-      revision: 1,
+      before_revision: "r1",
+      revision: "r1",
       affected_ids: [],
       problems: [
         {
@@ -82,7 +82,7 @@ describe("api/errors position formatting without currentScripts", () => {
           position: 5,
           locations: [{ path: ["dialogue"], line: 0 }],
           reason: "混有旁白与对白",
-          action: "请拆分",
+          next_action: "请拆分",
         },
       ],
     });

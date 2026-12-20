@@ -11,8 +11,7 @@ import base64
 import io
 import logging
 import re
-from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
@@ -170,7 +169,7 @@ class ProviderJobIdPersistenceMixin:
         ``endpoint``（由提交域名随用户配置变化的 backend 传入，续跑据此回放原域名轮询）。
         两类供应商共用同一套写法，域名一律落 ``submitted_base_url``。持久化失败抛出（DB 瞬态错误
         已在 ``persist_provider_job_id`` 内重试 3 次），由 worker finally 兜底 mark_failed ——
-        保持现有 fail-fast 语义。
+        保持现有 fail-fast 语义（ADR 0007）。
         """
         if request.task_id is not None:
             await persist_provider_job_id(
@@ -496,10 +495,6 @@ def extract_provider_error_message(state: object) -> str:
     return "unknown"
 
 
-class _PollRetriesExhausted(RuntimeError):
-    """连续瞬态失败达到上限，与任务本身失败分开。"""
-
-
 async def poll_with_retry[T](
     *,
     poll_fn: Callable[[], Awaitable[T]],
@@ -553,7 +548,7 @@ async def poll_with_retry[T](
             consecutive_failures += 1
             logger.warning("%s轮询异常（将重试）: %s - %s", prefix, type(e).__name__, redact_diagnostic_text(e)[:200])
             if consecutive_failures >= VIDEO_POLL_MAX_CONSECUTIVE_FAILURES:
-                raise _PollRetriesExhausted(
+                raise RuntimeError(
                     f"{prefix}连续轮询失败 {VIDEO_POLL_MAX_CONSECUTIVE_FAILURES} 次，最后错误: {e}"
                 ) from e
             retry_after = retry_after_seconds(e, max_seconds=VIDEO_POLL_MAX_BACKOFF_SECONDS)
@@ -966,15 +961,6 @@ async def download_video(
         attempt, label=label, retry_if=retry_if, retryable_errors=retryable_errors, max_wait=max_wait
     )
     await faststart_video_artifact(output_path)
-
-
-@contextmanager
-def classify_video_download_errors(*extra_errors: type[Exception]) -> Generator[None]:
-    """仅在任务成功后的取件阶段，将预算耗尽或通道指定的取件错误标为可手动续取。"""
-    try:
-        yield
-    except (_PollRetriesExhausted, TimeoutError, *extra_errors) as exc:
-        raise ArtifactDownloadError(detail=str(exc) or type(exc).__name__) from exc
 
 
 async def download_resumable_video(url: str, output_path: Path, *, label: str) -> None:

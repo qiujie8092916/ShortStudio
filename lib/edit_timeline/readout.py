@@ -9,20 +9,19 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from lib.edit_timeline.bgm import place_bgm
 from lib.edit_timeline.model import (
     VOICEOVER_SOURCE_VOLUME,
-    ClipSlot,
+    CaptionTrack,
     EditClip,
     EditTimelineContent,
     EditTimelineDocument,
     TimelineRevision,
     microseconds_to_seconds,
 )
-from lib.edit_timeline.sources import EpisodeSources
-from lib.edit_timeline.subtitles import clip_subtitles, subtitle_bounds, timed_subtitles
+from lib.edit_timeline.sources import EpisodeSources, UnitMedia
 from lib.speech.speech_composition import SpeechMode
 from lib.subtitle_style.font import missing_glyphs
 
@@ -41,9 +40,7 @@ class IssueScope(StrEnum):
 
 
 class IssueCode(StrEnum):
-    VIDEO_SHORT = "video_short"
-    RANGE_UNKNOWN = "range_unknown"
-    VIDEO_UNREADABLE = "video_unreadable"
+    TRIM_IGNORED = "trim_ignored"
     UNIT_DELETED = "unit_deleted"
     UNIT_UNUSED = "unit_unused"
     VIDEO_MISSING = "video_missing"
@@ -56,10 +53,8 @@ class IssueCode(StrEnum):
 
 
 ISSUE_LEVELS: dict[IssueCode, tuple[IssueSeverity, IssueScope]] = {
-    IssueCode.VIDEO_SHORT: (IssueSeverity.BLOCKING, IssueScope.ALL),
-    IssueCode.RANGE_UNKNOWN: (IssueSeverity.BLOCKING, IssueScope.ALL),
-    IssueCode.VIDEO_UNREADABLE: (IssueSeverity.BLOCKING, IssueScope.ALL),
-    IssueCode.UNIT_DELETED: (IssueSeverity.BLOCKING, IssueScope.ALL),
+    IssueCode.TRIM_IGNORED: (IssueSeverity.INFO, IssueScope.ALL),
+    IssueCode.UNIT_DELETED: (IssueSeverity.INFO, IssueScope.ALL),
     IssueCode.UNIT_UNUSED: (IssueSeverity.INFO, IssueScope.ALL),
     IssueCode.VIDEO_MISSING: (IssueSeverity.BLOCKING, IssueScope.ALL),
     IssueCode.HOLD_TOO_LONG: (IssueSeverity.WARNING, IssueScope.ALL),
@@ -97,13 +92,13 @@ def timeline_issue(
     )
 
 
-type ClipStatus = Literal["ready", "video_missing", "unit_deleted", "video_short", "range_unknown", "video_unreadable"]
+type ClipStatus = Literal["ready", "video_missing", "unit_deleted"]
 
 
 class TrimView(_View):
     source_in: float
     source_out: float
-    basis_version: int | None
+    basis_version: int
 
 
 class TransitionView(_View):
@@ -118,23 +113,11 @@ class NarrationView(_View):
     end: float | None
 
 
-class SubtitleLineView(_View):
-    """片段镜头的一句字幕：``index`` 是镜头内第几句（从 0 起），``text`` 是这条剪法实际显示的文字。
-
-    逐条改字用片段 ID 加 ``index`` 定位，``source`` 作为原句核对；不需要按时间或切点推算。
-    """
-
-    index: int
-    source: str
-    text: str
-
-
 class ClipView(_View):
     """剪辑片段的读取形态。
 
-    缺片、换短或已删镜头仍保留原区间，旧稿无法还原的区间标为 range_unknown。
+    ``status`` 为 ``unit_deleted`` 时渲染跳过，时长计 0；为 ``video_missing`` 时时长暂按编排时长占位。
     ``source_duration`` 是 current 视频的全长，没有可用视频或时长探测不出时为 None。
-    ``subtitles`` 仅列出实际出现的字幕，保留镜头内的原句序号。
     """
 
     id: str
@@ -142,17 +125,18 @@ class ClipView(_View):
     status: ClipStatus
     start: float
     duration: float
+    take: str | None = Field(default=None, exclude_if=lambda value: value is None)
     video_version: int | None
     source_duration: float | None
-    missing: float | None
     trim: TrimView | None
     source_volume: float
     hold: float
     carries_narration: bool
     narration: NarrationView | None
     reason: str | None
+    caption: str | None = None
+    cues: CaptionTrack = ()
     transition_to_next: TransitionView | None
-    subtitles: tuple[SubtitleLineView, ...] = ()
 
 
 class BgmView(_View):
@@ -163,7 +147,6 @@ class BgmView(_View):
     id: str
     bgm_id: str
     name: str | None
-    source_duration: float | None
     start: float
     end: float
     source_in: float
@@ -179,17 +162,6 @@ class TimelineIdentity(_View):
     episode: int
 
 
-class SubtitleOverrideView(_View):
-    """字幕逐条改字；``active`` 为 False 表示原句已改或不在当前显示区间内，改字仍保留。"""
-
-    clip: str
-    index: int
-    unit_id: str
-    source: str
-    text: str
-    active: bool
-
-
 class EditTimelineReadout(_View):
     timeline: TimelineIdentity
     revision: int
@@ -197,30 +169,41 @@ class EditTimelineReadout(_View):
     duration: float
     clips: tuple[ClipView, ...]
     bgm: tuple[BgmView, ...]
-    subtitle_overrides: tuple[SubtitleOverrideView, ...]
     issues: tuple[TimelineIssue, ...]
 
 
-def _clip_view(
-    clip: EditClip, sources: EpisodeSources, start_us: int, subtitles: tuple[SubtitleLineView, ...]
-) -> ClipView:
+def trim_applies(clip: EditClip, media: UnitMedia) -> bool:
+    """截取只对其依据的视频版本有效；current 已换版本或没有可用视频时整段使用。"""
+    return clip.trim is not None and media.video_version is not None and clip.trim.basis_version == media.video_version
+
+
+def effective_source_range_us(clip: EditClip, video_version: int | None, whole_us: int) -> tuple[int, int]:
+    """片段实际取用的源素材区间；截取只对其依据的视频版本有效，入点与出点都不超过视频全长。"""
+    trim = clip.trim
+    if video_version is None or trim is None or trim.basis_version != video_version:
+        return 0, whole_us
+    source_in = min(trim.in_us, whole_us)
+    return source_in, max(source_in, min(trim.out_us, whole_us))
+
+
+def clip_source_duration_us(clip: EditClip, media: UnitMedia, scripted_us: int) -> int:
+    """片段截取后的画面时长（不含定格延长）；没有可用视频时按编排时长占位。"""
+    whole = media.video_duration_us if media.video_duration_us is not None else scripted_us
+    source_in, source_out = effective_source_range_us(clip, media.video_version, whole)
+    return source_out - source_in
+
+
+def _clip_view(clip: EditClip, sources: EpisodeSources, start_us: int) -> tuple[ClipView, int]:
     unit = sources.unit(clip.unit_id)
-    media = sources.media.get(clip.unit_id)
-    status: ClipStatus = "ready"
-    narration = None
-    missing = None
+    media = sources.media.get(clip.media_key)
     if unit is None or media is None:
-        status = "unit_deleted"
+        status: ClipStatus = "unit_deleted"
+        duration_us = 0
+        narration = None
     else:
-        if clip.trim is None:
-            status = "range_unknown"
-        elif media.video_version is None:
-            status = "video_missing"
-        elif media.video_duration_us is None:
-            status = "video_unreadable"
-        elif media.video_duration_us < clip.trim.out_us:
-            status = "video_short"
-            missing = microseconds_to_seconds(clip.trim.missing_us(media.video_duration_us))
+        status = "ready" if media.video_version is not None else "video_missing"
+        duration_us = clip_source_duration_us(clip, media, unit.scripted_duration_us) + clip.hold_us
+        narration = None
         if clip.carries_narration and unit.speech_mode is SpeechMode.NARRATOR_VOICEOVER:
             end_us = start_us + media.narration_duration_us if media.narration_duration_us is not None else None
             narration = NarrationView(
@@ -228,14 +211,14 @@ def _clip_view(
                 end=microseconds_to_seconds(end_us) if end_us is not None else None,
             )
     trim = clip.trim
-    return ClipView(
+    view = ClipView(
         id=clip.id,
         unit_id=clip.unit_id,
+        take=clip.take,
         status=status,
         start=microseconds_to_seconds(start_us),
-        duration=microseconds_to_seconds(clip.duration_us),
+        duration=microseconds_to_seconds(duration_us),
         video_version=media.video_version if media is not None else None,
-        missing=missing,
         source_duration=(
             microseconds_to_seconds(media.video_duration_us)
             if media is not None and media.video_version is not None and media.video_duration_us is not None
@@ -255,6 +238,8 @@ def _clip_view(
         carries_narration=clip.carries_narration,
         narration=narration,
         reason=clip.reason,
+        caption=clip.caption,
+        cues=clip.cues,
         transition_to_next=(
             TransitionView(
                 type=clip.transition_to_next.type.value,
@@ -263,40 +248,58 @@ def _clip_view(
             if clip.transition_to_next is not None
             else None
         ),
-        subtitles=subtitles,
     )
+    return view, duration_us
 
 
-def _structural_issues(clips: list[ClipView], sources: EpisodeSources) -> list[TimelineIssue]:
+def _structural_issues(revision: TimelineRevision, sources: EpisodeSources) -> list[TimelineIssue]:
     issues: list[TimelineIssue] = []
-    used: set[str] = set()
-    for clip in clips:
-        if clip.status != "ready":
-            params = {}
-            if clip.missing is not None:
-                params = {
-                    "missing": clip.missing,
-                    "start": round(clip.start + clip.duration - clip.hold - clip.missing, 3),
-                }
-            issues.append(timeline_issue(IssueCode(clip.status), clip_ids=(clip.id,), unit_id=clip.unit_id, **params))
-        if clip.status == "unit_deleted":
+    missing_videos: dict[str, list[str]] = {}
+    used: dict[str, list[str]] = {}
+    for clip in revision.content.clips:
+        if sources.unit(clip.unit_id) is None:
+            issues.append(timeline_issue(IssueCode.UNIT_DELETED, clip_ids=(clip.id,), unit_id=clip.unit_id))
             continue
-        used.add(clip.unit_id)
-        if clip.hold > microseconds_to_seconds(HOLD_WARNING_MICROSECONDS):
+        used.setdefault(clip.unit_id, []).append(clip.id)
+        media = sources.media.get(clip.media_key)
+        if media is None or media.video_version is None:
+            missing_videos.setdefault(clip.unit_id, []).append(clip.id)
+        if (
+            clip.trim is not None
+            and media is not None
+            and media.video_version is not None
+            and not trim_applies(clip, media)
+        ):
+            issues.append(
+                timeline_issue(
+                    IssueCode.TRIM_IGNORED,
+                    clip_ids=(clip.id,),
+                    unit_id=clip.unit_id,
+                    basis_version=clip.trim.basis_version,
+                    current_version=media.video_version,
+                )
+            )
+        if clip.hold_us > HOLD_WARNING_MICROSECONDS:
             issues.append(
                 timeline_issue(
                     IssueCode.HOLD_TOO_LONG,
                     clip_ids=(clip.id,),
                     unit_id=clip.unit_id,
-                    hold=clip.hold,
+                    hold=microseconds_to_seconds(clip.hold_us),
                     limit=microseconds_to_seconds(HOLD_WARNING_MICROSECONDS),
                 )
             )
-        missing = missing_glyphs("\n".join(line.text for line in clip.subtitles))
+    for unit_id, clip_ids in used.items():
+        if unit_id in missing_videos:
+            issues.append(
+                timeline_issue(IssueCode.VIDEO_MISSING, clip_ids=tuple(missing_videos[unit_id]), unit_id=unit_id)
+            )
+        unit = sources.unit(unit_id)
+        missing = missing_glyphs(unit.subtitle_text) if unit is not None else ""
         if missing:
             issues.append(
                 timeline_issue(
-                    IssueCode.SUBTITLE_MISSING_GLYPHS, clip_ids=(clip.id,), unit_id=clip.unit_id, characters=missing
+                    IssueCode.SUBTITLE_MISSING_GLYPHS, clip_ids=tuple(clip_ids), unit_id=unit_id, characters=missing
                 )
             )
     issues.extend(
@@ -308,13 +311,20 @@ def _structural_issues(clips: list[ClipView], sources: EpisodeSources) -> list[T
 
 
 @dataclass(frozen=True, slots=True)
+class _Placed:
+    clip: EditClip
+    start_us: int
+    duration_us: int
+
+
+@dataclass(frozen=True, slots=True)
 class _Narration:
-    carrier: ClipSlot
+    carrier: _Placed
     position: int
     end_us: int
 
 
-def _narration_issues(placed: list[ClipSlot], sources: EpisodeSources, total_us: int) -> list[TimelineIssue]:
+def _narration_issues(placed: list[_Placed], sources: EpisodeSources, total_us: int) -> list[TimelineIssue]:
     """旁白配音缺失、越界与可能与原声相撞；只在 TTS 配音项目里检查。
 
     旁白从承载片段的起点开始，按配音实测时长延伸，可以覆盖后续片段。越界指与下一段旁白重叠或超出时间线末尾；
@@ -327,7 +337,7 @@ def _narration_issues(placed: list[ClipSlot], sources: EpisodeSources, total_us:
     for position, item in enumerate(placed):
         clip = item.clip
         unit = sources.unit(clip.unit_id)
-        media = sources.media.get(clip.unit_id)
+        media = sources.media.get(clip.media_key)
         if not clip.carries_narration or unit is None or media is None:
             continue
         if unit.speech_mode is not SpeechMode.NARRATOR_VOICEOVER:
@@ -401,46 +411,20 @@ def bgm_missing_issues(content: EditTimelineContent, available: Collection[str])
 def project_readout(
     document: EditTimelineDocument, revision: TimelineRevision, sources: EpisodeSources
 ) -> EditTimelineReadout:
-    placed = list(revision.content.slots())
-    cursor_us = placed[-1].start_us + placed[-1].duration_us if placed else 0
-    bounds = subtitle_bounds(revision.content)
-    overrides = revision.content.subtitle_index()
-    tracks = {}
-    for key, media in sources.media.items():
-        unit = sources.unit(key)
-        if not unit or not unit.subtitle_sentences:
-            continue
-        voice = (
-            media.narration_duration_us
-            if sources.tts_narration and unit.speech_mode is SpeechMode.NARRATOR_VOICEOVER
-            else None
-        )
-        tracks[key] = (
-            timed_subtitles(unit.subtitle_sentences, voice or media.video_duration_us or bounds.get(key)),
-            bool(voice),
-        )
-    clips = []
-    active = set()
-    units = {}
-    for slot in placed:
-        clip = slot.clip
-        units[clip.id] = clip.unit_id
-        cues, follows = tracks.get(clip.unit_id, ((), False))
-        lines = []
-        for cue in clip_subtitles(slot, cues, overrides, follows_narration=follows):
-            if cue.start_us >= cursor_us:
-                continue
-            lines.append(SubtitleLineView(index=cue.sentence, source=cue.source_text or cue.text, text=cue.text))
-            if cue.source_text is not None:
-                active.add((clip.id, cue.sentence))
-        clips.append(_clip_view(clip, sources, slot.start_us, tuple(lines)))
+    clips: list[ClipView] = []
+    placed: list[_Placed] = []
+    cursor_us = 0
+    for clip in revision.content.clips:
+        view, duration_us = _clip_view(clip, sources, cursor_us)
+        clips.append(view)
+        placed.append(_Placed(clip, cursor_us, duration_us))
+        cursor_us += duration_us
     placements = {placed.clip_id: placed for placed in place_bgm(revision.content.bgm, cursor_us)}
     bgm = tuple(
         BgmView(
             id=item.id,
             bgm_id=item.bgm_id,
             name=media.name if (media := sources.bgm.get(item.bgm_id)) is not None else None,
-            source_duration=microseconds_to_seconds(media.duration_us) if media is not None else None,
             start=microseconds_to_seconds(item.start_us),
             end=microseconds_to_seconds(placed.end_us if placed is not None else item.start_us),
             source_in=microseconds_to_seconds(item.in_us),
@@ -459,19 +443,8 @@ def project_readout(
         duration=microseconds_to_seconds(cursor_us),
         clips=tuple(clips),
         bgm=bgm,
-        subtitle_overrides=tuple(
-            SubtitleOverrideView(
-                clip=item.clip,
-                index=item.index,
-                unit_id=units.get(item.clip, ""),
-                source=item.source,
-                text=item.text,
-                active=(item.clip, item.index) in active,
-            )
-            for item in revision.content.subtitle_overrides
-        ),
         issues=(
-            *_structural_issues(clips, sources),
+            *_structural_issues(revision, sources),
             *_narration_issues(placed, sources, cursor_us),
             *bgm_missing_issues(revision.content, sources.bgm),
         ),
@@ -494,6 +467,9 @@ __all__ = [
     "TransitionView",
     "TrimView",
     "bgm_missing_issues",
+    "clip_source_duration_us",
+    "effective_source_range_us",
     "project_readout",
     "timeline_issue",
+    "trim_applies",
 ]

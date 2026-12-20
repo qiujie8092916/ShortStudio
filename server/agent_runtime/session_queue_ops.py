@@ -1,6 +1,7 @@
 """Session turn submission, wakeup delivery, queued message operations, approvals, and interrupts."""
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -9,9 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from arcreel_catalog_core import ReasoningEffort
 from lib.agent.permissions import DEFAULT_PERMISSION_MODE, PermissionMode
 from lib.agent.protocols import AgentCredentialType, AgentSourceKind, WireProtocol
-from lib.db.models.session import SessionInput
 from lib.i18n import DEFAULT_LOCALE
-from lib.infra.async_thread import settle_transaction
 from server.agent_runtime.driver import (
     ApprovalResolution,
     CapabilityUnsupportedError,
@@ -20,24 +19,31 @@ from server.agent_runtime.driver import (
 )
 from server.agent_runtime.event_log import build_user_entry
 from server.agent_runtime.models import (
-    InFlightInput,
+    QueuedMessage,
     SessionMeta,
     SessionStatus,
+    WithdrawalIntent,
 )
-from server.agent_runtime.session_inputs import payload
 from server.agent_runtime.session_models import (
     ManagedSession,
     QueuedMessageNotFoundError,
+    QueuedMessageWithdrawalPendingError,
+    SendNowOutcome,
+    UnrecordedMessageError,
+    WithdrawalOutcome,
+    approval_rule_key,
     content_text,
     extract_title_from_content,
+)
+from server.agent_runtime.wakeup_delivery import (
+    WAKEUP_CLIENT_KEY_PREFIX,
+    wakeup_presentation_client_key,
 )
 
 if TYPE_CHECKING:
     from server.agent_runtime.session_manager import SessionManager
 
 logger = logging.getLogger(__name__)
-
-type DeliveryOutcome = Literal["sent", "queued", "unknown"]
 
 
 class SessionQueueOps:
@@ -46,21 +52,6 @@ class SessionQueueOps:
     def __init__(self, host: SessionManager) -> None:
         self._host = host
 
-    @staticmethod
-    async def _send_turn(
-        managed: ManagedSession, content: str | list[dict[str, Any]], command: str, episode_id: int | None
-    ) -> None:
-        # 部分驱动同步回执，另一些稍后通过 command_lifecycle 或 user 帧确认。
-        managed.pending_episode = (command, episode_id)
-        try:
-            receipt = await managed.handle.send_message(content, message_uuid=command)
-        except EngineInputNotSentError:
-            # 其他中断可能发生在写入之后，仍需等待相同命令的接纳回执。
-            managed.pending_episode = None
-            raise
-        if receipt.accepted_by_engine and not receipt.queued:
-            managed.accept_episode(receipt.message_uuid)
-
     async def send_new_session(
         self,
         project_name: str,
@@ -68,7 +59,6 @@ class SessionQueueOps:
         *,
         locale: str = DEFAULT_LOCALE,
         user_entry: dict[str, Any] | None = None,
-        episode_id: int | None = None,
         client_key: str | None = None,
         source_kind: AgentSourceKind = "direct",
         connection_id: int | None = None,
@@ -151,9 +141,9 @@ class SessionQueueOps:
             managed.sent_message_entries[cli_uuid] = str(authoritative["uuid"])
             managed.last_user_prompt = content_text(content)
             managed.enter_running()
-            await self._host.persist_status(session_id, "running")
+            await self._host.meta_store.update_status(session_id, "running")
             try:
-                await self._send_turn(managed, content, cli_uuid, episode_id)
+                await managed.handle.send_message(content, message_uuid=cli_uuid)
             except EngineInputNotSentError:
                 raise
             except BaseException:
@@ -184,7 +174,6 @@ class SessionQueueOps:
         meta: SessionMeta,
         locale: str = DEFAULT_LOCALE,
         user_entry: dict[str, Any] | None = None,
-        episode_id: int | None = None,
         client_key: str | None = None,
         resumable: bool = True,
         fork_from_thread_id: str | None = None,
@@ -216,37 +205,42 @@ class SessionQueueOps:
                     except SQLAlchemyError, OSError:
                         logger.debug("persisting session title failed session_id=%s", session_id, exc_info=True)
 
-            if managed.status == "running" or managed.attention() or await self._host.active_inputs(session_id):
-                row = await self._host.inputs.enqueue(session_id, entry, client_key)
-                if episode_id is not None:
-                    managed.queued_episodes[row.id] = episode_id
-                message = payload(row)
-                managed.channel.broadcast({"type": "queued_message", "op": "upsert", "message": message})
-                return {"queued_message": message}
+            queued = None
+            authoritative = None
+            if managed.status == "running":
+                queued = QueuedMessage(entry=entry, cli_uuid=cli_uuid, content=content, client_key=client_key)
+            else:
+                authoritative, created = await self._host.event_log_store.append_user_entry(
+                    session_id, entry, client_key=client_key
+                )
+                if not created:
+                    return {"entry": authoritative}
 
-            authoritative, created = await self._host.event_log_store.append_user_entry(
-                session_id, entry, client_key=client_key
-            )
-            if not created:
-                return {"entry": authoritative}
+            uncertain: BaseException | None = None
             try:
-                await self._send_turn(managed, content, cli_uuid, episode_id)
+                await managed.handle.send_message(content, message_uuid=cli_uuid)
             except EngineInputNotSentError:
-                await self._host.event_log_store.retract_unsent_entry(session_id, authoritative["seq"])
+                if authoritative is not None:
+                    await self._host.event_log_store.retract_unsent_entry(session_id, authoritative["seq"])
                 raise
-            except BaseException:
-                # The write may have reached the engine. Keep live subscribers in sync with the retained log entry.
-                managed.sent_message_entries[cli_uuid] = str(entry["uuid"])
-                managed.channel.broadcast({"type": "log_entry", "session_id": session_id, "entry": authoritative})
-                managed.enter_running()
-                await self._host.persist_status(session_id, "running")
-                raise
+            except BaseException as exc:
+                uncertain = exc
+
             managed.sent_message_entries[cli_uuid] = str(entry["uuid"])
-            managed.channel.broadcast({"type": "log_entry", "session_id": session_id, "entry": authoritative})
-            managed.last_user_prompt = content_text(content)
-            managed.enter_running()
-            await self._host.persist_status(session_id, "running")
-            return {"entry": authoritative}
+            if queued is not None:
+                managed.queued_messages.append(queued)
+                managed.channel.broadcast({"type": "queued_message", "op": "upsert", "message": queued.to_payload()})
+                accepted = {"queued_message": queued.to_payload()}
+            else:
+                assert authoritative is not None
+                managed.channel.broadcast({"type": "log_entry", "session_id": session_id, "entry": authoritative})
+                managed.last_user_prompt = content_text(content)
+                managed.enter_running()
+                await self._host.meta_store.update_status(session_id, "running")
+                accepted = {"entry": authoritative}
+            if uncertain is not None:
+                raise uncertain
+            return accepted
 
     async def send_wakeup_message(
         self,
@@ -265,29 +259,29 @@ class SessionQueueOps:
             if existing is not None:
                 return InputReceipt(message_uuid=str(existing.get("uuid") or ""), accepted_by_engine=True, queued=False)
 
-            accepted = self._host._unrecorded_wakeups.get(session_id, {}).get(client_key)
-            if accepted:
+            unrecorded = self._host._unrecorded_inputs.get(session_id, {})
+            if client_key in unrecorded:
+                accepted = unrecorded[client_key]
+                if accepted is None:
+                    raise UnrecordedMessageError(client_key)
                 return InputReceipt(message_uuid=accepted.cli_uuid, accepted_by_engine=True)
-            if managed.status == "running" or managed.attention() or await self._host.active_inputs(session_id):
-                return InputReceipt(message_uuid="", accepted_by_engine=False)
 
             cli_uuid = str(uuid4())
-            queued = InFlightInput(entry=user_entry, cli_uuid=cli_uuid, client_key=client_key, wakeup=True)
+            queued = QueuedMessage(entry=user_entry, cli_uuid=cli_uuid, content=content, client_key=client_key)
             receipt = await managed.handle.send_message(content, message_uuid=cli_uuid)
             managed.sent_message_entries[cli_uuid] = queued.id
-            if receipt.message_uuid == cli_uuid and receipt.accepted_by_engine and not receipt.queued:
+            if receipt.accepted_by_engine and managed.status != "running":
                 managed.last_user_prompt = content
                 managed.enter_running()
                 await self._host._event_loop.record_accepted_input(managed, queued)
                 try:
-                    await self._host.persist_status(session_id, "running")
+                    await self._host.meta_store.update_status(session_id, "running")
                 except SQLAlchemyError, OSError:
                     logger.exception("已接纳唤醒的会话状态写入失败 session_id=%s", session_id)
                 return receipt
 
-            managed.awaiting_receipts[cli_uuid] = queued
-            managed.enter_running()
-            await self._host.persist_status(session_id, "running")
+            managed.queued_messages.append(queued)
+            managed.channel.broadcast({"type": "queued_message", "op": "upsert", "message": queued.to_payload()})
             return InputReceipt(message_uuid=cli_uuid, accepted_by_engine=False, queued=True)
 
     async def answer_user_question(self, session_id: str, question_id: str, answers: dict[str, str]) -> None:
@@ -305,17 +299,30 @@ class SessionQueueOps:
         session_id: str,
         approval_id: str,
         resolution: ApprovalResolution,
-    ) -> Literal["accepted"]:
+    ) -> Literal["accepted", "rule_saved"]:
         managed = self._host.sessions.get(session_id)
         if managed is None:
             raise FileNotFoundError(f"session {session_id} is not active")
         pending = managed.pending_approvals.get(approval_id)
         if pending is None:
             raise FileNotFoundError(f"pending approval {approval_id} not found")
-        if pending.decision_future.done():
+        if pending.submitting or pending.decision_future.done():
             raise FileNotFoundError(f"approval {approval_id} was already resolved")
-        if resolution.decision == "allow_session":
-            managed.session_allowed_rules.add(pending.request.grant_key)
+        pending.submitting = True
+        rule_key = approval_rule_key(pending.request.category, pending.request.tool_name)
+        try:
+            if resolution.decision == "allow_always":
+                await self._host._lifecycle.persist_always_allowed_rule(rule_key)
+                if pending.decision_future.done():
+                    return "rule_saved"
+        except (SQLAlchemyError, OSError, ValueError, RuntimeError) as exc:
+            if not pending.decision_future.done():
+                pending.decision_future.set_exception(exc)
+            raise
+        finally:
+            pending.submitting = False
+        if resolution.decision in ("allow_session", "allow_always"):
+            managed.session_allowed_rules.add(rule_key)
         pending.decision_future.set_result(resolution)
         managed.channel.broadcast(
             {
@@ -327,129 +334,159 @@ class SessionQueueOps:
         )
         return "accepted"
 
-    async def reconcile_inputs(self, session_id: str | None, *, owner: ManagedSession | None = None) -> None:
-        """Only a confirmed input enters the log. A transport write alone is ambiguous."""
-        managed = owner or (self._host.sessions.get(session_id) if session_id else None)
-        rows = await self._host.inputs.unsettled(session_id)
-        if managed and managed.accepted_pending_log:
-            # Both flush and reconciliation assign seqs in receipt order, even for reverse send-now.
-            order = {cmd: i for i, cmd in enumerate(managed.accepted_pending_log)}
-            rows.sort(key=lambda item: order.get(item[0].command_id or "", len(order)))
-        for row, recorded in rows:
-            sid, command = row.session_id, row.command_id
-            assert command
-            # Another handle can already be delivering under the same session ID during teardown.
-            if owner is not None and command not in owner.sent_message_entries:
-                continue
-            if not recorded and (
-                self._host.input_accepted(row, owner=managed) or await self._host.inputs.has_task_receipt(row)
-            ):
-                recorded, _ = await self._host.event_log_store.append_user_entry(
-                    sid, row.entry, client_key=row.client_key
+    async def withdraw_queued_message(
+        self,
+        session_id: str,
+        message_id: str,
+        intent: WithdrawalIntent,
+    ) -> tuple[WithdrawalOutcome, QueuedMessage | None]:
+        managed = self._host.sessions.get(session_id)
+        messages = managed.queued_messages if managed else self._host._pending_messages.get(session_id, [])
+        queued = next((item for item in messages if item.id == message_id and not item.withdrawn), None)
+        if queued is None:
+            raise QueuedMessageNotFoundError(message_id)
+        if queued.withdrawing:
+            raise QueuedMessageWithdrawalPendingError(message_id)
+
+        queued.withdrawal = intent
+        if queued.state == "queued":
+            if managed is None:
+                raise QueuedMessageNotFoundError(message_id)
+            if not managed.handle.capabilities.supports_queue_withdrawal:
+                queued.withdrawal = None
+                raise CapabilityUnsupportedError("queue_withdrawal", engine_kind=managed.engine_kind)
+            queued.withdrawing = True
+            try:
+                cancelled = await managed.handle.cancel_queued_message(queued.cli_uuid)
+            finally:
+                queued.withdrawing = False
+            if not cancelled:
+                return "accepted", None
+            if queued.withdrawn:
+                return "withdrawn", queued
+
+        queued.withdrawn = True
+        if queued in messages:
+            messages.remove(queued)
+        channel = managed.channel if managed else self._host._pending_channels.get(session_id)
+        if channel is not None:
+            channel.broadcast(
+                {
+                    "type": "queued_message",
+                    "op": "remove",
+                    "id": queued.id,
+                    "withdrawn": True,
+                    "message": queued.to_payload() if intent == "edit" else None,
+                }
+            )
+        self._host._notify_wakeup_release(session_id, queued)
+        return "withdrawn", queued
+
+    async def resend_queued_message(
+        self,
+        session_id: str,
+        message_id: str,
+        *,
+        meta: SessionMeta,
+        locale: str = DEFAULT_LOCALE,
+    ) -> QueuedMessage:
+        if not any(item["id"] == message_id for item in self._host.get_queued_messages_snapshot(session_id)):
+            raise QueuedMessageNotFoundError(message_id)
+        managed = await self._host._lifecycle.ensure_resident(session_id, meta=meta, locale=locale)
+        async with managed.send_lock:
+            queued = managed.find_queued_message(message_id=message_id)
+            if queued is None or queued.withdrawn:
+                raise QueuedMessageNotFoundError(message_id)
+            if queued.state == "queued":
+                return queued
+            recorded = queued.client_key and await self._host.event_log_store.find_by_client_key(
+                session_id, queued.client_key
+            )
+            if not recorded and queued.client_key and queued.client_key.startswith(WAKEUP_CLIENT_KEY_PREFIX):
+                delivery_id = queued.client_key.removeprefix(WAKEUP_CLIENT_KEY_PREFIX)
+                recorded = await self._host.event_log_store.find_by_client_key(
+                    session_id, wakeup_presentation_client_key(delivery_id)
                 )
-                self._host.broadcast_external_entry(sid, recorded)
-            if recorded and recorded.get("uuid") == row.id:
-                await self._host.clear_recorded(sid, command, row.id, managed)
-            else:
-                await self._host.inputs.settle(sid, command, "unknown")
-                if managed:
-                    managed.accepted_pending_log.pop(command, None)
-        if session_id:
-            await self._host.publish_queue(session_id)
+            if recorded:
+                managed.queued_messages.remove(queued)
+                managed.channel.broadcast({"type": "queued_message", "op": "remove", "id": queued.id})
+                raise QueuedMessageNotFoundError(message_id)
+            await self.redeliver(managed, queued)
+            return queued
+
+    async def redeliver(
+        self, managed: ManagedSession, queued: QueuedMessage, *, priority: Literal["now"] | None = None
+    ) -> None:
+        managed.sent_message_entries[queued.cli_uuid] = queued.id
+        queued.state = "queued"
+        try:
+            await managed.handle.send_message(queued.content, message_uuid=queued.cli_uuid, priority=priority)
+        except EngineInputNotSentError:
+            managed.sent_message_entries.pop(queued.cli_uuid, None)
+            queued.state = "unsent"
+            self._host._notify_wakeup_release(managed.session_id, queued)
+            raise
+        finally:
+            managed.channel.broadcast({"type": "queued_message", "op": "upsert", "message": queued.to_payload()})
+
+    def confirm_send_now_withdrawal(self, managed: ManagedSession, queued: QueuedMessage) -> None:
+        managed.sent_message_entries.pop(queued.cli_uuid, None)
+        queued.cli_uuid = str(uuid4())
+        queued.state = "unsent"
+        queued.withdrawal = None
+        sid = managed.session_id
+        resident = self._host.sessions.get(sid)
+        if resident is not managed:
+            messages = resident.queued_messages if resident else self._host._pending_messages.setdefault(sid, [])
+            messages.append(queued)
+            unknown = self._host._unrecorded_inputs.get(sid, {})
+            if queued.client_key is not None and unknown.get(queued.client_key) is None:
+                unknown.pop(queued.client_key, None)
+                if not unknown:
+                    self._host._unrecorded_inputs.pop(sid, None)
+        channel = resident.channel if resident else self._host._pending_channels.get(sid)
+        if channel is not None:
+            channel.broadcast({"type": "queued_message", "op": "upsert", "message": queued.to_payload()})
 
     async def send_queued_message_now(
-        self, meta: SessionMeta, mid: str, revision: int | None, locale: str
-    ) -> DeliveryOutcome | Literal["next"]:
-        sid = meta.id
-        row = next((item for item in await self._host.inputs.pending(sid) if item.id == mid), None)
-        if row is None or row.state != "queued" or (revision is not None and row.revision != revision):
-            raise QueuedMessageNotFoundError(mid)
-        managed = await self._host._lifecycle.ensure_resident(sid, meta=meta, locale=locale)
-        async with managed.send_lock:
-            if (
-                managed.attention()
-                or managed.interrupt_requested
-                or (managed.status == "running" and not managed.handle.capabilities.supports_steer)
-            ):
-                await self._host.inputs.change(sid, mid, position=0, revision=row.revision)
-                await self._host.publish_queue(sid)
-                return "next"
-            return await self.deliver(managed, row, steer=managed.status == "running")
-
-    async def pump(self, managed: ManagedSession) -> None:
-        """Called with send_lock held, after a turn or the last outstanding interaction."""
-        sid = managed.session_id
-        while self._host.sessions.get(sid) is managed and not self._host.streams_stopped.is_set():
-            if managed.status == "running" or managed.attention():
-                return
-            rows = await self._host.active_inputs(sid)
-            if not rows or any(row.state != "queued" for row in rows):
-                return
-            try:
-                await self.deliver(managed, rows[0], steer=False)
-            except QueuedMessageNotFoundError:
-                # An edit or deletion won the claim. Read the new head under the same send lock.
-                continue
-            return
-
-    async def deliver(self, managed: ManagedSession, row: SessionInput, *, steer: bool) -> DeliveryOutcome:
-        sid = managed.session_id
-        if self._host.sessions.get(sid) is not managed:
-            raise QueuedMessageNotFoundError(row.id)
-        blocks = row.entry["content"]
-        content = blocks[0]["text"] if len(blocks) == 1 and blocks[0]["type"] == "text" else blocks
-        command = await self._host.inputs.claim(row)
-        if not command:
-            raise QueuedMessageNotFoundError(row.id)
+        self,
+        session_id: str,
+        message_id: str,
+        *,
+        before_deliver: Callable[[], Awaitable[SessionMeta]] | None = None,
+    ) -> SendNowOutcome:
+        managed = self._host.sessions.get(session_id)
+        if managed is None:
+            raise QueuedMessageNotFoundError(message_id)
+        queued = managed.find_queued_message(message_id=message_id)
+        if queued is None or queued.withdrawn:
+            raise QueuedMessageNotFoundError(message_id)
+        if before_deliver is not None:
+            await before_deliver()
+        if self._host.sessions.get(session_id) is not managed or queued not in managed.queued_messages:
+            raise QueuedMessageNotFoundError(message_id)
+        if queued.withdrawing:
+            raise QueuedMessageWithdrawalPendingError(message_id)
+        if queued.state == "queued" and not managed.handle.capabilities.supports_queue_withdrawal:
+            raise CapabilityUnsupportedError("queue_withdrawal", engine_kind=managed.engine_kind)
+        queued.withdrawal = "send_now"
+        queued.withdrawing = True
         try:
-            await self._host.publish_queue(sid)
-        except BaseException:
-            # No call to the engine yet, including when the caller cancelled the snapshot read.
-            await settle_transaction(self._host.inputs.settle(sid, command, "queued"))
-            raise
-        if managed.attention() or self._host.streams_stopped.is_set():
-            await settle_transaction(self._host.inputs.settle(sid, command, "queued"))
-            await self._host.publish_queue(sid)
-            return "queued"
-
-        msg = InFlightInput(row.entry, command, row.client_key)
-        managed.awaiting_receipts[command] = msg
-        managed.sent_message_entries[command] = row.id
-        # A tool started by an earlier turn must never confirm an interjection.
-        if not steer:
-            managed.permissions.active_input_command = command
-        try:
-            receipt = await managed.handle.send_message(
-                content, message_uuid=command, priority="now" if steer else None
-            )
-        except EngineInputNotSentError:
-            managed.awaiting_receipts.pop(command, None)
-            managed.sent_message_entries.pop(command, None)
-            if not steer:
-                managed.permissions.active_input_command = None
-            await self._host.inputs.settle(sid, command, "queued")
-            await self._host.publish_queue(sid)
-            return "queued"
-        except BaseException as exc:
-            if not steer:
-                # A later turn's tools cannot confirm this uncertain delivery.
-                managed.permissions.active_input_command = None
-            await self._host.inputs.settle(sid, command, "unknown")
-            await self._host.publish_queue(sid)
-            if not isinstance(exc, Exception):
-                raise
-            logger.warning("无法确认引擎是否接纳消息 session_id=%s", sid)
-            return "unknown"
-        if not steer:
-            managed.last_user_prompt = content_text(content)
-            managed.enter_running()
-        # A synchronous receipt may be the only proof of acceptance. Record it before any status write.
-        if receipt.message_uuid == command and receipt.accepted_by_engine and not receipt.queued:
-            await self._host._event_loop.record_accepted_input(managed, msg)
-        if not steer:
-            await self._host.persist_status(sid, "running", resumed=True)
-            managed.channel.broadcast({"type": "runtime_status", "session_id": sid, "status": "running"})
-        return "sent"
+            cancelled = queued.state == "unsent" or await managed.handle.cancel_queued_message(queued.cli_uuid)
+            async with managed.send_lock:
+                if queued not in managed.queued_messages:
+                    return "accepted"
+                if queued.state == "queued":
+                    if not cancelled:
+                        return "accepted"
+                    self.confirm_send_now_withdrawal(managed, queued)
+                if self._host.sessions.get(session_id) is not managed:
+                    raise EngineInputNotSentError("Engine disconnected before redelivery")
+                queued.withdrawal = None
+                await self.redeliver(managed, queued, priority="now")
+            return "sent"
+        finally:
+            queued.withdrawing = False
 
     async def interrupt_session(self, session_id: str) -> SessionStatus:
         managed = self._host.sessions.get(session_id)
@@ -464,15 +501,6 @@ class SessionQueueOps:
             managed.interrupt_requested = True
             try:
                 await managed.handle.interrupt()
-                for pending in list(managed.pending_approvals.values()):
-                    if (
-                        pending.request.loopback
-                        and not pending.request.delegated_session_id
-                        and not pending.decision_future.done()
-                    ):
-                        await self.respond_approval(
-                            session_id, pending.approval_id, ApprovalResolution(decision="deny")
-                        )
             except BaseException:
                 managed.interrupt_requested = False
                 raise

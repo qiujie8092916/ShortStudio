@@ -1,11 +1,12 @@
-"""删除一集：移进项目回收站，按删除内容确认（ADR 0004、ADR 0024）。
+"""删除一集：移进项目回收站，按删除内容确认（ADR 0096、ADR 0107）。
 
 删除前先预览这一集要删除的内容（:class:`EpisodeDeletionImpact`），服务端成文确认文本
 （:func:`render_episode_deletion_text`），Web 确认框只呈现这份文本。创作者确认后带上预览的 ``revision`` 重新调用；
 锁内复核出的清单与预览不一致时退回确认，不写入。
 
-- 删除或恢复一集都不回退整本的续切位置。
-- 集原文、正式脚本、条目媒体与版本历史、宫格联合图、配音字幕呈现、剪辑时间线与导出文件
+- 切出集删除后，它的原文范围变回未切分的原文：删的是按源文位置最后一个切出集时，接续规划的起点随之回退；
+  删的是中间一集时留下空段，一键规划不回填空段。
+- 集原文、正式脚本、脚本规划与草稿、条目媒体与版本历史、宫格联合图、配音字幕呈现、剪辑时间线与成片
   一起成为一条删除记录（:func:`episode_content`），恢复见 :mod:`lib.episode.episode_trash`。
   集 ID 不回收，历史最高号不回退；任务与调用记录作为历史保留。
 
@@ -35,18 +36,23 @@ from lib.episode.episode_ids import (
     episode_ids_in_names,
     item_id_episode,
 )
+from lib.episode.episode_ledger import parse_positive_episode_num
 from lib.episode.episode_management import EpisodeManagementError
-from lib.episode.episode_paths import episode_source_path
-from lib.episode.episode_sources import SourceOrigin, episode_source_origin
-from lib.episode.source_text import parse_positive_episode_num
-from lib.infra.json_io import load_json_or_none
+from lib.episode.episode_paths import episode_drafts_dir, episode_source_path
+from lib.episode.episode_sources import (
+    SourceOrigin,
+    cut_episode_placements,
+    discover_sources,
+    episode_source_origin,
+    source_snapshot_path,
+    sync_source_snapshots,
+    whole_source_files,
+)
 from lib.infra.text_metrics import count_reading_units, reading_unit_noun
 from lib.material.project_media import list_unversioned_media_locators
 from lib.material.storage import MediaLocator
 from lib.project import project_trash
-from lib.script.formal_script import ForeignFormalScriptError, formal_script_filename
-from lib.script.script_editor import ScriptEditError, resolve_items
-from lib.script.script_models import get_generated_assets
+from lib.script.script_review import ForeignFormalScriptError, formal_script_filename, formal_script_overwrite
 
 if TYPE_CHECKING:
     from lib.project.project_manager import ProjectManager
@@ -75,26 +81,33 @@ class EpisodeDeletionImpact:
     origin: str
     source_units: int
     has_script: bool
+    has_script_plan: bool
     storyboard_count: int
     video_count: int
     narration_audio_count: int
     end_frame_count: int
     grid_count: int
     edit_timeline_count: int
-    final_cut_count: int  # 兼容原字段名，统计所有格式的导出文件。
-    source_revision: str | None
+    final_cut_count: int
+    cut_before: int | None
+    cut_after: int | None
+    placed: bool
 
     @property
     def has_products(self) -> bool:
-        return self.has_script or any(
-            (
-                self.storyboard_count,
-                self.video_count,
-                self.narration_audio_count,
-                self.end_frame_count,
-                self.grid_count,
-                self.edit_timeline_count,
-                self.final_cut_count,
+        return (
+            self.has_script
+            or self.has_script_plan
+            or any(
+                (
+                    self.storyboard_count,
+                    self.video_count,
+                    self.narration_audio_count,
+                    self.end_frame_count,
+                    self.grid_count,
+                    self.edit_timeline_count,
+                    self.final_cut_count,
+                )
             )
         )
 
@@ -146,33 +159,13 @@ def _script_path(project_dir: Path, project: Mapping[str, Any], episode: int) ->
     return path if path.is_file() else None
 
 
-def _script_media_counts(path: Path | None) -> dict[str, int]:
-    """只统计本集可识别条目的在用媒体，损坏脚本仍可整体移入回收站。"""
-    script = load_json_or_none(path) if path is not None else None
-    if not isinstance(script, dict):
-        return {}
-    try:
-        items, id_field, _ = resolve_items(script)
-    except ScriptEditError:
-        return {}
-    counts = {"storyboard_image": 0, "video_clip": 0, "narration_audio": 0, "end_frame_image": 0}
-    for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get(id_field), str) or not item[id_field]:
-            continue
-        assets = get_generated_assets(item)
-        for media_field in ("storyboard_image", "video_clip", "narration_audio"):
-            counts[media_field] += bool(assets.get(media_field))
-        counts["end_frame_image"] += bool(item.get("end_frame_image"))
-    return counts
-
-
-def _count_exports(directory: Path) -> int:
+def _count_files(directory: Path, *, skip_suffix: str | None = None) -> int:
     if not directory.is_dir() or directory.is_symlink():
         return 0
     return sum(
         1
         for path in directory.rglob("*")
-        if path.is_file() and not path.name.startswith(".") and not path.name.endswith(".render.json")
+        if path.is_file() and not path.name.startswith(".") and not (skip_suffix and path.name.endswith(skip_suffix))
     )
 
 
@@ -191,8 +184,6 @@ def _grid_records(project_dir: Path, episode: int) -> list[str]:
 
 def episode_deletion_impact(project_dir: Path, project: Mapping[str, Any], episode: int) -> EpisodeDeletionImpact:
     """删除这一集会丢失的内容。"""
-    from lib.edit_timeline.store import timeline_ids_in
-
     entry = _ledger_entry(project, episode)
     origin = episode_source_origin(entry)
     source_units = 0
@@ -202,22 +193,36 @@ def episode_deletion_impact(project_dir: Path, project: Mapping[str, Any], episo
         except OSError, UnicodeDecodeError:
             text = ""
         source_units = count_reading_units(text, _language(project))
-    script = _script_path(project_dir, project, episode)
-    counts = _script_media_counts(script)
-    timeline_dir = project_dir / "edit_timelines" / f"episode_{episode}"
+    cut_before = cut_after = None
+    placed = False
+    if origin is SourceOrigin.WHOLE_SOURCE:
+        placements = cut_episode_placements(project, discover_sources(project_dir, project))
+        own = placements.get(episode)
+        if own is not None:
+            placed = True
+            ordered = sorted(placements.values(), key=lambda p: p.position)
+            index = ordered.index(own)
+            cut_before = ordered[index - 1].episode if index > 0 else None
+            cut_after = ordered[index + 1].episode if index + 1 < len(ordered) else None
+    overwrite = formal_script_overwrite(project_dir, project, episode)
+    counts = overwrite.to_dict() if overwrite is not None else {}
+    drafts = episode_drafts_dir(project_dir, episode)
     return EpisodeDeletionImpact(
         episode=episode,
         origin=origin.value,
         source_units=source_units,
-        has_script=script is not None,
-        storyboard_count=counts.get("storyboard_image", 0),
-        video_count=counts.get("video_clip", 0),
-        narration_audio_count=counts.get("narration_audio", 0),
-        end_frame_count=counts.get("end_frame_image", 0),
+        has_script=_script_path(project_dir, project, episode) is not None,
+        has_script_plan=_count_files(drafts) > 0,
+        storyboard_count=int(counts.get("storyboard_count") or 0),
+        video_count=int(counts.get("video_count") or 0),
+        narration_audio_count=int(counts.get("narration_audio_count") or 0),
+        end_frame_count=int(counts.get("end_frame_count") or 0),
         grid_count=len(_grid_records(project_dir, episode)),
-        edit_timeline_count=0 if timeline_dir.is_symlink() else len(timeline_ids_in(timeline_dir)),
-        final_cut_count=_count_exports(project_dir / "renders" / f"episode_{episode}"),
-        source_revision=entry.get("source_revision"),
+        edit_timeline_count=_count_files(project_dir / "edit_timelines" / f"episode_{episode}"),
+        final_cut_count=_count_files(project_dir / "renders" / f"episode_{episode}", skip_suffix=".render.json"),
+        cut_before=cut_before,
+        cut_after=cut_after,
+        placed=placed,
     )
 
 
@@ -249,17 +254,10 @@ def episode_content(project_dir: Path, project: Mapping[str, Any], episode: int)
     if script_path is not None:
         files.append(script_path)
     leftovers.append(project_dir / "scripts" / f".episode_{episode}.json.lock")
-    from lib.edit_timeline.store import timeline_ids_in
-
-    dirs = [project_dir / "revisions" / "script" / str(episode)]
-    dirs.extend(
-        project_dir / "revisions" / "timeline" / timeline_id
-        for timeline_id in timeline_ids_in(project_dir / "edit_timelines" / f"episode_{episode}")
-    )
+    dirs = [episode_drafts_dir(project_dir, episode)]
     for name in _EPISODE_DIRS:
         dirs.append(project_dir / name / f"episode_{episode}")
-        if name != "edit_timelines":  # 删除期间仍持有该集的时间线目录锁
-            leftovers.append(project_dir / name / f".episode_{episode}.lock")
+        leftovers.append(project_dir / name / f".episode_{episode}.lock")
     for directory in dirs:
         for dirpath, _dirnames, filenames in os.walk(directory):
             for filename in sorted(filenames):
@@ -353,6 +351,7 @@ def delete_episode(
             media_locators=content.media_locators,
         )
         try:
+            sync_source_snapshots(project_dir, committed["project"], {})
             VersionManager(project_dir).detach_resources(
                 (resource_type, resource_id)
                 for resource_type, bucket in content.versions.items()
@@ -370,23 +369,16 @@ def delete_episode(
             raise
         for path in content.leftovers:
             with contextlib.suppress(OSError):
-                path.unlink()
+                path.unlink()  # hard-delete: infra -- 这一集的锁文件，内容都已移进项目回收站
         for directory in content.dirs:
             _remove_empty_dirs(directory)
 
     formal_paths = [
         VersionManager(project_dir).versions_file,
+        *(source_snapshot_path(project_dir, rel) for rel in whole_source_files(project)),
     ]
-    from lib.edit_timeline.store import EditTimelineStore
-
-    # 与单条删除保持集 → 时间线 → 项目顺序。入队先固定引用再提交任务，不能只靠队列预检。
-    timelines = EditTimelineStore(pm, project_name)
     try:
-        with timelines.locked_episode(episode), contextlib.ExitStack() as locks:
-            for timeline_id in timelines.timeline_ids(episode):
-                if locks.enter_context(timelines.locked_render_pins(timeline_id)):
-                    raise EpisodeManagementError("tasks_active", "本集仍有渲染任务")
-            pm.update_project(project_name, _mutate, on_commit=_on_commit, formal_paths=formal_paths)
+        pm.update_project(project_name, _mutate, on_commit=_on_commit, formal_paths=formal_paths)
     except _StaleConfirmation as exc:
         return EpisodeDeletionConfirmationRequired(impact=exc.impact)
     result_impact: EpisodeDeletionImpact = committed["impact"]
@@ -397,7 +389,7 @@ def delete_episode(
 def _remove_empty_dirs(directory: Path) -> None:
     for dirpath, _dirnames, _filenames in os.walk(directory, topdown=False):
         with contextlib.suppress(OSError):
-            os.rmdir(dirpath)
+            os.rmdir(dirpath)  # hard-delete: derived -- 文件都已移进项目回收站，只剩空目录
 
 
 def _versioned_resources(project_dir: Path, episode: int, grid_ids: Iterable[str]) -> list[tuple[str, str]]:
@@ -441,13 +433,15 @@ _LOSS_COUNTS: tuple[tuple[str, str], ...] = (
 def render_episode_loss_items(
     impact: Mapping[str, Any], project: Mapping[str, Any], translate: Callable[..., str]
 ) -> list[str]:
-    """丢失清单的逐项文本：自带原文、正式脚本与各类产物的计数；计数为 0 的项不出现。"""
+    """丢失清单的逐项文本：自带原文、正式脚本、脚本规划与各类产物的计数；计数为 0 的项不出现。"""
     items: list[str] = []
     if impact["origin"] == SourceOrigin.OWN.value:
         unit = "words" if reading_unit_noun(_language(project)) == "词" else "chars"
         items.append(translate(f"episode_delete_loss_source_{unit}", count=impact["source_units"]))
     if impact["has_script"]:
         items.append(translate("episode_delete_loss_script"))
+    if impact["has_script_plan"]:
+        items.append(translate("episode_delete_loss_script_plan"))
     items.extend(translate(key, count=count) for field, key in _LOSS_COUNTS if (count := int(impact[field] or 0)))
     return items
 
@@ -474,6 +468,14 @@ def render_episode_deletion_text(
             lines.append(translate("episode_delete_history"))
         no_source = data["origin"] == SourceOrigin.NONE.value
         lines.append(translate("episode_delete_restore_no_source" if no_source else "episode_delete_restore"))
+    if data["origin"] == SourceOrigin.WHOLE_SOURCE.value and data["placed"]:
+        before, after = data["cut_before"], data["cut_after"]
+        if after is None:
+            lines.append(translate("episode_delete_cut_tail"))
+        elif before is None:
+            lines.append(translate("episode_delete_cut_gap_first", after=name(after)))
+        else:
+            lines.append(translate("episode_delete_cut_gap_between", before=name(before), after=name(after)))
     return "\n".join(lines) if not data["recoverable"] else "".join(lines)
 
 

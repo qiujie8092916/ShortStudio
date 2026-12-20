@@ -23,4 +23,5 @@ MESSAGES = {
     "event_label_project_settings": "Project settings",
     "event_label_overview": "Project overview",
     "event_label_episode": "Episode (id={episode})",
+    "event_label_script_plan": "Script plan for episode (id={episode})",
 }

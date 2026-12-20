@@ -29,6 +29,21 @@ describe("UsageRecordsSection filters", () => {
     await i18n.changeLanguage("zh");
   });
 
+  it("loads only summary data on the studio analytics tab", async () => {
+    renderUsageRecordsSection("panel=stats&u_project=one&u_range=7d&u_media=image", "stats");
+    await waitFor(() => expect(useUsageRecordsStore.getState().summary).not.toBeNull());
+    expect(API.getUsageRecords).not.toHaveBeenCalled();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(vi.mocked(API.getUsageSummary).mock.calls[0][0]).toMatchObject({projectName:"one",mediaType:"image"});
+  });
+
+  it("lists actual calls, including pending ones, in one paginated request", async () => {
+    renderUsageRecordsSection("", "records");
+    await waitFor(() => expect(useUsageRecordsStore.getState().records).toHaveLength(1));
+    expect(API.getUsageRecords).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(API.getUsageRecords).mock.calls[0][0]?.statuses).toContain("pending");
+  });
+
   it("sends a local-midnight since and the browser time zone in the real request", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date(2026, 2, 15, 8, 30));
@@ -46,7 +61,7 @@ describe("UsageRecordsSection filters", () => {
     await waitFor(() => expect(useUsageRecordsStore.getState().summary).not.toBeNull());
     vi.mocked(API.getUsageSummary).mockRejectedValue(new Error("boom"));
 
-    await userEvent.click(screen.getByRole("button", { name: "7 天" }));
+    await userEvent.click(screen.getByRole("radio", { name: "7 天" }));
 
     expect(await screen.findByRole("status")).toHaveTextContent("加载失败");
     expect(useUsageRecordsStore.getState().summary).toBeNull();
@@ -69,7 +84,7 @@ describe("UsageRecordsSection filters", () => {
     );
     const seen = vi.mocked(API.getUsageRecords).mock.calls.length;
 
-    await userEvent.click(screen.getByRole("button", { name: "7 天" }));
+    await userEvent.click(screen.getByRole("radio", { name: "7 天" }));
 
     await waitFor(() =>
       expect(vi.mocked(API.getUsageRecords).mock.calls.length).toBeGreaterThan(seen),

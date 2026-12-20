@@ -114,7 +114,6 @@ function FetchModelsBody({
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [rows, setRows] = useState<Record<string, RowState>>({});
-  const [advanced, setAdvanced] = useState(false);
   const [adding, setAdding] = useState(false);
   const [picking, setPicking] = useState<FetchedProviderModel | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -237,7 +236,6 @@ function FetchModelsBody({
         model={model}
         row={row}
         media={media}
-        advanced={advanced}
         entryName={entryName}
         unpriced={unpriced}
         protocol={protocol}
@@ -347,9 +345,6 @@ function FetchModelsBody({
                     </Button>
                   );
                 })}
-                <Button variant="outline" size="sm" aria-pressed={advanced} onClick={() => setAdvanced(!advanced)}>
-                  {t("settings_subnav_advanced")}
-                </Button>
               </div>
             </div>
           )}
@@ -461,7 +456,6 @@ function FetchedRow({
   model,
   row,
   media,
-  advanced,
   entryName,
   unpriced,
   protocol,
@@ -474,7 +468,6 @@ function FetchedRow({
   model: FetchedProviderModel;
   row: RowState;
   media: MediaType;
-  advanced: boolean;
   entryName: string | undefined;
   unpriced: boolean;
   protocol: DiscoveryFormat | undefined;
@@ -501,7 +494,7 @@ function FetchedRow({
             }
           />
         </label>
-        {advanced && !model.recognized &&
+        {!model.recognized &&
           (row.binding ? (
             <Button
               variant="ghost"
@@ -524,7 +517,7 @@ function FetchedRow({
               {t("pm_fetch_match")}
             </Button>
           ))}
-        {advanced && protocol && row.endpoint !== null && (
+        {protocol && row.endpoint !== null && (
           <div className="w-56 shrink-0">
             <EndpointSelect
               compact

@@ -10,34 +10,30 @@ PERMISSION_MODES: tuple[PermissionMode, ...] = (
     "auto",
     "full-access",
 )
-DEFAULT_PERMISSION_MODE: PermissionMode = "auto"
+DEFAULT_PERMISSION_MODE: PermissionMode = "full-access"
 
 _PERMISSION_RANK: dict[PermissionMode, int] = {mode: idx for idx, mode in enumerate(PERMISSION_MODES)}
 
-ApprovalCategory = Literal[
-    "command", "file_read", "file_write", "mcp_elicitation", "generic", "read_only", "edit", "generate", "destructive"
-]
+ApprovalCategory = Literal["command", "file_read", "file_write", "mcp_elicitation", "generic"]
 APPROVAL_CATEGORIES: tuple[ApprovalCategory, ...] = (
     "command",
     "file_read",
     "file_write",
     "mcp_elicitation",
     "generic",
-    "read_only",
-    "edit",
-    "generate",
-    "destructive",
 )
 
 ApprovalDecision = Literal[
     "allow_once",
     "allow_session",
+    "allow_always",
     "deny",
     "deny_with_feedback",
 ]
 APPROVAL_DECISIONS: tuple[ApprovalDecision, ...] = (
     "allow_once",
     "allow_session",
+    "allow_always",
     "deny",
     "deny_with_feedback",
 )
@@ -77,10 +73,6 @@ def normalize_permission_mode(raw: str | None, *, default: PermissionMode = DEFA
     if cleaned not in _PERMISSION_RANK:
         raise InvalidPermissionModeError(cleaned)
     return cast(PermissionMode, cleaned)
-
-
-def permission_fallback_reason(requested: PermissionMode, effective: PermissionMode) -> str | None:
-    return "unsupported_mode" if requested != effective else None
 
 
 def resolve_effective_permission_mode(
@@ -130,7 +122,7 @@ def resolve_effective_permission_mode(
 
 
 def classify_tool_approval_category(tool_name: str) -> ApprovalCategory:
-    """Map an engine tool name into an engine approval category."""
+    """Map an engine tool name into one of the 5 unified approval categories."""
     lower = tool_name.strip().lower()
     if lower in {"bash", "shell", "exec", "command", "run_command", "terminal", "powershell"}:
         return "command"
@@ -155,6 +147,5 @@ __all__ = [
     "PermissionModeUnsupportedError",
     "classify_tool_approval_category",
     "normalize_permission_mode",
-    "permission_fallback_reason",
     "resolve_effective_permission_mode",
 ]

@@ -1,4 +1,4 @@
-"""剪映草稿产物的身份、落盘路径与生成依据（ADR 0007、ADR 0008）。
+"""剪映草稿产物的身份、落盘路径与生成依据（``docs/adr/0090``、``docs/adr/0095``）。
 
 产物身份是「集 + 剪辑时间线 + 旁白版本」。生成依据只收录草稿实际消费的内容：剪辑时间线的修订号与修订里
 参与渲染的部分、画幅，以及每个被引用视频单元作为素材层的呈现模型依据（其中已含视频版本、字幕草稿，
@@ -16,6 +16,7 @@ from lib.artifacts.rendered_artifact import timeline_renders_dir
 from lib.bgm.library import BgmSource
 from lib.edit_timeline.bgm import bgm_sources_input
 from lib.edit_timeline.model import EditTimelineContent, TimelineRevision
+from lib.edit_timeline.takes import take_version
 from lib.infra.content_digest import canonical_json_bytes, prefixed
 from lib.speech.narration_config import project_narration_delivery
 from lib.speech.narration_delivery import POST_PRODUCTION, USE_TTS
@@ -23,7 +24,7 @@ from lib.speech.speech_artifact_provenance import RenditionVariant
 from lib.speech.speech_composition import SpeechMode
 
 JIANYING_DRAFT_BASIS_KIND = "artifact-jianying-draft"
-JIANYING_DRAFT_BASIS_VERSION = 1
+JIANYING_DRAFT_BASIS_VERSION = 2
 
 type DraftNarration = Literal["without_narration", "with_narration"]
 """剪映草稿的旁白版本：带旁白版本多一条旁白轨，只对 TTS 配音项目开放。"""
@@ -99,6 +100,7 @@ def build_jianying_draft_basis(
     narration: DraftNarration,
     aspect_ratio: str,
     units: Sequence[DraftUnitBasis],
+    video_versions: Mapping[str, int],
     bgm_sources: Mapping[str, BgmSource] | None = None,
 ) -> ArtifactBasis:
     """``bgm_sources`` 是 BGM 轨所引用的 BGM；修订没有 BGM 时依据不含这一项，形态与没有 BGM 的草稿相同。"""
@@ -112,6 +114,16 @@ def build_jianying_draft_basis(
         "aspect_ratio": aspect_ratio,
         "units": {unit.unit_id: unit.to_input() for unit in units},
     }
+    active_unit_ids = {unit.unit_id for unit in units}
+    invalidated_trims = [
+        clip.id
+        for clip in revision.content.clips
+        if clip.unit_id in active_unit_ids
+        and clip.trim is not None
+        and (take_version(clip.take) if clip.take else video_versions.get(clip.unit_id)) != clip.trim.basis_version
+    ]
+    if invalidated_trims:
+        inputs["invalidated_trims"] = invalidated_trims
     if revision.content.bgm:
         inputs["bgm"] = bgm_sources_input(revision.content.bgm, bgm_sources or {})
     return ArtifactBasis.build(JIANYING_DRAFT_BASIS_KIND, kind_version=JIANYING_DRAFT_BASIS_VERSION, inputs=inputs)

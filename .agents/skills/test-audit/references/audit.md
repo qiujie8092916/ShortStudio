@@ -23,7 +23,13 @@ contract. Audit existing matches:
 
 ## Retention bar
 
-Apply the [retention bar](../SKILL.md#retention-bar). Keep source checks only as the cheapest independent guard of user-facing keys, bytes or paths. Reproduce baseline failures and repair the owner rather than deleting the test.
+- Keep independent public API, SDK, protocol, config, migration, storage,
+  security, platform, default, prompt-byte, generated cross-language, package,
+  release, architecture contracts. Keep observable ordering + credible regressions.
+- Source inspection valid when cheapest independent guard of user-facing key,
+  byte, path, and survives identifier-only refactoring.
+- Static/slow ≠ deletion reason. Baseline failure may be product bug:
+  reproduce + repair owner; never delete test for it.
 
 ## Candidate evidence
 
@@ -55,7 +61,7 @@ Apply the [retention bar](../SKILL.md#retention-bar). Keep source checks only as
   `pnpm deadcode:unused-files`, and `pnpm deadcode:exports` (all phases): removed
   tests orphan support files/exports that ordinary PR CI misses and main's
   `check-dependencies` catches.
-- Inspect `git diff --numstat`.
+- Inspect `git diff --numstat`; get final autoreview.
 - Report causes, removed categories/seams, retained false positives, proof/cost,
   production versus test/support LOC, PR state, follow-ups.
 - Commit/push/land only when authorized through native maintainer workflow.

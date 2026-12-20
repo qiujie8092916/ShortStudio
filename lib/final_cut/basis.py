@@ -29,11 +29,11 @@ from lib.artifacts.version_manager import (
     UnmanagedSnapshotPathError,
     VersionManager,
 )
-from lib.artifacts.version_media import VersionMedia, version_media
 from lib.artifacts.video_visual_provenance import resolve_video_aspect_ratio
 from lib.bgm.library import BgmSource
 from lib.edit_timeline.bgm import bgm_sources_input
 from lib.edit_timeline.model import BgmClip, EditClip, EditTimelineDocument, TimelineRevision
+from lib.edit_timeline.takes import take_file
 from lib.final_cut.render_plan import OutputProfile, output_profile_for_aspect_ratio
 from lib.jianying_draft.basis import DraftNarration, DraftUnitBasis, default_draft_narration
 from lib.project.resource_paths import resource_relative_path
@@ -109,7 +109,12 @@ def video_resource_type_for(script_kind: str) -> str:
 
 
 def output_profile_for_project(project: Mapping[str, Any], script_kind: str) -> OutputProfile:
-    return output_profile_for_aspect_ratio(resolve_video_aspect_ratio(project, video_resource_type_for(script_kind)))
+    ratio = resolve_video_aspect_ratio(project, video_resource_type_for(script_kind))
+    edge = project.get("cut_short_edge", 1080)
+    fps = project.get("cut_fps", 30)
+    return output_profile_for_aspect_ratio(
+        ratio, short_edge=edge if edge in (720, 1080) else 1080, fps=fps if fps in (24, 25, 30) else 30
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +131,18 @@ class CurrentVideo:
     content_digest: str
     snapshot: Path
     provider_audio: bool
-    media: VersionMedia | None = None
+
+
+def take_video(
+    project_dir: Path, episode: int, resource_type: str, key: str, digest: Callable[[str], str]
+) -> CurrentVideo | None:
+    unit, _, take = key.partition("::")
+    found = take_file(project_dir, episode, unit, take) if resource_type == "reference_videos" else None
+    if found is None:
+        return None
+    version, snapshot = found
+    path = snapshot.relative_to(project_dir).as_posix()
+    return CurrentVideo(resource_type, key, version, path, digest(path), snapshot, True)
 
 
 def current_video(
@@ -166,13 +182,22 @@ def current_video_from_history(
         content_digest=record.get(VERSION_CONTENT_DIGEST) or digest(snapshot.relative_to(project_dir).as_posix()),
         snapshot=snapshot,
         provider_audio=provider_audio_recorded(record),
-        media=version_media(record),
     )
 
 
 def provider_audio_recorded(record: Mapping[str, Any]) -> bool:
     """版本记录的供应商原声开关：只有明确记录为未生成原声才为 False，没有记录按带原声处理。"""
     return record.get("source") == MANUAL_UPLOAD_VERSION_SOURCE or record.get("execution_generate_audio") is not False
+
+
+def current_provider_audio(versions: VersionManager, resource_type: str, unit_id: str) -> bool:
+    """视频单元 current 版本的供应商原声开关；没有版本记录时按带原声处理。"""
+    info = versions.get_versions(resource_type, unit_id)
+    current = info["current_version"]
+    for record in info["versions"]:
+        if record.get("version") == current:
+            return provider_audio_recorded(record)
+    return True
 
 
 def version_snapshot(
@@ -241,9 +266,9 @@ def resolve_final_cut_inputs(
     for clip in revision.content.clips:
         if clip.unit_id not in script_unit_ids:
             continue
-        if clip.unit_id not in resolved:
-            resolved[clip.unit_id] = video_of(clip.unit_id)
-        video = resolved[clip.unit_id]
+        if clip.media_key not in resolved:
+            resolved[clip.media_key] = video_of(clip.media_key)
+        video = resolved[clip.media_key]
         if video is None:
             if clip.unit_id not in missing:
                 missing.append(clip.unit_id)
@@ -264,7 +289,7 @@ def resolve_final_cut_inputs(
 
 def _clip_input(item: ConsumedClip) -> dict[str, object]:
     clip = item.clip
-    trim = clip.trim
+    trim = clip.trim if clip.trim is not None and clip.trim.basis_version == item.video.version else None
     transition = clip.transition_to_next
     return {
         "unit_id": clip.unit_id,
@@ -277,6 +302,8 @@ def _clip_input(item: ConsumedClip) -> dict[str, object]:
         "trim": {"in_us": trim.in_us, "out_us": trim.out_us} if trim is not None else None,
         "source_volume": clip.source_volume,
         "hold_us": clip.hold_us,
+        **({"cues": [cue.model_dump() for cue in clip.cues]} if clip.cues else {}),
+        **({"caption": clip.caption} if clip.caption else {}),
         "transition_to_next": (
             {"type": transition.type.value, "duration_us": transition.duration_us} if transition is not None else None
         ),

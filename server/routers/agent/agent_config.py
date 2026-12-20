@@ -34,7 +34,6 @@ from lib.agent.cli_lifecycle import (
 from lib.agent.permissions import (
     InvalidPermissionModeError,
     PermissionMode,
-    permission_fallback_reason,
 )
 from lib.agent.protocols import (
     PROTOCOL_ROUTES,
@@ -186,26 +185,6 @@ class AgentDirectConnectionOptionResponse(BaseModel):
 class AgentModelOptionsResponse(BaseModel):
     direct_connections: list[AgentDirectConnectionOptionResponse]
     provider_groups: list[AgentProviderGroupResponse]
-    favorites: list[str] = Field(default_factory=list)
-
-
-MODEL_FAVORITES_SETTING_KEY = "agent_model_favorites"
-ModelFavoriteKey = Annotated[str, Field(min_length=1, max_length=300)]
-
-
-class AgentModelFavorites(BaseModel):
-    """模型选择器的收藏，键为 direct:<连接 ID> 或 provider:<供应商>:<模型>，按收藏顺序保存。"""
-
-    model_config = ConfigDict(extra="forbid")
-    favorites: list[ModelFavoriteKey] = Field(default_factory=list, max_length=100)
-
-
-async def _load_model_favorites(session: AsyncSession) -> list[str]:
-    raw = await SystemSettingRepository(session).get(MODEL_FAVORITES_SETTING_KEY)
-    try:
-        return AgentModelFavorites.model_validate_json(raw).favorites if raw else []
-    except ValueError:
-        return []
 
 
 @router.get("/model-options", response_model=AgentModelOptionsResponse)
@@ -267,19 +246,7 @@ async def get_agent_model_options(
             )
             for group in options.provider_groups
         ],
-        favorites=await _load_model_favorites(session),
     )
-
-
-@router.put("/model-favorites", response_model=AgentModelFavorites, dependencies=[Depends(reject_embedded_agent)])
-async def update_agent_model_favorites(
-    body: AgentModelFavorites,
-    session: AsyncSession = Depends(get_async_session),
-) -> AgentModelFavorites:
-    favorites = AgentModelFavorites(favorites=list(dict.fromkeys(body.favorites)))
-    await SystemSettingRepository(session).upsert(MODEL_FAVORITES_SETTING_KEY, favorites.model_dump_json())
-    await session.commit()
-    return favorites
 
 
 class AcpRegistryEntryResponse(BaseModel):
@@ -1018,7 +985,6 @@ class AgentSessionDefaultsResponse(BaseModel):
     model: str | None = None
     reasoning_effort: ReasoningEffort | None = None
     permission_mode: PermissionMode
-    permission_fallback_reason: str | None = None
     engine_kind: str | None = None
     capabilities: EngineCapabilities | None = None
     reasoning_efforts_known: bool
@@ -1059,7 +1025,6 @@ async def get_agent_session_defaults(
     engine_kind = config.engine_kind or (conn.engine_kind if conn is not None else "claude_code")
     driver = registry.get(engine_kind)
     capabilities = driver.capabilities if driver is not None else None
-    mode = capabilities.display_permission_mode(config.permission_mode) if capabilities else config.permission_mode
     return AgentSessionDefaultsResponse(
         source_kind=config.source_kind,
         connection_id=config.connection_id,
@@ -1069,8 +1034,9 @@ async def get_agent_session_defaults(
         wire_protocol=config.wire_protocol,
         model=config.model,
         reasoning_effort=config.reasoning_effort,
-        permission_mode=mode,
-        permission_fallback_reason=permission_fallback_reason(config.permission_mode, mode),
+        permission_mode=capabilities.display_permission_mode(config.permission_mode)
+        if capabilities
+        else config.permission_mode,
         engine_kind=engine_kind,
         capabilities=capabilities,
         reasoning_efforts_known=cap.reasoning_efforts_known,
@@ -1129,11 +1095,6 @@ async def update_agent_session_defaults(
     )
     driver = registry.get(engine_kind)
     capabilities = driver.capabilities if driver is not None else None
-    mode = (
-        capabilities.display_permission_mode(resolved.config.permission_mode)
-        if capabilities
-        else resolved.config.permission_mode
-    )
     return AgentSessionDefaultsResponse(
         source_kind=resolved.config.source_kind,
         connection_id=resolved.config.connection_id,
@@ -1143,8 +1104,9 @@ async def update_agent_session_defaults(
         wire_protocol=resolved.config.wire_protocol,
         model=resolved.config.model,
         reasoning_effort=resolved.config.reasoning_effort,
-        permission_mode=mode,
-        permission_fallback_reason=permission_fallback_reason(resolved.config.permission_mode, mode),
+        permission_mode=capabilities.display_permission_mode(resolved.config.permission_mode)
+        if capabilities
+        else resolved.config.permission_mode,
         engine_kind=engine_kind,
         capabilities=capabilities,
         reasoning_efforts_known=resolved.capability.reasoning_efforts_known,

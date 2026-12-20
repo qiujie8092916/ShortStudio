@@ -1,7 +1,6 @@
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { AgentFailureError, API } from "@/api";
-import { AgentConversation } from "@/components/copilot/AgentConversation";
 import { useAssistantStore } from "@/stores/assistant-store";
 import type {
   AcceptedMessageResponse,
@@ -60,7 +59,7 @@ function userEntry(seq: number, text: string): TimelineEntry {
 }
 
 function queuedMessage(id: string, text: string): QueuedMessage {
-  return { id, content: [{ type: "text", text }], timestamp: "2026-02-01T00:00:00Z", state: "queued", revision: 0 };
+  return { id, content: [{ type: "text", text }], timestamp: "2026-02-01T00:00:00Z", state: "queued" };
 }
 
 function mockIdleSession(entries: TimelineEntry[] = []) {
@@ -98,7 +97,7 @@ describe("useAssistantSession", () => {
       connection_id: null,
       model: null,
       reasoning_effort: null,
-      permission_mode: "auto",
+      permission_mode: "full-access",
       reasoning_efforts_known: false,
       allowed_reasoning_efforts: [],
       hide_reasoning_effort: false,
@@ -183,37 +182,6 @@ describe("useAssistantSession", () => {
     });
   });
 
-  it("未打开会话时重连也刷新侧栏，保留读取期间到达的审批", async () => {
-    const s = makeSession("s", "running");
-    const pending = createDeferred<{ sessions: SessionMeta[] }>();
-    vi.spyOn(API, "listAssistantSessions").mockResolvedValueOnce({ sessions: [s] }).mockReturnValueOnce(pending.promise);
-    await act(async () => { renderHook(() => useAssistantSession("demo", { selectSession: false })); });
-    act(() => useAssistantStore.getState().requestSessionResync("demo"));
-    act(() => useAssistantStore.getState().applySessionActivity({
-      project_name: "demo", session_id: "s", status: "running", attention: "approval", resumed: false,
-    }));
-    await act(async () => pending.resolve({ sessions: [s, { ...makeSession("other", "running"), attention: "question" }] }));
-    expect(useAssistantStore.getState().sessions.map((row) => row.attention)).toEqual(["approval", "question"]);
-    expect(useAssistantStore.getState().currentSessionId).toBeNull();
-  });
-
-  it("另一窗口新建会话触发的列表逆序返回时，不移除较新列表里的会话", async () => {
-    const first = createDeferred<{ sessions: SessionMeta[] }>();
-    const second = createDeferred<{ sessions: SessionMeta[] }>();
-    const s = makeSession("s", "running");
-    vi.spyOn(API, "listAssistantSessions").mockResolvedValueOnce({ sessions: [s] })
-      .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-    await act(async () => { renderHook(() => useAssistantSession("demo", { selectSession: false })); });
-    for (const id of ["a", "b"]) {
-      act(() => useAssistantStore.getState().applySessionActivity({
-        project_name: "demo", session_id: id, status: "running", attention: null, resumed: false,
-      }));
-    }
-    await act(async () => second.resolve({ sessions: [s, makeSession("a", "idle"), makeSession("b", "idle")] }));
-    await act(async () => first.resolve({ sessions: [s, makeSession("a", "idle")] }));
-    expect(useAssistantStore.getState().sessions.map((row) => row.id)).toEqual(["s", "a", "b"]);
-  });
-
   describe("queued messages", () => {
     async function openRunningWithQueue() {
       mockRunningSession();
@@ -228,69 +196,44 @@ describe("useAssistantSession", () => {
       return { ...hook, stream };
     }
 
-    it("syncs queue tray snapshots, upserts, and removals, and targets the displayed revision on edit", async () => {
+    it("syncs queue tray snapshots, upserts, and removals, and deduplicates edit-to-composer between HTTP and SSE", async () => {
       const { result, stream } = await openRunningWithQueue();
       act(() => {
         stream.emit("queue_upsert", { session_id: "session-1", message: queuedMessage("u-2", "再改第 4 镜") });
       });
       expect(useAssistantStore.getState().queuedMessages.map((m) => m.id)).toEqual(["u-1", "u-2"]);
 
-      const edit = vi.spyOn(API, "updateQueuedMessage").mockResolvedValue({ id: "u-1" });
-      const original = useAssistantStore.getState().queuedMessages[0];
-      const change = { text: "新稿", images: [] };
-      await act(async () => { await result.current.updateQueuedMessage(original, change); });
-      expect(edit).toHaveBeenCalledWith("demo", "session-1", original, change);
-      act(() => {
-        stream.emit("queue", { session_id: "session-1", messages: [queuedMessage("u-1", "新稿")] });
-        stream.emit("queue_remove", { session_id: "session-1", id: "u-1" });
+      vi.spyOn(API, "withdrawQueuedMessage").mockResolvedValue({
+        session_id: "session-1",
+        id: "u-1",
+        outcome: "withdrawn",
+        message: queuedMessage("u-1", "第 3 镜改成黄昏"),
       });
+      await act(async () => {
+        await result.current.withdrawQueuedMessage("u-1", "edit");
+      });
+      act(() => {
+        stream.emit("queue_remove", {
+          session_id: "session-1",
+          id: "u-1",
+          withdrawn: "edit",
+          message: queuedMessage("u-1", "第 3 镜改成黄昏"),
+        });
+        // Another page edits u-2 -> dropped from tray without touching this page's composer
+        stream.emit("queue_remove", {
+          session_id: "session-1",
+          id: "u-2",
+          withdrawn: "edit",
+          message: queuedMessage("u-2", "再改第 4 镜"),
+        });
+      });
+
+      expect(useAssistantStore.getState().composerAppends).toEqual([[{ type: "text", text: "第 3 镜改成黄昏" }]]);
       expect(useAssistantStore.getState().queuedMessages).toEqual([]);
     });
   });
 
   describe("sending messages and status ordering", () => {
-    it.each([
-      ["demo:session-1", true, "", ""],
-      ["demo:session-1", true, "后来追加", "后来追加"],
-      ["demo:session-1", false, "后来追加", "原稿\n后来追加"],
-      ["demo:draft", true, "后来追加", "后来追加"],
-    ] as const)("发送期间重开 %s，接纳=%s，追加=%s", async (key, accepted, extra, expected) => {
-      mockIdleSession();
-      vi.spyOn(API, "getAgentModelOptions").mockResolvedValue({ direct_connections: [], provider_groups: [], favorites: [] });
-      const pending = createDeferred<AcceptedMessageResponse>();
-      vi.spyOn(API, "sendAssistantMessage").mockReturnValue(pending.promise);
-      const { result } = renderHook(() => useAssistantSession("demo"));
-      await waitFor(() => expect(useAssistantStore.getState().currentSessionId).toBe("session-1"));
-      if (key === "demo:draft") act(() => result.current.createNewSession());
-      const conversation = (draftKey: string) => (
-        <AgentConversation
-          api={result.current}
-          draftKey={draftKey}
-          onNewSession={result.current.createNewSession}
-          prepareMessage={(text) => ({ content: text + "\n\n第 1 集", episodeId: 1 })}
-        />
-      );
-      const first = render(conversation(key));
-      const input = () => screen.getByRole("combobox", { name: "Agent 输入" });
-      fireEvent.change(input(), { target: { value: "原稿" } });
-      const reference = { kind: "episode", episode_id: 1 } as const;
-      act(() => useAssistantStore.getState().setComposerReference(key, reference));
-      fireEvent.keyDown(input(), { key: "Enter" });
-      first.unmount();
-      const panel = render(conversation(key));
-      if (extra) act(() => useAssistantStore.getState().setInput(extra));
-      const id = key === "demo:draft" ? "session-2" : "session-1";
-      await act(async () => {
-        if (accepted) pending.resolve({ session_id: id, status: "accepted", entry: null, queued_message: null });
-        else pending.reject(new Error("offline"));
-      });
-      expect(useAssistantStore.getState().currentSessionId).toBe(id);
-      panel.rerender(conversation(`demo:${id}`));
-      expect(input()).toHaveValue(expected);
-      expect(useAssistantStore.getState().composerDrafts[`demo:${id}`]?.reference).toEqual(expected ? reference : undefined);
-      expect(useAssistantStore.getState().composerDrafts["demo:draft"]).toBeUndefined();
-    });
-
     it("reuses idempotency key on retry after failure, mints fresh key for different content, and separates startup failures", async () => {
       mockIdleSession();
       const sendSpy = vi
@@ -600,8 +543,7 @@ describe("useAssistantSession", () => {
       });
       expect(rewriteSpy.mock.calls[1][5]).toBe(rewriteSpy.mock.calls[0][5]);
       expect(useAssistantStore.getState().currentSessionId).toBe("session-2");
-      expect(useAssistantStore.getState().sessions.map((s) => s.id)).toEqual(["session-2", "session-1", "session-3"]);
-      expect(useAssistantStore.getState().sessions[1].archived_readonly).toBe(true);
+      expect(useAssistantStore.getState().sessions.map((s) => s.id)).toEqual(["session-2", "session-3"]);
 
       // Delayed rewrite after switching away reconciles list without yanking current session
       const staleRewrite = createDeferred<AcceptedMessageResponse & { origin_session_id: string | null }>();

@@ -1,4 +1,4 @@
-"""统一外部图片 URL 供给服务与泛化外部取图租约生命周期（见 ADR 0028）。
+"""统一外部图片 URL 供给服务与泛化外部取图租约生命周期（见 ``docs/adr/0131``）。
 
 屏蔽对象存储直签、对象存储中转与实例公网单文件回源三种实现细节，同时服务于：
 - 供应商素材库入库（``ingest:``）
@@ -387,7 +387,7 @@ def _write_frozen_relay_file(relay_dir: Path, filename: str, data: bytes) -> Non
             os.fsync(handle.fileno())
         os.replace(tmp, target)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)  # hard-delete: infra -- 写入失败的公网回源临时文件
         raise
 
 
@@ -440,7 +440,7 @@ def _unlink_frozen_relay_file(relay_dir: Path, filename: str) -> bool:
         return True
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
         return False
-    target.unlink(missing_ok=True)
+    target.unlink(missing_ok=True)  # hard-delete: infra -- 外部取图租约到期后的受管回源副本
     return True
 
 
@@ -1010,7 +1010,7 @@ async def mark_lease_outcome(
 
 
 def lease_deletable_at(lease: ExternalImageLease, link: ProviderAssetLink | None = None) -> datetime:
-    """统一外部取图租约的最早可清理时间（见 ADR 0028）。"""
+    """统一外部取图租约的最早可清理时间（沿用 ADR 0111 / ADR 0131 保留口径）。"""
     return external_lease_deletable_at(lease, link)
 
 

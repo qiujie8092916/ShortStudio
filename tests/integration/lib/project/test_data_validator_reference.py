@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from lib.project.data_validator import DataValidator
+from lib.script.script_models import REFERENCE_UNIT_DURATION_RANGE
 
 
 def _write(dir: Path, path: str, data: dict) -> Path:
@@ -60,14 +61,15 @@ def _reference_project(*, with_assets: bool = True) -> dict:
 def test_validator_rejects_invalid_unit_duration(tmp_path: Path):
     project = _reference_project()
     script = _valid_reference_script()
-    script["video_units"][0]["duration_seconds"] = -1
+    script["video_units"][0]["duration_seconds"] = 9999
     _write(tmp_path, "project.json", project)
     _write(tmp_path, "scripts/episode_1.json", script)
 
     v = DataValidator()
     result = v.validate_project_tree(tmp_path)
     assert not result.valid
-    assert any("duration_seconds" in e for e in result.errors)
+    low, high = REFERENCE_UNIT_DURATION_RANGE
+    assert any(f"duration_seconds 必须是 {low}～{high}" in e for e in result.errors)
 
 
 def test_validator_rejects_duplicate_reference_video_unit_ids(tmp_path: Path):

@@ -1,14 +1,12 @@
-import { createContext } from "react";
+import { createContext, useCallback, useContext } from "react";
 
 export interface LeaveGuardOptions {
   scope?: string;
   dirty: boolean;
   saving?: boolean;
-  /** 无法单独保存的草稿传 null，离开时只可继续编辑或放弃。 */
-  save: (() => Promise<boolean>) | null;
+  save: () => Promise<boolean>;
   discard?: () => void;
   title?: string;
-  saveLabel?: string;
   allowNavigation?: (to: string) => boolean;
 }
 
@@ -26,6 +24,12 @@ export interface RegisteredLeaveGuardUnit extends LeaveGuardOptions {
 export interface LeaveGuardRegistry {
   register: (id: string, unit: RegisteredLeaveGuardUnit) => () => void;
   confirmLeave: (proceed: LeaveAction, options?: ConfirmLeaveOptions) => void;
+  hasUnsavedChanges: () => boolean;
 }
 
 export const LeaveGuardContext = createContext<LeaveGuardRegistry | null>(null);
+
+export function useHasUnsavedChanges(): () => boolean {
+  const registry = useContext(LeaveGuardContext);
+  return useCallback(() => registry?.hasUnsavedChanges() ?? false, [registry]);
+}

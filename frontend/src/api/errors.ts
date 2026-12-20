@@ -71,17 +71,15 @@ export interface ScriptEditProblem {
   location_status?: ItemLocationStatus;
   locations: SpeechAdmissionLocation[];
   reason: string;
-  action: string;
+  next_action: string;
 }
 
 export interface ScriptEditResult {
   success: boolean;
   script: string;
   episode: number | null;
-  before_revision: number;
-  revision: number;
-  changes?: import("./types").ScriptRevision[];
-  warnings?: { code?: string; key?: string; unit_id?: string; name?: string }[];
+  before_revision: string;
+  revision: string;
   affected_ids: string[];
   problems: ScriptEditProblem[];
 }
@@ -239,7 +237,7 @@ export function isScriptEditResult(value: unknown): value is ScriptEditResult {
   return (
     result.success === false
     && typeof result.script === "string"
-    && typeof result.revision === "number"
+    && typeof result.revision === "string"
     && Array.isArray(result.problems)
     && result.problems.length > 0
   );
@@ -324,7 +322,7 @@ function formatScriptEditResult(result: ScriptEditResult): string {
         position: problem.position,
         locations: problem.locations,
         reason: problem.reason,
-        action: problem.action,
+        action: problem.next_action,
       }));
     return formatSpeechAdmission({
       allowed: false,
@@ -345,4 +343,11 @@ function formatScriptEditResult(result: ScriptEditResult): string {
     commit_failed: "script_edit_commit_failed",
   }[first.code] ?? "script_edit_rejected";
   return i18n.t(`dashboard:${key}`);
+}
+
+export class ReadOnlyModeError extends Error {
+  constructor(method: string) {
+    super(`Blocked ${method} request: the workspace is in read-only demo mode`);
+    this.name = "ReadOnlyModeError";
+  }
 }

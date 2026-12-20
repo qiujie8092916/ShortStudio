@@ -36,7 +36,7 @@ from lib.generation.generation_queue import get_generation_queue
 from lib.generation.generation_queue_client import TaskSpec
 from lib.generation.video_request_facts import (
     VideoRequestFactsFailure,
-    storyboard_duration_failure,
+    end_frame_duration_failure,
 )
 from lib.infra.api_errors import BadRequestError, ConflictError, NotFoundError, UnprocessableError
 from lib.infra.async_thread import run_sync_transaction
@@ -44,12 +44,11 @@ from lib.infra.json_io import domain_error_on_value_error
 from lib.infra.path_safety import safe_exists, safe_join
 from lib.project.asset_derivatives import DERIVATIVE_TASK_TYPE, DerivativeSheetSource, resolve_derivative_sheet_source
 from lib.project.asset_types import ASSET_SPECS, resolve_asset_key, validate_asset_name
-from lib.project.project_change_hints import project_change_source
+from lib.project.project_change_hints import build_change_label, emit_project_change_batch, project_change_source
 from lib.project.project_manager import get_project_manager, is_reference_video_project
 from lib.script.script_editor import resolve_items
 from lib.script.script_models import get_generated_assets, is_pending_authoring
 from lib.script.script_skeleton import resolve_script_kind
-from lib.script.shot_models import shot_project
 from lib.script.storyboard_sequence import (
     EndFrameImageUnavailable,
     StoryboardImageUnavailable,
@@ -64,16 +63,11 @@ from server.http.auth import CurrentUser
 from server.http.i18n import Translator
 from server.routers._validators import require_audio_switch_supported, require_video_bucket_capability
 from server.services.admission.image_references import (
-    active_storyboard_ids,
     check_asset_image_limit,
-    check_storyboard_image_limit,
-    planned_previous_storyboard_id,
     reference_image_limit,
     require_i2i_external_image_supply_if_needed,
 )
 from server.services.admission.reference_admission import require_admitted_storyboard_references
-from server.services.assets.voice_samples import install_voice_sample
-from server.services.media.batch_submission import submit_web_task, submit_web_tasks
 from server.services.tasks.derivative_sheet_tasks import build_derivative_sheet_instruction
 from server.services.tasks.generation_context import AudioLaneRequest, resolve_generation_context
 from server.services.tasks.image_edit_tasks import (
@@ -101,15 +95,10 @@ def _resolve_request_artifact_episode(
         )
 
 
-class GenerateStoryboardRequest(BaseModel):
-    prompt: str
-    script_file: str
-
-
 class GenerateVideoRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    prompt: str
+    prompt: str | dict
     script_file: str
     duration_seconds: int | None = Field(default=None, gt=0)
     seed: int | None = None
@@ -133,96 +122,6 @@ class EditImageRequest(BaseModel):
     resource_id: str
     instruction: str
     script_file: str | None = None
-
-
-def _submission_message(result: dict, translate: Translator, submitted: str) -> str:
-    if result["deduped"]:
-        return translate("generation_task_existing")
-    if not result["success"]:
-        problem = result["generation_batch"].members[0].problem
-        return translate(problem.code if problem else "generation_enqueue_failed")
-    return submitted
-
-
-@router.post("/projects/{project_name}/generate/storyboard/{segment_id}")
-async def generate_storyboard(
-    project_name: str,
-    segment_id: str,
-    req: GenerateStoryboardRequest,
-    user: CurrentUser,
-    _t: Translator,
-):
-    """
-    提交分镜图生成任务到队列，立即返回 task_id。
-
-    生成由 GenerationWorker 异步执行，状态通过 SSE 推送。
-    """
-
-    def _sync():
-        pm_local = get_project_manager()
-        project = pm_local.load_project(project_name)
-        script = pm_local.load_script(project_name, req.script_file)
-        episode = _resolve_request_artifact_episode(project, script, req.script_file)
-        items, id_field, _, _, _ = get_storyboard_items(script)
-        resolved = find_storyboard_item(items, id_field, segment_id)
-        if resolved is None:
-            raise NotFoundError("segment_not_found", id=segment_id)
-        if resolved[0].get("image_prompt") is None:
-            raise ConflictError("script_prompt_pending", segment_id=segment_id)
-        require_admitted_storyboard_references(project, [resolved[0]])
-        previous_id = planned_previous_storyboard_id(items, id_field, resolved[1])
-
-        return shot_project(project, resolved[0]), script, episode, pm_local.get_project_path(project_name), previous_id
-
-    project, script, episode, path, previous_id = await run_sync_transaction(_sync)
-    queue = get_generation_queue()
-    maximum, model = await reference_image_limit(project_name, project, path)
-    planned_ids = await active_storyboard_ids(
-        queue,
-        project_name=project_name,
-        resource_ids=[previous_id] if previous_id is not None else [],
-        script_file=req.script_file,
-        user_id=user.id,
-    )
-
-    def check_limit() -> int:
-        current_script = (
-            get_project_manager().load_script(project_name, req.script_file) if previous_id is not None else script
-        )
-        return check_storyboard_image_limit(
-            project,
-            current_script,
-            path,
-            episode=episode,
-            resource_id=segment_id,
-            limit=(maximum, model),
-            planned_ids=planned_ids,
-        )
-
-    try:
-        ref_count = await run_sync_transaction(check_limit)
-    except ImageCapabilityError as exc:
-        raise BadRequestError(exc.code, **exc.params).with_diagnostic({"code": exc.code, "params": exc.params}) from exc
-    await require_i2i_external_image_supply_if_needed(project, has_references=ref_count > 0)
-
-    spec = TaskSpec.from_request(
-        task_type="storyboard",
-        media_type="image",
-        resource_id=segment_id,
-        prompt=req.prompt,
-        script_file=req.script_file,
-    )
-
-    result = await submit_web_task(queue, project_name, user.id, spec)
-
-    return {
-        **result,
-        "message": _submission_message(
-            result,
-            _t,
-            _t("storyboard_task_submitted", segment_id=segment_id),
-        ),
-    }
 
 
 @router.post("/projects/{project_name}/generate/video/{segment_id}")
@@ -275,30 +174,29 @@ async def generate_video(
             raise BadRequestError("generate_storyboard_first", segment_id=segment_id) from None
         except ValueError:
             raise BadRequestError("invalid_storyboard_image_path", segment_id=segment_id) from None
-        return shot_project(project, resolved[0]), resolved[0]
+        return project, resolved[0]
 
     project, item = await run_sync_transaction(_sync)
 
     _video_bucket = video_bucket_for_generation_mode(project.get("generation_mode"))
     await require_video_bucket_capability(project, _video_bucket)
     await require_audio_switch_supported(project, _video_bucket)
-    from lib.db import async_session_factory
+    if item.get("end_frame_image"):
+        from lib.db import async_session_factory
 
-    facts = await read_video_request_facts(
-        project,
-        route="storyboard",
-        generation_type=_video_bucket,
-        resolver=ConfigResolver(async_session_factory),
-        uses_end_frame=bool(item.get("end_frame_image")),
-    )
-    if isinstance(facts, VideoRequestFactsFailure):
-        if item.get("end_frame_image"):
+        facts = await read_video_request_facts(
+            project,
+            route="storyboard",
+            generation_type=_video_bucket,
+            resolver=ConfigResolver(async_session_factory),
+            uses_end_frame=True,
+        )
+        if isinstance(facts, VideoRequestFactsFailure):
             raise UnprocessableError(facts.code, **facts.parameters())
-    else:
         duration = item.get("duration_seconds")
         if duration is None:
             duration = project.get("default_duration")
-        if (failure := storyboard_duration_failure(facts, duration)) is not None:
+        if (failure := end_frame_duration_failure(facts, duration)) is not None:
             raise UnprocessableError(failure.code, **failure.parameters())
     await _require_video_external_image_supply_if_needed(
         project,
@@ -320,15 +218,22 @@ async def generate_video(
         extra_payload=extra_payload,
     )
 
-    result = await submit_web_task(get_generation_queue(), project_name, user.id, spec)
+    result = await get_generation_queue().enqueue_task(
+        project_name=project_name,
+        task_type=spec.task_type,
+        media_type=spec.media_type,
+        resource_id=spec.resource_id,
+        script_file=spec.script_file,
+        payload=spec.payload,
+        source="webui",
+        user_id=user.id,
+    )
 
     return {
-        **result,
-        "message": _submission_message(
-            result,
-            _t,
-            _t("video_task_submitted", segment_id=segment_id),
-        ),
+        "success": True,
+        "task_id": result["task_id"],
+        "deduped": result.get("deduped", False),
+        "message": _t("video_task_submitted", segment_id=segment_id),
     }
 
 
@@ -364,7 +269,14 @@ async def _require_project_tts(project: dict) -> TtsSynthesisSettings:
         raise BadRequestError(exc.code) from exc
 
 
-def _tts_spec(segment_id: str, script_file: str, settings: TtsSynthesisSettings) -> TaskSpec:
+async def _enqueue_tts_segment(
+    *,
+    project_name: str,
+    segment_id: str,
+    script_file: str,
+    user_id: str,
+    settings: TtsSynthesisSettings,
+) -> dict:
     spec = TaskSpec.from_request(
         task_type="tts",
         media_type="audio",
@@ -372,8 +284,19 @@ def _tts_spec(segment_id: str, script_file: str, settings: TtsSynthesisSettings)
         script_file=script_file,
         extra_payload={"tts_settings": tts_group_fields(settings)},
     )
-    spec.advisory_provider_id = settings.provider_id
-    return spec
+
+    queue = get_generation_queue()
+    return await queue.enqueue_task(
+        project_name=project_name,
+        task_type=spec.task_type,
+        media_type=spec.media_type,
+        resource_id=spec.resource_id,
+        script_file=spec.script_file,
+        payload=spec.payload,
+        source="webui",
+        user_id=user_id,
+        provider_id=settings.provider_id,
+    )
 
 
 @router.post("/projects/{project_name}/generate/tts/{segment_id}")
@@ -410,20 +333,19 @@ async def generate_tts(
 
     settings = await _require_project_tts(project)
 
-    result = await submit_web_task(
-        get_generation_queue(),
-        project_name,
-        user.id,
-        _tts_spec(segment_id, req.script_file, settings),
-        provider_id=settings.provider_id,
+    result = await _enqueue_tts_segment(
+        project_name=project_name,
+        segment_id=segment_id,
+        script_file=req.script_file,
+        user_id=user.id,
+        settings=settings,
     )
+
     return {
-        **result,
-        "message": _submission_message(
-            result,
-            _t,
-            _t("tts_task_submitted", segment_id=segment_id),
-        ),
+        "success": True,
+        "task_id": result["task_id"],
+        "deduped": result.get("deduped", False),
+        "message": _t("tts_task_submitted", segment_id=segment_id),
     }
 
 
@@ -471,23 +393,28 @@ async def generate_tts_batch(
             "message": _t("tts_batch_none_missing"),
         }
 
-    batch = await submit_web_tasks(
-        get_generation_queue(),
-        project_name,
-        user.id,
-        [_tts_spec(seg_id, req.script_file, settings) for seg_id in missing_ids],
-    )
-    task_ids_by_segment = {m.unit_id: m.task_id for m in batch.members if m.task_id}
-    task_ids = list(task_ids_by_segment.values())
-    failures = [f"{m.unit_id} · {_t(m.problem.code)}" for m in batch.members if m.problem]
-    messages = [_t("tts_batch_submitted", count=len(task_ids))] if task_ids else []
+    task_ids: list[str] = []
+    task_ids_by_segment: dict[str, str] = {}
+    deduped_flags: list[bool] = []
+    for seg_id in missing_ids:
+        result = await _enqueue_tts_segment(
+            project_name=project_name,
+            segment_id=seg_id,
+            script_file=req.script_file,
+            user_id=user.id,
+            settings=settings,
+        )
+        task_ids.append(result["task_id"])
+        task_ids_by_segment[seg_id] = result["task_id"]
+        deduped_flags.append(bool(result.get("deduped", False)))
+
+    message = _t("tts_batch_submitted", count=len(task_ids)) if task_ids else _t("tts_batch_none_missing")
     return {
-        "success": not failures,
-        "generation_batch": batch,
+        "success": True,
         "task_ids": task_ids,
         "task_ids_by_segment": task_ids_by_segment,
-        "deduped": bool(task_ids) and all(m.deduped for m in batch.members),
-        "message": "\n".join([*messages, *failures]),
+        "deduped": bool(task_ids) and all(deduped_flags),
+        "message": message,
     }
 
 
@@ -567,14 +494,21 @@ async def generate_character_voice_sample(
         source="webui",
     )
     queue = get_generation_queue()
-    result = await submit_web_task(queue, project_name, user.id, spec, provider_id=provider_id)
+    result = await queue.enqueue_task(
+        project_name=project_name,
+        task_type=spec.task_type,
+        media_type=spec.media_type,
+        resource_id=spec.resource_id,
+        payload=spec.payload,
+        source="webui",
+        user_id=user.id,
+        provider_id=provider_id,
+    )
     return {
-        **result,
-        "message": _submission_message(
-            result,
-            _t,
-            _t("voice_sample_task_submitted", name=char_name),
-        ),
+        "success": True,
+        "task_id": result["task_id"],
+        "deduped": result.get("deduped", False),
+        "message": _t("voice_sample_task_submitted", name=char_name),
     }
 
 
@@ -621,11 +555,39 @@ async def confirm_character_voice_sample(
         sample_abs = safe_join(project_dir, sample_rel)
         content = sample_abs.read_bytes()
 
+        filename = f"{char_name}.wav"
+        ref_audio_rel = f"characters/refs_audio/{filename}"
+        target_path = project_dir / ref_audio_rel
         try:
             with project_change_source("webui"):
-                return {"path": install_voice_sample(pm_local, project_name, char_name, content)}
+                pm_local.install_character_reference_audio(project_name, char_name, ref_audio_rel, content)
         except KeyError as exc:
             raise NotFoundError("character_not_found", name=char_name) from exc
+
+        try:
+            emit_project_change_batch(
+                project_name,
+                [
+                    {
+                        "entity_type": "character",
+                        "action": "updated",
+                        "entity_id": char_name,
+                        **build_change_label("character_reference_audio", id=char_name),
+                        "focus": None,
+                        "important": False,
+                        "asset_fingerprints": {ref_audio_rel: target_path.stat().st_mtime_ns},
+                    }
+                ],
+                source="webui",
+            )
+        except Exception:
+            logger.exception(
+                "发送试听样本确认项目事件失败 project=%s character=%s",
+                project_name,
+                char_name,
+            )
+
+        return {"path": ref_audio_rel}
 
     async with idle_asset_write(project_name, AssetTarget("character", char_name, "voice")):
         saved = await run_sync_transaction(_sync)
@@ -695,15 +657,21 @@ async def _enqueue_asset_generation(
     )
 
     queue = get_generation_queue()
-    result = await submit_web_task(queue, project_name, user_id, task_spec)
+    result = await queue.enqueue_task(
+        project_name=project_name,
+        task_type=task_spec.task_type,
+        media_type=task_spec.media_type,
+        resource_id=task_spec.resource_id,
+        payload=task_spec.payload,
+        source="webui",
+        user_id=user_id,
+    )
 
     return {
-        **result,
-        "message": _submission_message(
-            result,
-            _t,
-            _t(keys["submitted"], name=resource_name),
-        ),
+        "success": True,
+        "task_id": result["task_id"],
+        "deduped": result.get("deduped", False),
+        "message": _t(keys["submitted"], name=resource_name),
     }
 
 
@@ -757,14 +725,21 @@ async def generate_character_derivative(
         resource_id=source.target.artifact_id,
         prompt=build_derivative_sheet_instruction(source.description),
     )
-    result = await submit_web_task(get_generation_queue(), project_name, user.id, spec, provider_id=provider_id)
+    result = await get_generation_queue().enqueue_task(
+        project_name=project_name,
+        task_type=spec.task_type,
+        media_type=spec.media_type,
+        resource_id=spec.resource_id,
+        payload=spec.payload,
+        source="webui",
+        user_id=user.id,
+        provider_id=provider_id,
+    )
     return {
-        **result,
-        "message": _submission_message(
-            result,
-            _t,
-            _t("derivative_task_submitted", name=source.target.derivative_key),
-        ),
+        "success": True,
+        "task_id": result["task_id"],
+        "deduped": result.get("deduped", False),
+        "message": _t("derivative_task_submitted", name=source.target.derivative_key),
     }
 
 
@@ -852,7 +827,7 @@ async def _require_video_external_image_supply_if_needed(
 async def _require_i2i_image_provider_configured(project: dict) -> str:
     """项目 i2i 槽解析不出可用供应商时直接 400，不创建任务。
 
-    图片编辑必然 i2i 且入队即知（唯一例外，见 ADR 0015 与 GLOSSARY.md「图片编辑」），
+    图片编辑必然 i2i 且入队即知（唯一例外，见 ``docs/adr/0001`` 与 GLOSSARY.md「图片编辑」），
     故解析前置到入队；执行层 ``generate_image_async`` 的能力 gating 保留兜底。
     返回解析出的 provider_id，入队时直接复用（限流池路由按 i2i 槽精确记账）。
     """
@@ -891,7 +866,7 @@ async def edit_image(
     """提交图片指令式编辑任务到队列，立即返回 task_id。
 
     以当前图为唯一参考图、编辑指令为唯一 prompt 走 i2i；新图覆盖 current、旧图自动进
-    版本历史，原 image_prompt 不回写（编辑语义见 ADR 0012）。
+    版本历史，原 image_prompt 不回写（编辑语义见 ``docs/adr/0050``）。
     """
     if req.resource_type not in EDITABLE_RESOURCE_TYPES:
         raise BadRequestError("image_edit_resource_type_invalid", resource_type=req.resource_type)
@@ -945,13 +920,22 @@ async def edit_image(
     )
 
     queue = get_generation_queue()
-    result = await submit_web_task(queue, project_name, user.id, spec, provider_id=provider_id)
+    result = await queue.enqueue_task(
+        project_name=project_name,
+        task_type=spec.task_type,
+        media_type=spec.media_type,
+        resource_id=spec.resource_id,
+        script_file=spec.script_file,
+        resource_type=req.resource_type,
+        payload=spec.payload,
+        source="webui",
+        user_id=user.id,
+        provider_id=provider_id,
+    )
 
     return {
-        **result,
-        "message": _submission_message(
-            result,
-            _t,
-            _t("image_edit_task_submitted", id=req.resource_id),
-        ),
+        "success": True,
+        "task_id": result["task_id"],
+        "deduped": result.get("deduped", False),
+        "message": _t("image_edit_task_submitted", id=req.resource_id),
     }

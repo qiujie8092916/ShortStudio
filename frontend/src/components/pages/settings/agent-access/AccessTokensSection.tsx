@@ -1,3 +1,4 @@
+import { FormHeading } from "@/components/shared/page-shell/FormSurface";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, Loader2, Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -19,11 +20,11 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { ApiKeyInfo } from "@/types";
 import { errMsg } from "@/utils/async";
-import { formatDate } from "@/utils/date-format";
+import { formatTableDateTime } from "@/utils/date-format";
 
 import { CreateAccessTokenDialog } from "./CreateAccessTokenDialog";
 
-const DATE_OPTS: Intl.DateTimeFormatOptions = { year: "numeric", month: "2-digit", day: "2-digit" };
+
 
 type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready" };
 
@@ -65,9 +66,9 @@ export function AccessTokensSection() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-start justify-between gap-6">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h2 className="text-lg font-medium">{t("dashboard:settings_access_tokens")}</h2>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 basis-60 flex-col gap-1">
+          <FormHeading className="text-lg font-medium">{t("dashboard:settings_access_tokens")}</FormHeading>
           <p className="max-w-[40em] text-sm text-muted-foreground">{t("dashboard:access_tokens_desc")}</p>
         </div>
         <Button onClick={openCreate} className="shrink-0">
@@ -82,7 +83,10 @@ export function AccessTokensSection() {
           {t("common:loading")}
         </p>
       ) : load.status === "error" ? (
-        <div role="alert" className="flex items-center justify-between gap-4 rounded-lg border border-destructive/30 bg-destructive/10 p-4">
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-4 rounded-lg border border-destructive/30 bg-destructive/10 p-4"
+        >
           <p className="min-w-0 text-sm text-destructive">
             {t("dashboard:access_token_load_failed", { message: load.message })}
           </p>
@@ -124,17 +128,17 @@ export function AccessTokensSection() {
 }
 
 function TokenTable({ tokens, onRevoke }: { tokens: ApiKeyInfo[]; onRevoke: (token: ApiKeyInfo) => void }) {
-  const { t, i18n } = useTranslation("dashboard");
+  const { t } = useTranslation("dashboard");
   const now = new Date();
   return (
-    <div className="rounded-lg border border-border bg-card px-2">
+    <div className="st-records st-tokens rounded-lg border border-border bg-card px-2">
       <Table aria-label={t("access_token_list")} className="table-fixed">
         <colgroup>
           <col />
-          <col className="w-28" />
-          <col className="w-28" />
-          <col className="w-28" />
-          <col className="w-28" />
+          <col className="w-32" />
+          <col className="w-32" />
+          <col className="w-32" />
+          <col className="w-32" />
           <col className="w-12" />
         </colgroup>
         <TableHeader>
@@ -162,31 +166,34 @@ function TokenTable({ tokens, onRevoke }: { tokens: ApiKeyInfo[]; onRevoke: (tok
         <TableBody>
           {tokens.map((token) => (
             <TableRow key={token.id}>
-              <TableCell>
+              <TableCell data-label={t("access_token_col_name")}>
                 <TruncatedText text={token.name} className="font-medium" />
               </TableCell>
-              <TableCell>
-                <TruncatedText text={`${token.key_prefix}****`} className="font-mono text-xs text-muted-foreground" />
+              <TableCell data-label={t("access_token_col_prefix")}>
+                <TruncatedText
+                  text={`${token.key_prefix}****`}
+                  className="font-mono text-xs text-muted-foreground"
+                />
               </TableCell>
-              <TableCell>
-                <span className="text-subtle-foreground tabular-nums">
-                  {formatDate(token.created_at, i18n.language, DATE_OPTS)}
+              <TableCell data-label={t("access_token_col_created")}>
+                <span className="tabular-nums">
+                  {formatTableDateTime(token.created_at)}
                 </span>
               </TableCell>
-              <TableCell>
+              <TableCell data-label={t("access_token_col_expires")}>
                 {token.expires_at === null ? (
                   <span className="text-muted-foreground">{t("access_token_permanent")}</span>
                 ) : isExpired(token.expires_at, now) ? (
                   <span className="text-warn">{t("access_token_expired")}</span>
                 ) : (
-                  <span className="text-subtle-foreground tabular-nums">
-                    {formatDate(token.expires_at, i18n.language, DATE_OPTS)}
+                  <span className="tabular-nums">
+                    {formatTableDateTime(token.expires_at)}
                   </span>
                 )}
               </TableCell>
-              <TableCell>
-                <span className="text-muted-foreground tabular-nums">
-                  {formatDate(token.last_used_at, i18n.language, DATE_OPTS, t("access_token_never_used"))}
+              <TableCell data-label={t("access_token_col_last_used")}>
+                <span className="tabular-nums">
+                  {formatTableDateTime(token.last_used_at, t("access_token_never_used"))}
                 </span>
               </TableCell>
               <TableCell>
@@ -251,9 +258,15 @@ function RevokeTokenDialog({
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t("dashboard:access_token_revoke_title", { name: shown?.name ?? "" })}</AlertDialogTitle>
+          <AlertDialogTitle>
+            {t("dashboard:access_token_revoke_title", { name: shown?.name ?? "" })}
+          </AlertDialogTitle>
         </AlertDialogHeader>
-        <AlertDialogBody tabIndex={0} role="region" aria-label={t("dashboard:access_token_revoke_title", { name: shown?.name ?? "" })}>
+        <AlertDialogBody
+          tabIndex={0}
+          role="region"
+          aria-label={t("dashboard:access_token_revoke_title", { name: shown?.name ?? "" })}
+        >
           <div className="flex flex-col gap-3">
             <AlertDialogDescription>{t("dashboard:access_token_revoke_desc")}</AlertDialogDescription>
             {error && (

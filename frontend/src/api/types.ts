@@ -1,7 +1,6 @@
-
 import type {
   TaskProgress,
-  AssistantSessionActivityPayload,
+  AssistantSessionResumedPayload,
   EpisodeScript,
   ModelSettingEntry,
   NarrationDelivery,
@@ -68,37 +67,21 @@ export type ScriptEditOperation =
   | { op: "update"; id: string; fields: Record<string, unknown> }
   | { op: "insert_after"; after_id: string | null; item: Record<string, unknown> }
   | { op: "move_after"; id: string; after_id: string | null }
-  | { op: "remove"; id: string }
-  | { op: "split"; id: string; parts: Record<string, unknown>[] }
-  | { op: "undo" | "restore" | "undo_generation"; revision: number };
-
-export interface ScriptRevision {
-  number: number;
-  author: { kind: "creator" | "arcreel_agent" | "external_agent" };
-  summary: string;
-  changed_ids: string[];
-  anchors: (string | null)[];
-  moved_ids: string[];
-  created_at: string;
-  generation_id: string | null;
-}
+  | { op: "remove"; id: string };
 
 export interface ScriptEditCommand {
-  expected_script_file?: string;
   script?: string;
   episode?: number;
-  expected_revision: number;
+  expected_revision: string;
   operations: ScriptEditOperation[];
 }
 
 export interface EpisodeScriptSnapshot {
   script: EpisodeScript;
-  revision: number;
+  revision: string;
 }
 
 export interface VersionInfo {
-  generation_prompt?: string | null;
-  kept_from_older_prompt?: boolean;
   version: number;
   filename: string;
   file?: string;
@@ -127,7 +110,7 @@ export interface ProjectEventStreamOptions {
   onTaskProgress?: (payload: TaskProgress) => void;
   onChanges?: (payload: ProjectChangeBatchPayload) => void;
   onProjectDeleted?: (payload: ProjectDeletedPayload) => void;
-  onAssistantSessionActivity?: (payload: AssistantSessionActivityPayload) => void;
+  onAssistantSessionResumed?: (payload: AssistantSessionResumedPayload) => void;
   onError?: (error: SseStreamError) => void;
 }
 
@@ -141,6 +124,9 @@ export interface AssistantEntriesStreamOptions {
 }
 
 export interface TaskListFilters {
+  includeUsage?: boolean;
+  usdCny?: number;
+  sort?: string;
   resourceId?: string;
   projectName?: string;
   status?: string;
@@ -151,6 +137,10 @@ export interface TaskListFilters {
 }
 
 export interface UsageRecordsQuery {
+  usdCny?: number;
+  sort?: string;
+  taskId?: string;
+  includeTaskPending?: boolean;
   projectName?: string;
   providers?: readonly string[];
   models?: readonly string[];
@@ -165,6 +155,8 @@ export interface UsageRecordsQuery {
 }
 
 export interface UsageSessionsQuery {
+  usdCny?: number;
+  sort?: string;
   projectName?: string;
   providers?: readonly string[];
   models?: readonly string[];
@@ -175,6 +167,7 @@ export interface UsageSessionsQuery {
 }
 
 export interface UsageSummaryQuery {
+  usdCny?: number;
   projectName?: string;
   provider?: string;
   model?: string;
@@ -205,6 +198,7 @@ export interface CreateProjectPayload {
   content_mode?: "narration" | "drama" | "ad";
   aspect_ratio?: "9:16" | "16:9";
   generation_mode: GenerationRoute;
+  grid_storyboard?: boolean;
   speech_rate_units_per_second?: number | null;
   default_duration?: number | null;
   episode_target_duration?: number | null;

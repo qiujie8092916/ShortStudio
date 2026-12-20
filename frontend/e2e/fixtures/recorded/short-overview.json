@@ -1,0 +1,33 @@
+{
+  "method": "GET",
+  "path": "/api/v1/shorts",
+  "status": 200,
+  "body": {
+    "projects": [
+      {
+        "name": "demo",
+        "title": "演示项目",
+        "modified": 1767254400,
+        "aspect": "9:16",
+        "seconds": 5,
+        "cover": null
+      }
+    ],
+    "unavailable": [],
+    "unsupported": 0,
+    "draft_scope": "0000000000000000000000000000000000000000000000000000000000000000",
+    "engines": {
+      "local": "测试视频引擎"
+    },
+    "capabilities": {
+      "local": {
+        "fps": 24,
+        "minimum": 8,
+        "maximum": 721,
+        "step": 8,
+        "references": true,
+        "audio": true
+      }
+    }
+  }
+}

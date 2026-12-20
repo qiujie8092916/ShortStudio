@@ -1,20 +1,18 @@
-"""剪辑时间线的领域模型（ADR 0007）。
+"""剪辑时间线的领域模型（``docs/adr/0090``）。
 
-一集可以有多条具名剪辑时间线；每条的当前正文与不可变修订分开存储。修订内容由
+一集可以有多条具名剪辑时间线；每条按集存成一个文件，内含不可变修订的追加序列。修订内容由
 剪辑片段排成的主轨与 BGM 轨组成；内部时间一律是整数微秒，秒制只出现在读取投影与工具入参上。
 """
 
 import re
-from collections.abc import Iterator
-from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from lib.project.revision_store import AuthorKind, RevisionAuthor
+from lib.edit_timeline.takes import TakeId, media_key
 
-EDIT_TIMELINE_DOCUMENT_SCHEMA = 2
+EDIT_TIMELINE_DOCUMENT_SCHEMA = 1
 
 MICROSECONDS_PER_SECOND = 1_000_000
 
@@ -97,15 +95,11 @@ class Transition(_Frozen):
 
 
 class ClipTrim(_Frozen):
-    """剪辑片段的截取：入出点随修订保存。basis_version 只记录剪入时的版本，静图或缺片时为空。"""
+    """剪辑片段的截取：入出点只对 ``basis_version`` 这一视频版本有效。"""
 
     in_us: Microseconds
     out_us: Microseconds
-    basis_version: int | None = Field(default=None, ge=1, strict=True)
-
-    def missing_us(self, available: int) -> int:
-        """只计入出点内的缺口。入点已在片尾之后时，整段源区间都缺失。"""
-        return max(0, self.out_us - max(self.in_us, available))
+    basis_version: int = Field(ge=1, strict=True)
 
     @model_validator(mode="after")
     def _out_after_in(self) -> ClipTrim:
@@ -114,24 +108,46 @@ class ClipTrim(_Frozen):
         return self
 
 
-class EditClip(_Frozen):
-    """主轨上的一格：引用视频单元，画面一律取该单元的 current 视频版本。
+class CaptionCue(_Frozen):
+    start_ms: int = Field(ge=0, le=86_400_000, strict=True)
+    end_ms: int = Field(gt=0, le=86_400_000, strict=True)
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 
-    ``trim`` 为空仅表示旧记录的区间无法确定；``transition_to_next`` 为 None 时与下一片段硬切。
+
+def _ordered_cues(cues: tuple[CaptionCue, ...]) -> tuple[CaptionCue, ...]:
+    end = 0
+    for cue in cues:
+        if cue.start_ms < end or cue.end_ms <= cue.start_ms:
+            raise ValueError("Subtitle cues must be ordered, non-empty and non-overlapping")
+        end = cue.end_ms
+    return cues
+
+
+CaptionTrack = Annotated[tuple[CaptionCue, ...], Field(max_length=300), AfterValidator(_ordered_cues)]
+
+
+class EditClip(_Frozen):
+    """主轨上的一格：引用视频单元，默认跟随单元的当前素材，也可单独固定生成或导出版本。
+
+    ``trim`` 为 None 时整段使用；``transition_to_next`` 为 None 时与下一片段硬切。
     """
 
     id: str = Field(pattern=CLIP_ID_PATTERN)
     unit_id: str = Field(min_length=1)
+    take: TakeId | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def media_key(self) -> str:
+        return media_key(self.unit_id, self.take)
+
     trim: ClipTrim | None = None
     source_volume: Volume
     hold_us: Microseconds = 0
     carries_narration: bool = False
     reason: str | None = None
+    cues: CaptionTrack = Field(default=(), exclude_if=lambda value: not value)
+    caption: str | None = Field(default=None, max_length=180, exclude_if=lambda value: value is None)
     transition_to_next: Transition | None = None
-
-    @property
-    def duration_us(self) -> int:
-        return self.trim.out_us - self.trim.in_us + self.hold_us if self.trim else 0
 
 
 class BgmClip(_Frozen):
@@ -153,47 +169,11 @@ class BgmClip(_Frozen):
         return self
 
 
-SUBTITLE_TEXT_MAX_LENGTH = 200
-
-
-class SubtitleOverride(_Frozen):
-    """字幕逐条改字：只替换这条剪法里一个片段上一句字幕的显示文字，不改台词，也不触发配音。
-
-    按「片段 ID + 该片段镜头的第几句」定位，与片段排在哪、切点在哪无关；同一镜头里重复的句子、
-    同一镜头在多个片段里的复用各自独立。``source`` 记下改字时的原句：台词改动后该位置不再是这句，
-    覆盖随之不再生效，不会套到别的句子上。
-    """
-
-    clip: str = Field(pattern=CLIP_ID_PATTERN)
-    index: int = Field(ge=0)
-    source: str = Field(min_length=1)
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=SUBTITLE_TEXT_MAX_LENGTH)]
-
-
-@dataclass(frozen=True, slots=True)
-class ClipSlot:
-    clip: EditClip
-    start_us: int
-
-    @property
-    def duration_us(self) -> int:
-        return self.clip.duration_us
-
-
 class EditTimelineContent(_Frozen):
     """一个修订的剪辑内容：主轨按相对顺序排列，绝对时间由读取时计算。"""
 
     clips: tuple[EditClip, ...] = ()
     bgm: tuple[BgmClip, ...] = ()
-    subtitle_overrides: tuple[SubtitleOverride, ...] = Field(default=(), exclude_if=lambda value: not value)
-    """没有改字时不写出，未改字的修订与旧版逐字节一致。"""
-
-    def slots(self) -> Iterator[ClipSlot]:
-        """按修订累计切点，素材换版、缺失和转场均不移动切点。"""
-        cursor = 0
-        for clip in self.clips:
-            yield ClipSlot(clip, cursor)
-            cursor += clip.duration_us
 
     @model_validator(mode="after")
     def _unique_ids(self) -> EditTimelineContent:
@@ -203,14 +183,7 @@ class EditTimelineContent(_Frozen):
         bgm_ids = [clip.id for clip in self.bgm]
         if len(set(bgm_ids)) != len(bgm_ids):
             raise ValueError("bgm clip ids must be unique")
-        keys = [(item.clip, item.index) for item in self.subtitle_overrides]
-        if len(set(keys)) != len(keys):
-            raise ValueError("subtitle overrides must be unique per clip and sentence index")
         return self
-
-    def subtitle_index(self) -> dict[tuple[str, int, str], str]:
-        """按本次投影建立索引，原句变更时不命中。索引不随修订存储或复制。"""
-        return {(item.clip, item.index, item.source): item.text for item in self.subtitle_overrides}
 
     @model_validator(mode="after")
     def _one_narration_carrier_per_unit(self) -> EditTimelineContent:
@@ -225,6 +198,16 @@ def clip_number(clip_id: str) -> int:
     return int(clip_id[1:])
 
 
+type AuthorKind = Literal["creator", "arcreel_agent", "external_agent"]
+
+
+class RevisionAuthor(_Frozen):
+    """修订作者：创作者（Web）、ArcReel Agent 或外部 Agent。"""
+
+    kind: AuthorKind
+    user_id: str | None = None
+
+
 class TimelineRevision(_Frozen):
     """不可变修订；回滚与复制同样追加新修订，不改写旧修订。"""
 
@@ -235,7 +218,7 @@ class TimelineRevision(_Frozen):
     created_at: str
     content: EditTimelineContent
     changed_clip_ids: tuple[Annotated[str, Field(pattern=ANY_CLIP_ID_PATTERN)], ...] | None = None
-    """本修订实际改动的剪辑片段与 BGM 片段（含批内改后恢复）。"""
+    """本修订实际改动的剪辑片段与 BGM 片段（含批内改后恢复）；旧修订缺省时由内容差异推断。"""
     restored_from: int | None = Field(default=None, ge=1, strict=True)
     """回滚产生的修订记录它还原到的修订号；内容取自那一修订，历史不改写。"""
 
@@ -246,22 +229,35 @@ class EditTimelineDocument(_Frozen):
     ``next_clip_number`` / ``next_bgm_number`` 是片段编号分配器：编号在这条时间线内稳定、不复用。
     """
 
-    schema_version: Literal[2] = EDIT_TIMELINE_DOCUMENT_SCHEMA
+    schema_version: Literal[1] = EDIT_TIMELINE_DOCUMENT_SCHEMA
     id: str = Field(pattern=TIMELINE_ID_PATTERN)
     episode: int = Field(ge=1, strict=True)
     name: TimelineName
     created_at: str
     next_clip_number: int = Field(ge=1, strict=True)
     next_bgm_number: int = Field(default=1, ge=1, strict=True)
-    latest: TimelineRevision
+    revisions: tuple[TimelineRevision, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _check_allocators(self) -> EditTimelineDocument:
-        if any(clip_number(clip.id) >= self.next_clip_number for clip in self.latest.content.clips):
-            raise ValueError("clip ids must be allocated below next_clip_number")
-        if any(clip_number(clip.id) >= self.next_bgm_number for clip in self.latest.content.bgm):
-            raise ValueError("bgm clip ids must be allocated below next_bgm_number")
+    def _revision_chain(self) -> EditTimelineDocument:
+        for index, revision in enumerate(self.revisions, start=1):
+            if revision.number != index:
+                raise ValueError("revisions must be numbered consecutively from 1")
+        for revision in self.revisions:
+            if any(clip_number(clip.id) >= self.next_clip_number for clip in revision.content.clips):
+                raise ValueError("clip ids must be allocated below next_clip_number")
+            if any(clip_number(clip.id) >= self.next_bgm_number for clip in revision.content.bgm):
+                raise ValueError("bgm clip ids must be allocated below next_bgm_number")
         return self
+
+    @property
+    def latest(self) -> TimelineRevision:
+        return self.revisions[-1]
+
+    def revision(self, number: int) -> TimelineRevision | None:
+        if 1 <= number <= len(self.revisions):
+            return self.revisions[number - 1]
+        return None
 
 
 __all__ = [
@@ -273,19 +269,16 @@ __all__ = [
     "DEFAULT_SOURCE_VOLUME",
     "EDIT_TIMELINE_DOCUMENT_SCHEMA",
     "MICROSECONDS_PER_SECOND",
-    "SUBTITLE_TEXT_MAX_LENGTH",
     "TIMELINE_ID_PATTERN",
     "TIMELINE_NAME_MAX_LENGTH",
     "VOICEOVER_SOURCE_VOLUME",
     "AuthorKind",
     "BgmClip",
-    "ClipSlot",
     "ClipTrim",
     "EditClip",
     "EditTimelineContent",
     "EditTimelineDocument",
     "RevisionAuthor",
-    "SubtitleOverride",
     "TimelineName",
     "TimelineRevision",
     "Transition",

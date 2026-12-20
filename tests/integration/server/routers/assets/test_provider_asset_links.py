@@ -58,6 +58,7 @@ from server.routers.projects import files, project_trash, versions
 from server.routers.system import object_storage
 from server.services.currency import upload_finalize
 from server.services.project.provider_asset_import import import_provider_asset
+from server.services.project.workflow_planner import WorkflowPlanner
 from server.services.runtime import CallerContext, Services
 from tests.auth_deps import AUTH_DEPENDENCIES
 from tests.fakes import (
@@ -1271,6 +1272,7 @@ async def test_derivative_import_failing_after_link_keeps_selected_version_and_n
 def agent_services(project, sessions) -> Services:
     return Services(
         projects=project,
+        workflow_planner=WorkflowPlanner(project),
         capabilities=ConfigResolver(sessions),
         sessions=sessions,
     )
@@ -1325,19 +1327,26 @@ def _tool_text(result: types.CallToolResult) -> str:
     return "".join(block.text for block in result.content if isinstance(block, types.TextContent))
 
 
-async def test_agent_upload_shares_the_web_links(api, sessions, bucket, agent_services):
-    """工具立即返回入库任务，两宿主与 Web 看到同一条关联，解除后两侧内容都在。"""
+async def test_agent_uploads_only_on_explicit_request_and_shares_the_web_links(api, sessions, bucket, agent_services):
+    """上传必须带用户明确要求；工具立即返回入库任务，两宿主与 Web 看到同一条关联，解除后两侧内容都在。"""
     account_id = await _configure(sessions)
     _upload_sheet(api, solid_png_bytes((200, 10, 10), size=(400, 400)))
     target = {"resource_type": "character", "resource_id": "Alice", "account_id": account_id}
 
-    started, started_json = await _embedded(agent_services, "upload_to_provider_asset_library", target)
+    refused, refused_json = await _embedded(agent_services, "upload_to_provider_asset_library", target)
+    assert refused.is_error is True
+    assert refused_json["problem"]["code"] == "invalid_request"
+    assert await _all_links(sessions) == []
+
+    started, started_json = await _embedded(
+        agent_services, "upload_to_provider_asset_library", {**target, "user_requested": True}
+    )
     assert started.is_error is False
     job = started_json["provider_asset_link"]
     assert (job["state"], job["usable"], job["polling"]) == ("pending", False, True)
     assert [link["id"] for link in _panel(api)["links"]] == [job["id"]]
 
-    again = await _remote(agent_services, "upload_to_provider_asset_library", target)
+    again = await _remote(agent_services, "upload_to_provider_asset_library", {**target, "user_requested": True})
     assert again.is_error is True
     assert again.structured_content is not None
     assert again.structured_content["problem"]["code"] == "provider_asset_link_exists"
@@ -1346,8 +1355,6 @@ async def test_agent_upload_shares_the_web_links(api, sessions, bucket, agent_se
     t0 = utc_now()
     query = {"view": "links", "resource_type": "character", "resource_id": "Alice"}
     await _run(sessions, control, t0)
-    recheck = await _remote(agent_services, "recheck_provider_asset_link", {"link_id": job["id"]})
-    assert not recheck.is_error
     _, processing = await _embedded(agent_services, "query_provider_assets", query)
     assert [link["state"] for link in processing["provider_assets"]["links"]] == ["processing"]
     await _run(sessions, control, t0 + timedelta(minutes=10))

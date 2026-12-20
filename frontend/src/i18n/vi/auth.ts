@@ -7,5 +7,5 @@ export default {
   'username': 'Tên đăng nhập',
   'password': 'Mật khẩu',
   'login_subtitle': 'Đăng nhập bằng tài khoản của bạn',
-  'first_login_help': 'Cách lấy tài khoản và mật khẩu mặc định',
+  'first_login_help': 'Dùng tài khoản và mật khẩu đã đặt khi cài đặt. Nếu cần trợ giúp, hãy liên hệ quản trị viên.',
 } satisfies Record<keyof typeof enAuth, string>;

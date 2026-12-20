@@ -1,4 +1,4 @@
-"""恢复流水线：带结构快照的删除记录只经这一条路径恢复（ADR 0024）。
+"""恢复流水线：带结构快照的删除记录只经这一条路径恢复（``docs/adr/0107``）。
 
 1. 在项目回收站目录下的临时目录里，把记录的结构快照与被删文件铺成一个临时项目；
 2. 跑源文编码迁移与项目迁移链（与归档导入相同的两步，schema 相同时为空操作）。归档导入的目录树修复、
@@ -125,8 +125,9 @@ class Landing:
         for path in reversed(self._created):
             if path.is_dir() and not path.is_symlink():
                 with suppress(OSError):
-                    path.rmdir()
+                    path.rmdir()  # hard-delete: rollback -- 只删本次新建且仍为空的目录
             else:
+                # hard-delete: rollback -- 恢复落地失败时撤掉本次新建的文件，记录里的原件不动
                 path.unlink(missing_ok=True)
 
     def _target(self, rel: str) -> Path:
@@ -167,6 +168,7 @@ def _rules() -> Mapping[str, TakeRule]:
     from lib.project import media_trash
     from lib.project.asset_trash import ASSET_DERIVATIVE_KIND, ASSET_KIND, take_asset, take_asset_derivative
     from lib.project.script_entry_trash import SCRIPT_ENTRY_KIND, take_script_entry
+    from lib.script.planning_draft_trash import PLANNING_DRAFT_KIND, take_planning_draft
 
     return {
         EDIT_TIMELINE_KIND: take_edit_timeline,
@@ -176,6 +178,7 @@ def _rules() -> Mapping[str, TakeRule]:
         media_trash.REFERENCE_AUDIO_KIND: media_trash.take_reference_audio,
         SCRIPT_ENTRY_KIND: take_script_entry,
         SOURCE_FILE_KIND: take_source_file,
+        PLANNING_DRAFT_KIND: take_planning_draft,
         ASSET_KIND: take_asset,
         ASSET_DERIVATIVE_KIND: take_asset_derivative,
     }
@@ -191,7 +194,7 @@ def restore_structural(project_dir: Path, record: TrashRecord) -> RestoreResult:
         staged = DataRootLayout(Path(tmp)).projects_dir / project_dir.name
         with project_metadata_lock(project_dir):
             project_trash.require_unchanged_record(project_dir, record)
-            _stage(record_dir, staged, record)
+            _stage(record_dir, staged)
         try:
             assert_project_dir_schema_compatible(staged, allow_missing=True, project_name=project_dir.name)
             migrate_project_source_encoding(staged)
@@ -232,7 +235,7 @@ def _seed_staged_media_locators(staged: Path, record: TrashRecord) -> None:
         if legacy.is_file() and not legacy.is_symlink():
             data = json.loads(legacy.read_text(encoding="utf-8"))
             store.create(data if isinstance(data, dict) else {})
-            legacy.unlink()
+            legacy.unlink()  # hard-delete: temp -- 临时恢复项目内已转为 SQLite 的版本快照
         else:
             store.create({})
     for locator in locators:
@@ -310,13 +313,10 @@ def _non_structure_files(staged: Path) -> list[str]:
     return found
 
 
-def _stage(record_dir: Path, staged: Path, record: TrashRecord) -> None:
+def _stage(record_dir: Path, staged: Path) -> None:
     snapshot = record_dir / project_trash.SNAPSHOT_DIRNAME
     if snapshot.is_dir():
         shutil.copytree(snapshot, staged, symlinks=True, dirs_exist_ok=True)
-    # 消耗记录失败时，写入日志只还原文件。纯结构记录重试不依赖空的 files/ 目录。
-    if not record.files:
-        return
     shutil.copytree(
         record_dir / project_trash.FILES_DIRNAME, staged, symlinks=True, dirs_exist_ok=True, copy_function=_link_or_copy
     )

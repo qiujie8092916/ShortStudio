@@ -3,7 +3,7 @@
 import json
 from collections.abc import Collection, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from lib.artifacts.artifact_manifest import (
     ArtifactBasis,
@@ -52,6 +52,7 @@ class TargetStatePlanner(MediaAndPresentationPlannerMixin):
             script_records = control_file_names(self.project_dir / "scripts")
             self.load_episodes()
             self._plan_assets()
+            self._plan_script_plans()
             self._plan_structured_content()
             self._plan_grids()
             self._plan_storyboards()
@@ -107,6 +108,12 @@ class TargetStatePlanner(MediaAndPresentationPlannerMixin):
         kind = key.kind.value
         if kind == "asset-sheet":
             self._plan_asset_key(key)
+        elif kind == "episode-script-plan":
+            self.load_episode_bindings()
+            episode_number = cast(int, key.components[0])
+            binding = next((candidate for candidate in self.bindings if candidate.episode == episode_number), None)
+            if binding is not None:
+                self._plan_one_script_plan(binding)
         elif kind == "episode-script":
             self.load_episodes()
             self._plan_structured_content()
@@ -125,9 +132,6 @@ class TargetStatePlanner(MediaAndPresentationPlannerMixin):
         elif kind == "episode-final-cut":
             self.load_episodes()
             self._plan_final_cut(key)
-        elif kind == "episode-storyboard-export":
-            self.load_episodes()
-            self._plan_storyboard_export(key)
         elif kind == "episode-jianying-draft":
             self.load_episodes()
             self._plan_jianying_draft(key)
@@ -165,7 +169,7 @@ def plan_artifact_target_state_by_gap_rule(
     """按指定的缺口口径规划一次完整目标态，不必先落盘。
 
     ``record_gaps`` 为假时按 schema 17 的口径（有生成缺口即投影不出、不登记），为真时按 schema 18
-    的口径（缺口记为缺席、照常登记，ADR 0025）。两次规划的差集就是因缺口被跳过、现在
+    的口径（缺口记为缺席、照常登记，``docs/adr/0098``）。两次规划的差集就是因缺口被跳过、现在
     可以补录的产物，见 :func:`gap_backfill_entries`。
     """
 

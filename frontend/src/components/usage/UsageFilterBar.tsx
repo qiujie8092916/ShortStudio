@@ -1,3 +1,4 @@
+import { Segmented } from "@/components/shared/Segmented";
 import { RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
@@ -9,9 +10,16 @@ import type { CallType, EpisodeItemRef, UsageSummary } from "@/types";
 import type { UsageRecordsFilters, UsageTimeRange } from "@/stores/usage-records-store";
 import { episodeItemRefLabel } from "@/utils/episode-display";
 import { episodeItemKind, isPositionedItemId } from "@/utils/episode-item";
-import { MEDIA_META, projectTitleResolver, providerLabelResolver, usageProjectLabel } from "./usage-record-format";
+import { useProjectsStore } from "@/stores/projects-store";
+import {
+  MEDIA_META,
+  projectTitleResolver,
+  providerLabelResolver,
+  usageProjectLabel,
+} from "./usage-record-format";
 
 interface UsageFilterBarProps {
+  overviewToggle?: React.ReactNode;
   filters: UsageRecordsFilters;
   summary: UsageSummary | null;
   segmentRef?: EpisodeItemRef | null;
@@ -50,10 +58,14 @@ function FilterSelect({
   const items: { value: string | null; label: string }[] = [{ value: null, label: allLabel }, ...options];
   return (
     <Select items={items} value={value} onValueChange={onChange}>
-      <SelectTrigger size="sm" aria-label={label} className="w-40">
+      <SelectTrigger size="sm" aria-label={label} className="st-filter w-40">
         <SelectValue />
       </SelectTrigger>
-      <SelectContent alignItemWithTrigger={false} align="start" className="w-auto max-w-md min-w-(--anchor-width)">
+      <SelectContent
+        alignItemWithTrigger={false}
+        align="start"
+        className="w-auto max-w-md min-w-(--anchor-width)"
+      >
         <SelectItem value={null}>
           <TruncatedText text={allLabel} focusable={false} />
         </SelectItem>
@@ -68,6 +80,7 @@ function FilterSelect({
 }
 
 export function UsageFilterBar({
+  overviewToggle,
   filters,
   summary,
   segmentRef = null,
@@ -78,32 +91,45 @@ export function UsageFilterBar({
   const { t, i18n } = useTranslation("dashboard");
   const providerLabel = providerLabelResolver(summary);
   const titleOf = projectTitleResolver(summary);
+  const work = useProjectsStore((s) => s.currentProjectData?.title);
+  const current = useProjectsStore((s) => s.currentProjectName);
   const options = summary?.filter_options;
   const models = (options?.models ?? []).filter(
     (option) => !filters.provider || option.provider === filters.provider,
   );
 
-  const projectLabel = (name: string) => usageProjectLabel(name, t, i18n.language, titleOf(name));
+  const projectLabel = (name: string) =>
+    usageProjectLabel(name, t, i18n.language, titleOf(name) || (name === current ? work : undefined));
 
   const chips: { key: string; label: string; clear: Partial<UsageRecordsFilters> }[] = [];
   if (filters.project !== null) {
     chips.push({ key: "project", label: projectLabel(filters.project), clear: { project: null } });
   }
   if (filters.provider) {
-    chips.push({ key: "provider", label: providerLabel(filters.provider), clear: { provider: null, model: null } });
+    chips.push({
+      key: "provider",
+      label: providerLabel(filters.provider),
+      clear: { provider: null, model: null },
+    });
   }
   if (filters.model) {
     chips.push({ key: "model", label: filters.model, clear: { model: null } });
   }
   if (filters.mediaType) {
-    chips.push({ key: "media", label: t(MEDIA_META[filters.mediaType].labelKey), clear: { mediaType: null } });
+    chips.push({
+      key: "media",
+      label: t(MEDIA_META[filters.mediaType].labelKey),
+      clear: { mediaType: null },
+    });
   }
   if (filters.segment) {
     const id = episodeItemRefLabel(filters.segment, segmentRef, t);
     chips.push({
       key: "segment",
       label: isPositionedItemId(filters.segment)
-        ? t(episodeItemKind(filters.segment) === "unit" ? "usage_target_unit" : "usage_target_segment", { id })
+        ? t(episodeItemKind(filters.segment) === "unit" ? "usage_target_unit" : "usage_target_segment", {
+            id,
+          })
         : id,
       clear: { segment: null },
     });
@@ -112,22 +138,13 @@ export function UsageFilterBar({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label={t("usage_range_label")} className="flex items-center gap-0.5">
-          {RANGES.map((range) => {
-            const active = filters.range === range.value;
-            return (
-              <Button
-                key={range.value}
-                size="sm"
-                variant={active ? "secondary" : "ghost"}
-                aria-pressed={active}
-                onClick={() => onChange({ range: range.value })}
-              >
-                {t(range.labelKey)}
-              </Button>
-            );
-          })}
-        </div>
+        <Segmented
+          className="st-switch-small"
+          label={t("usage_range_label")}
+          value={filters.range}
+          onChange={(key) => onChange({ range: key })}
+          items={RANGES.map((o) => [o.value, t(o.labelKey)] as const)}
+        />
 
         <FilterSelect
           label={t("usage_filter_project")}
@@ -140,14 +157,20 @@ export function UsageFilterBar({
           label={t("usage_filter_provider")}
           value={filters.provider}
           allLabel={t("usage_filter_all_providers")}
-          options={(options?.providers ?? []).map((option) => ({ value: option.provider, label: option.label }))}
+          options={(options?.providers ?? []).map((option) => ({
+            value: option.provider,
+            label: option.label,
+          }))}
           onChange={(provider) => onChange({ provider, model: null })}
         />
         <FilterSelect
           label={t("usage_filter_model")}
           value={filters.model}
           allLabel={t("usage_filter_all_models")}
-          options={[...new Set(models.map((option) => option.model))].map((model) => ({ value: model, label: model }))}
+          options={[...new Set(models.map((option) => option.model))].map((model) => ({
+            value: model,
+            label: model,
+          }))}
           onChange={(model) => onChange({ model })}
         />
         {filters.view === "generation" && (
@@ -160,10 +183,17 @@ export function UsageFilterBar({
           />
         )}
 
-        <Button size="sm" variant="ghost" className="ml-auto" onClick={onRefresh}>
-          <RefreshCw aria-hidden="true" data-icon="inline-start" className={cn(refreshing && "animate-spin")} />
-          {t("usage_refresh")}
-        </Button>
+        {overviewToggle}
+        {!overviewToggle && (
+          <Button size="sm" variant="ghost" className="ml-auto" onClick={onRefresh}>
+            <RefreshCw
+              aria-hidden="true"
+              data-icon="inline-start"
+              className={cn(refreshing && "animate-spin")}
+            />
+            {t("usage_refresh")}
+          </Button>
+        )}
       </div>
 
       {chips.length > 0 && (

@@ -1,3 +1,5 @@
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { Link2 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { CircleAlert, CircleCheck, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -81,11 +83,11 @@ export function AssetLibraryBindingsBlock({
   ];
 
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
+    <section aria-labelledby={headingId} className="st-panel flex flex-col gap-3">
       <div className="flex min-w-0 flex-col gap-1">
-        <h3 id={headingId} className="text-base font-medium">
+        <FormLabel icon={Link2} id={headingId} className="text-base font-medium">
           {t("asset_library_bindings_title")}
-        </h3>
+        </FormLabel>
         <p className="text-sm text-muted-foreground">{t("asset_library_bindings_desc")}</p>
       </div>
 
@@ -95,13 +97,16 @@ export function AssetLibraryBindingsBlock({
           {t("common:loading")}
         </p>
       ) : load.status === "error" ? (
-        <RequestErrorNotice error={load.error} action={{ label: t("common:retry"), onClick: () => void fetchBindings() }} />
+        <RequestErrorNotice
+          error={load.error}
+          action={{ label: t("common:retry"), onClick: () => void fetchBindings() }}
+        />
       ) : load.credentials.length === 0 ? (
         <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
           {t("asset_library_bindings_empty")}
         </p>
       ) : (
-        <div className="rounded-lg border border-border">
+        <div className="st-records st-bindings rounded-lg border border-border">
           <Table className="table-fixed">
             <TableHeader>
               <TableRow>
@@ -117,7 +122,7 @@ export function AssetLibraryBindingsBlock({
                 const binding = credential.binding;
                 return (
                   <TableRow key={key}>
-                    <TableCell>
+                    <TableCell data-label={t("asset_library_col_credential")}>
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <TruncatedText text={credential.name} className="text-sm font-medium" />
                         <span className="text-xs text-muted-foreground">
@@ -127,10 +132,13 @@ export function AssetLibraryBindingsBlock({
                               : "asset_library_credential_custom",
                           )}
                         </span>
-                        <TruncatedText text={credential.endpoint} className="font-mono text-xs text-muted-foreground" />
+                        <TruncatedText
+                          text={credential.endpoint}
+                          className="font-mono text-xs text-muted-foreground"
+                        />
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label={t("asset_library_col_account")}>
                       <Select
                         items={accountItems}
                         value={binding ? String(binding.account_id) : UNBOUND}
@@ -156,9 +164,12 @@ export function AssetLibraryBindingsBlock({
                         </SelectContent>
                       </Select>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label={t("asset_library_col_status")}>
                       {busy ? (
-                        <Loader2 aria-label={t("common:loading")} className="size-4 animate-spin text-primary" />
+                        <Loader2
+                          aria-label={t("common:loading")}
+                          className="size-4 animate-spin text-primary"
+                        />
                       ) : binding?.status === "confirmed" ? (
                         <span className="flex items-center gap-1.5 text-sm text-good">
                           <CircleCheck aria-hidden className="size-4" />
@@ -184,7 +195,9 @@ export function AssetLibraryBindingsBlock({
                           </Button>
                         </div>
                       ) : (
-                        <span className="text-sm text-muted-foreground">{t("asset_library_binding_unbound")}</span>
+                        <span className="text-sm text-muted-foreground">
+                          {t("asset_library_binding_unbound")}
+                        </span>
                       )}
                     </TableCell>
                   </TableRow>

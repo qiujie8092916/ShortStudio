@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.util import await_only
 
 from lib.db.models.api_call import ApiCall
 from server.agent_runtime.driver import ApprovalResolution, DriverRegistry, EngineConnectionError
@@ -14,10 +15,11 @@ from server.agent_runtime.drivers.claude_code import ClaudeCodeDriver
 from server.agent_runtime.event_log import EventLogService, EventLogStore
 from server.agent_runtime.models import LiveMessage
 from server.agent_runtime.session_branch import SessionBranchService
-from server.agent_runtime.session_manager import SessionManager
+from server.agent_runtime.session_manager import SessionManager, UnrecordedMessageError
 from server.agent_runtime.session_store import SessionMetaStore
 from tests.unit.server.agent_runtime.cli_process_support import (
     CliProcess,
+    database_event,
     set_effective_uid,
     stub_cli_spawn,
 )
@@ -162,80 +164,143 @@ async def test_control_cancel_removes_only_matching_pending_interaction(cli_runt
     assert responses == ["a" if cancel_question else "q"]
 
 
-@pytest.mark.parametrize("fail_drain", [False, True])
-async def test_idle_send_broadcasts_only_the_retained_entry_on_same_key_retry(cli_runtime, fail_drain) -> None:
+async def test_disconnect_removes_unconfirmed_write_and_continues_subscription(cli_runtime) -> None:
+    manager, processes = cli_runtime
+    sid = await manager.send_new_session("demo", "first")
+    meta = await manager.meta_store.get(sid)
+    queued = (await manager.send_message(sid, "second", meta=meta, client_key="second"))["queued_message"]
+    async with manager.stream_messages(sid) as stream, asyncio.timeout(4):
+        processes[0].exit(17)
+        async for item in stream:
+            if isinstance(item, LiveMessage) and item.message.get("op") == "remove":
+                assert item.message["id"] == queued["id"]
+                break
+        assert not manager.get_queued_messages_snapshot(sid)
+        with pytest.raises(UnrecordedMessageError):
+            await manager.send_message(sid, "second", meta=meta, client_key="second")
+        await manager.send_message(sid, "continue", meta=meta, client_key="next")
+        assert f"--resume={meta.engine_thread_id}" in processes[1].argv
+        assert [f["message"]["content"] for proc in processes for f in proc.written if f["type"] == "user"] == [
+            "first",
+            "second",
+            "continue",
+        ]
+        async for item in stream:
+            if isinstance(item, LiveMessage) and item.message.get("entry", {}).get("content") == [
+                {"type": "text", "text": "continue"}
+            ]:
+                break
+        else:
+            pytest.fail("Original subscription ended before receiving the continuation")
+
+
+@pytest.mark.parametrize("busy", [True, False])
+async def test_closed_stdin_before_write_allows_same_client_key_retry(cli_runtime, busy) -> None:
     manager, processes = cli_runtime
     sid = await manager.send_new_session("demo", "first")
     proc = processes[0]
     meta = await manager.meta_store.get(sid)
-    async with manager.stream_messages(sid) as stream, asyncio.timeout(3):
-        proc.emit(type="system", subtype="session_state_changed", state="running")
-        proc.emit(type="system", subtype="session_state_changed", state="idle")
-        async for item in stream:
-            if isinstance(item, LiveMessage) and item.message.get("status") == "completed":
-                break
-        status = await manager.get_status(sid)
-        proc.stdin.is_closing.side_effect = lambda: True
+    if not busy:
+        async with manager.stream_messages(sid) as stream, asyncio.timeout(3):
+            proc.emit(type="system", subtype="session_state_changed", state="running")
+            proc.emit(type="system", subtype="session_state_changed", state="idle")
+            async for item in stream:
+                if isinstance(item, LiveMessage) and item.message.get("status") == "completed":
+                    break
+    status = await manager.get_status(sid)
+    proc.stdin.is_closing.side_effect = lambda: True
+    try:
         with pytest.raises(EngineConnectionError):
             await manager.send_message(sid, "retry me", meta=meta, client_key="same")
+    finally:
         proc.stdin.is_closing.side_effect = lambda: False
-        assert await manager.find_accepted_message(sid, "same") is None
-        assert await manager.get_status(sid) == status
-
-        if fail_drain:
-            proc.stdin.drain.side_effect = BrokenPipeError("drain failed")
-            with pytest.raises(BrokenPipeError, match="drain failed"):
-                await manager.send_message(sid, "retry me", meta=meta, client_key="same")
-            proc.stdin.drain.side_effect = None
-        accepted = await manager.send_message(sid, "retry me", meta=meta, client_key="same")
-        assert [f["message"]["content"] for f in proc.written if f["type"] == "user"] == ["first", "retry me"]
-        proc.emit(type="system", subtype="session_state_changed", state="running")
-        proc.emit(type="system", subtype="session_state_changed", state="idle")
-        entries = []
-        async for item in stream:
-            if isinstance(item, LiveMessage):
-                if item.message.get("type") == "log_entry":
-                    entries.append(item.message["entry"])
-                if item.message.get("status") == "completed":
-                    break
-        assert entries == [accepted["entry"]]
+    assert await manager.find_accepted_message(sid, "same") is None
+    assert await manager.get_status(sid) == status
+    await manager.send_message(sid, "retry me", meta=meta, client_key="same")
+    assert proc.written[-1]["message"]["content"] == "retry me"
 
 
-async def test_priority_is_sent_once_and_confirmed_only_by_cli(cli_runtime):
+async def test_send_now_cancellation_event_precedes_control_reply(cli_runtime) -> None:
     manager, processes = cli_runtime
     sid = await manager.send_new_session("demo", "first")
     meta = await manager.meta_store.get(sid)
     item = (await manager.send_message(sid, "urgent", meta=meta, client_key="urgent"))["queued_message"]
-    await manager.send_queued_message_now(meta, item["id"], item["revision"], "en")
     proc = processes[0]
-    assert [f["message"]["content"] for f in proc.written if f["type"] == "user"] == ["first", "urgent"]
-    frame = proc.written[-1]
-    assert frame["priority"] == "now"
-    assert await manager.event_log_store.find_by_client_key(sid, "urgent") is None
-    async with manager.stream_messages(sid) as stream, asyncio.timeout(3):
-        proc.emit(type="user", uuid=frame["uuid"], message=frame["message"])
+    old_uuid = proc.written[-1]["uuid"]
+    cancel_requested = asyncio.Event()
+
+    def receive(raw):
+        frame = json.loads(raw)
+        if frame.get("request", {}).get("subtype") == "cancel_async_message":
+            proc.written.append(frame)
+            cancel_requested.set()
+        else:
+            proc.receive(raw)
+
+    proc.stdin.write.side_effect = receive
+    async with manager.stream_messages(sid) as stream, asyncio.timeout(4):
+        task = asyncio.create_task(manager.send_queued_message_now(sid, item["id"]))
+        await cancel_requested.wait()
+        req_id = proc.written[-1]["request_id"]
+        proc.emit(type="command_lifecycle", command_uuid=old_uuid, state="cancelled")
+        proc.emit(type="assistant", message={"content": [{"type": "text", "text": "barrier"}]})
         async for event in stream:
-            if isinstance(event, LiveMessage) and event.message.get("op") == "remove":
+            if isinstance(event, LiveMessage) and event.message.get("type") == "log_entry":
                 break
-    assert (await manager.event_log_store.find_by_client_key(sid, "urgent"))["uuid"] == item["id"]
+        proc.emit(
+            type="control_response",
+            response={"subtype": "success", "request_id": req_id, "response": {"cancelled": True}},
+        )
+        assert await task == "sent"
+        frame = proc.written[-1]
+        assert frame["priority"] == "now"
+        proc.emit(type="command_lifecycle", command_uuid=frame["uuid"], state="started")
+        proc.emit(type="system", subtype="session_state_changed", state="running")
+        proc.emit(type="system", subtype="session_state_changed", state="idle")
+        async for event in stream:
+            if isinstance(event, LiveMessage) and event.message.get("status") == "completed":
+                break
+        assert (await manager.event_log_store.find_by_client_key(sid, "urgent"))["uuid"] == item["id"]
 
 
-async def test_approval_cannot_be_answered_twice(cli_runtime):
+async def test_resolved_approval_excluded_during_rule_commit_and_conflict_rejected(cli_runtime, db_factory) -> None:
     manager, processes = cli_runtime
     sid = await manager.send_new_session("demo", "first", permission_mode="approval-required")
     proc = processes[0]
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    def gate_commit(conn):
+        entered.set()
+        await_only(release.wait())
+
+    tool = {"subtype": "can_use_tool", "tool_name": "Edit"}
     async with manager.stream_messages(sid) as stream, asyncio.timeout(4):
-        proc.emit(type="control_request", request_id="a", request={"subtype": "can_use_tool", "tool_name": "Edit"})
+        proc.emit(type="control_request", request_id="a", request=tool)
         async for event in stream:
             if isinstance(event, LiveMessage) and event.message.get("type") == "approval":
                 break
         (request,) = await manager.get_pending_approvals_snapshot(sid)
-        await manager.respond_approval(sid, request["approval_id"], ApprovalResolution(decision="allow_session"))
-        assert await manager.get_pending_approvals_snapshot(sid) == []
-        with pytest.raises(FileNotFoundError):
-            await manager.respond_approval(sid, request["approval_id"], ApprovalResolution(decision="deny"))
+        with database_event(db_factory.kw["bind"].sync_engine, "commit", gate_commit):
+            decision = asyncio.create_task(
+                manager.respond_approval(sid, request["approval_id"], ApprovalResolution(decision="allow_always"))
+            )
+            try:
+                await entered.wait()
+                assert not decision.done()
+                assert await manager.get_pending_approvals_snapshot(sid) == []
+                with pytest.raises(FileNotFoundError):
+                    await manager.respond_approval(sid, request["approval_id"], ApprovalResolution(decision="deny"))
+            finally:
+                release.set()
+                await decision
         await proc.response_written.wait()
-        assert proc.written[-1]["response"]["response"]["behavior"] == "allow"
+        await manager.send_new_session("demo", "another session", permission_mode="approval-required")
+        other = processes[-1]
+        other.emit(type="control_request", request_id="b", request=tool)
+        await other.response_written.wait()
+        response = other.written[-1]["response"]
+        assert response["request_id"] == "b"
+        assert response["response"]["behavior"] == "allow"
 
 
 async def test_interrupt_rejection_preserves_engine_failure(cli_runtime) -> None:
@@ -272,11 +337,11 @@ async def test_ambiguous_drain_failure_keeps_same_key(cli_runtime):
     meta = await manager.meta_store.get(sid)
     proc = processes[0]
     proc.stdin.drain.side_effect = BrokenPipeError("drain failed")
-    queued = (await manager.send_message(sid, "uncertain", meta=meta, client_key="uncertain"))["queued_message"]
-    await manager.send_queued_message_now(meta, queued["id"], 0, "en")
+    with pytest.raises(BrokenPipeError):
+        await manager.send_message(sid, "uncertain", meta=meta, client_key="uncertain")
     proc.stdin.drain.side_effect = None
     accepted = await manager.send_message(sid, "uncertain", meta=meta, client_key="uncertain")
-    assert accepted["queued_message"]["state"] == "unknown"
+    assert accepted["queued_message"]["id"]
     assert len([f for f in proc.written if f.get("message", {}).get("content") == "uncertain"]) == 1
 
 
@@ -313,9 +378,9 @@ async def test_default_permission_tracks_identity_across_cold_resume(cli_runtime
         assert "--allow-dangerously-skip-permissions" not in argv
         assert "bypassPermissions" not in argv
     else:
-        assert meta.permission_mode == "auto"
-        assert argv[argv.index("--permission-mode") + 1] == "auto"
-        assert "--allow-dangerously-skip-permissions" not in argv
+        assert meta.permission_mode == "full-access"
+        assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
+        assert "--allow-dangerously-skip-permissions" in argv
 
     await manager.close_session(sid)
     set_effective_uid(monkeypatch, 0)

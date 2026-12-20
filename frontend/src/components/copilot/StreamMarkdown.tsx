@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ComponentType, type MouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation } from "wouter";
+import { useOpenAppLink } from "@/hooks/useOpenAppLink";
 import { parseAppLink } from "@/utils/app-link";
 import { voidCall } from "@/utils/async";
 
@@ -71,7 +71,7 @@ interface MdastNode {
 function markAppLinks(node: MdastNode): void {
   const link = node.type === "link" && node.url ? parseAppLink(node.url, window.location.origin) : null;
   if (link) {
-    node.data = { ...node.data, hName: APP_LINK_TAG, hProperties: { href: link } };
+    node.data = { ...node.data, hName: APP_LINK_TAG, hProperties: { href: link.href } };
   }
   node.children?.forEach(markAppLinks);
 }
@@ -79,7 +79,7 @@ function markAppLinks(node: MdastNode): void {
 const remarkAppLinks = () => markAppLinks;
 
 function AppLink({ href, children }: { href?: string; children?: ReactNode }) {
-  const [, navigate] = useLocation();
+  const open = useOpenAppLink();
   const link = href ? parseAppLink(href, window.location.origin) : null;
   if (!href || !link) return <span>{children}</span>;
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -87,8 +87,7 @@ function AppLink({ href, children }: { href?: string; children?: ReactNode }) {
       return;
     }
     event.preventDefault();
-    // 同一条审片链接可反复点击。标记跟随历史记录，复制地址时不携带。
-    navigate(link, { state: { appLinkId: event.timeStamp } });
+    open(link);
   };
   return (
     <a

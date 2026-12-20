@@ -1,0 +1,63 @@
+/* Application data tables only. Rich text and chart accessibility markup keep their own layout. */
+.studio-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--card);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.studio-table > thead > tr > th {
+  padding: 0.7rem 0.75rem;
+  text-align: start;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  vertical-align: middle;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.studio-table > tbody > tr > td {
+  padding: 0.7rem 0.75rem;
+  font-size: inherit;
+  line-height: inherit;
+  color: var(--foreground);
+  font-weight: 400;
+  vertical-align: middle;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--border);
+}
+.studio-table > tbody > tr:hover {
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
+}
+.studio-table > thead > tr > th.text-right,
+.studio-table > tbody > tr > td:is(.text-right, [data-numeric]) {
+  text-align: end;
+}
+.studio-table .num {
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.studio-table .table-secondary,
+.studio-table td small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+.studio-table .table-link {
+  color: inherit;
+  font-weight: 500;
+  text-decoration: none;
+}
+.studio-table .table-link:hover,
+.studio-table .table-link:focus-visible {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

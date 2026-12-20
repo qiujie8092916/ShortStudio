@@ -7,5 +7,5 @@ export default {
   'username': 'Имя пользователя',
   'password': 'Пароль',
   'login_subtitle': 'Войдите в свою учётную запись',
-  'first_login_help': 'Как найти логин и пароль по умолчанию',
+  'first_login_help': 'Используйте логин и пароль, заданные при установке. За помощью обратитесь к администратору.',
 } satisfies Record<keyof typeof enAuth, string> & Record<string, string>;

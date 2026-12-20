@@ -1,8 +1,8 @@
-"""项目里出现过的条目编号（ADR 0004：编号只分配、不复用）。
+"""项目里出现过的条目编号（``docs/adr/0090``：编号只分配、不复用）。
 
 五个来源：剧本、版本历史（``versions/versions.json``）、产物清单、项目回收站里的删除记录（含快照里的剧本
 与剪辑时间线）、剪辑时间线的片段引用。迁移与整份剧本落盘按它确定发号下界；脚本规划已占的号
-由账本高水位保留，不依赖会被清理的历史记录来判断编号能否沿用。
+由账本高水位保留，内容确认另发新号，不依赖会被清理的历史记录来判断编号能否沿用。
 """
 
 import json
@@ -16,8 +16,8 @@ from lib.edit_timeline.store import episode_timeline_dirs
 from lib.infra.json_io import atomic_write_json
 from lib.infra.path_safety import safe_join
 from lib.project.project_trash import SCRIPT_ENTRY_KIND, SCRIPT_OVERWRITE_KIND, is_structure_file, trash_dir
-from lib.script.formal_script import formal_script_filename
 from lib.script.item_ids import ITEM_ID_RE, ItemIdIssuer, episode_item_id_high_water, reissue_item_ids
+from lib.script.script_review import formal_script_filename
 from lib.script.script_skeleton import resolve_kind_items
 
 _ID_FIELDS = frozenset({"segment_id", "scene_id", "shot_id", "unit_id"})

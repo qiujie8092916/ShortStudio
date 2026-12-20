@@ -113,19 +113,19 @@ export function FormSection({
   children: React.ReactNode;
 }) {
   return (
-    <section id={`ce-section-${id}`} aria-labelledby={`ce-section-${id}-title`} className="relative scroll-mt-4 pl-8">
-      <span aria-hidden className="absolute top-7 bottom-0 left-2.5 w-px bg-border" />
+    <section id={`ce-section-${id}`} aria-labelledby={`ce-section-${id}-title`} className="st-panel relative mb-4 scroll-mt-4">
+      <div className="flex items-center gap-2">
       <span
         aria-hidden
-        className="absolute top-0.5 left-0 grid size-5 place-items-center rounded-full border border-primary/40 bg-primary/15 text-xs text-primary tabular-nums"
+        className="grid size-6 shrink-0 place-items-center rounded-full border border-primary/40 bg-primary/15 text-xs text-primary tabular-nums"
       >
         {step}
       </span>
       <h3 id={`ce-section-${id}-title`} className="text-base font-medium">
         {title}
-      </h3>
-      <p className="mt-0.5 mb-3 max-w-[40em] text-sm text-muted-foreground">{desc}</p>
-      <div className="mb-6 rounded-lg border border-border p-4">{children}</div>
+      </h3></div>
+      <p className="mt-2 mb-4 max-w-[40em] text-sm text-muted-foreground">{desc}</p>
+      <div className="border-t border-border pt-4">{children}</div>
     </section>
   );
 }

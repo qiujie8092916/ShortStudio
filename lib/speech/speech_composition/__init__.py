@@ -285,44 +285,52 @@ def _append_structured_entry(
     )
 
 
-def _append_utterances(
+def _append_video_prompt_dialogue(
     entries: list[SpeechInputUtterance],
     problems: list[SpeechProblem],
     unit_id: str,
-    source: Mapping[str, object],
+    video_prompt: object,
 ) -> None:
-    raw_entries = source.get("utterances", [])
-    if isinstance(raw_entries, list):
-        for index, raw in enumerate(raw_entries):
+    if isinstance(video_prompt, str) or video_prompt is None:
+        return
+    if not isinstance(video_prompt, Mapping):
+        problems.append(_parse_problem(unit_id, SpeechFieldLocation(("video_prompt",))))
+        return
+    dialogue = video_prompt.get("dialogue")
+    if isinstance(dialogue, list):
+        for index, raw in enumerate(dialogue):
             if not isinstance(raw, Mapping):
-                problems.append(_parse_problem(unit_id, SpeechFieldLocation(("utterances", index))))
-                continue
-            kind = raw.get("kind")
-            if kind not in {"dialogue", "voiceover"}:
-                problems.append(_parse_problem(unit_id, SpeechFieldLocation(("utterances", index, "kind"))))
+                problems.append(_parse_problem(unit_id, SpeechFieldLocation(("video_prompt", "dialogue", index))))
                 continue
             _append_structured_entry(
                 entries,
                 problems,
                 unit_id,
-                text=raw.get("text"),
+                text=raw.get("line"),
                 speaker=raw.get("speaker"),
-                speaker_required=kind == "dialogue",
-                text_location=SpeechFieldLocation(("utterances", index, "text")),
-                speaker_location=SpeechFieldLocation(("utterances", index, "speaker")),
+                speaker_required=True,
+                text_location=SpeechFieldLocation(("video_prompt", "dialogue", index, "line")),
+                speaker_location=SpeechFieldLocation(("video_prompt", "dialogue", index, "speaker")),
             )
-    else:
-        problems.append(_parse_problem(unit_id, SpeechFieldLocation(("utterances",))))
+    elif dialogue is not None:
+        problems.append(_parse_problem(unit_id, SpeechFieldLocation(("video_prompt", "dialogue"))))
 
 
 def adapt_narration_segment(segment: Mapping[str, object]) -> SpeechUnitSnapshot:
-    """Read the narration verbatim. Only separate character lines can cause mixed speech."""
+    """Translate a narration segment into its spoken entries.
+
+    Each ``video_prompt.dialogue`` line becomes a speaker-owned entry, followed by
+    ``novel_text`` as one speakerless voiceover entry. Nothing is deduplicated: a
+    segment that carries dialogue therefore composes as mixed speech, even when the
+    dialogue repeats or quotes the body text (ADR 0089).
+    """
+
     unit_id = segment.get("segment_id")
     normalized_unit_id = unit_id if isinstance(unit_id, str) else ""
     text = segment.get("novel_text")
     problems = _initial_problems(segment, normalized_unit_id, "segment_id")
     entries: list[SpeechInputUtterance] = []
-    _append_utterances(entries, problems, normalized_unit_id, segment)
+    _append_video_prompt_dialogue(entries, problems, normalized_unit_id, segment.get("video_prompt", _MISSING))
     if isinstance(text, str) and text.strip():
         entries.append(
             SpeechInputUtterance(
@@ -344,7 +352,76 @@ def adapt_drama_scene(scene: Mapping[str, object]) -> SpeechUnitSnapshot:
     normalized_unit_id = unit_id if isinstance(unit_id, str) else ""
     entries: list[SpeechInputUtterance] = []
     problems = _initial_problems(scene, normalized_unit_id, "scene_id")
-    _append_utterances(entries, problems, normalized_unit_id, scene)
+    raw_entries = scene.get("utterances", _MISSING)
+    legacy_video_prompt = scene.get("video_prompt")
+    if isinstance(raw_entries, list):
+        for index, raw in enumerate(raw_entries):
+            if not isinstance(raw, Mapping):
+                problems.append(_parse_problem(normalized_unit_id, SpeechFieldLocation(("utterances", index))))
+                continue
+            kind = raw.get("kind")
+            if kind not in {"dialogue", "voiceover"}:
+                problems.append(_parse_problem(normalized_unit_id, SpeechFieldLocation(("utterances", index, "kind"))))
+                continue
+            _append_structured_entry(
+                entries,
+                problems,
+                normalized_unit_id,
+                text=raw.get("text"),
+                speaker=raw.get("speaker"),
+                speaker_required=kind == "dialogue",
+                text_location=SpeechFieldLocation(("utterances", index, "text")),
+                speaker_location=SpeechFieldLocation(("utterances", index, "speaker")),
+            )
+    elif raw_entries is _MISSING:
+        video_prompt = legacy_video_prompt
+        dialogue = video_prompt.get("dialogue") if isinstance(video_prompt, Mapping) else None
+        if isinstance(dialogue, list):
+            for index, raw in enumerate(dialogue):
+                if not isinstance(raw, Mapping):
+                    problems.append(
+                        _parse_problem(normalized_unit_id, SpeechFieldLocation(("video_prompt", "dialogue", index)))
+                    )
+                    continue
+                speaker = raw.get("speaker")
+                if speaker is not None and not isinstance(speaker, str):
+                    problems.append(
+                        _parse_problem(
+                            normalized_unit_id,
+                            SpeechFieldLocation(("video_prompt", "dialogue", index, "speaker")),
+                        )
+                    )
+                    continue
+                named_speaker = speaker.strip() if isinstance(speaker, str) else ""
+                _append_structured_entry(
+                    entries,
+                    problems,
+                    normalized_unit_id,
+                    text=raw.get("line"),
+                    speaker=named_speaker or None,
+                    speaker_required=bool(named_speaker),
+                    text_location=SpeechFieldLocation(("video_prompt", "dialogue", index, "line")),
+                    speaker_location=SpeechFieldLocation(("video_prompt", "dialogue", index, "speaker")),
+                )
+        elif dialogue is not None:
+            problems.append(_parse_problem(normalized_unit_id, SpeechFieldLocation(("video_prompt", "dialogue"))))
+        voiceover = scene.get("voiceover")
+        if isinstance(voiceover, list):
+            for index, text in enumerate(voiceover):
+                _append_structured_entry(
+                    entries,
+                    problems,
+                    normalized_unit_id,
+                    text=text,
+                    speaker=None,
+                    speaker_required=False,
+                    text_location=SpeechFieldLocation(("voiceover", index)),
+                    speaker_location=SpeechFieldLocation(("voiceover", index)),
+                )
+        elif voiceover is not None:
+            problems.append(_parse_problem(normalized_unit_id, SpeechFieldLocation(("voiceover",))))
+    else:
+        problems.append(_parse_problem(normalized_unit_id, SpeechFieldLocation(("utterances",))))
     return SpeechUnitSnapshot(normalized_unit_id, tuple(entries), tuple(problems))
 
 
@@ -355,7 +432,7 @@ def adapt_ad_shot(shot: Mapping[str, object]) -> SpeechUnitSnapshot:
     normalized_unit_id = unit_id if isinstance(unit_id, str) else ""
     entries: list[SpeechInputUtterance] = []
     problems = _initial_problems(shot, normalized_unit_id, "shot_id")
-    _append_utterances(entries, problems, normalized_unit_id, shot)
+    _append_video_prompt_dialogue(entries, problems, normalized_unit_id, shot.get("video_prompt", _MISSING))
     voiceover = shot.get("voiceover_text", _MISSING)
     if isinstance(voiceover, str):
         if voiceover.strip():
@@ -480,7 +557,7 @@ def video_unit_replan_problems(
 def replan_marked_only_for_mixed_speech(skeleton_kind: str, unit: Mapping[str, object]) -> bool:
     """单位带 ``needs_replan``，且去掉标记后发声准入只因台词与画外音混合而不通过。
 
-    这类单位的存量视频照常补录、按常规判时效，单位本身仍需重新规划；其余原因
+    这类单位的存量视频照常补录、按常规判时效，单位本身仍需重新规划（``docs/adr/0098``）；其余原因
     带标记的单位，以及这类单位的分镜图、配音与呈现，仍不是正式产物。
     """
     if unit.get("needs_replan") is not True:

@@ -4,6 +4,7 @@ import base64
 import binascii
 import json
 import logging
+import math
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -48,6 +49,15 @@ MAX_BILLED_DURATION_SECONDS = 86400
 MAX_PROVIDER_RESPONSE_BYTES = 64 * 1024
 
 
+def _duration_seconds(value: object) -> int | None:
+    """SQLite INTEGER columns can contain fractional seconds from older video integrations."""
+    if value is None or isinstance(value, int):
+        return value
+    if not isinstance(value, float) or not math.isfinite(value) or value < 0:
+        return None
+    return max(1, math.floor(value + 0.5)) if value else 0
+
+
 def _persisted_size(value: object) -> int:
     """该值落进 JSON 列时占的字节数。
 
@@ -73,6 +83,15 @@ def bound_provider_response(body: object) -> object:
     while prefix and _persisted_size({"truncated": True, "body": prefix}) > MAX_PROVIDER_RESPONSE_BYTES:
         prefix = prefix[: len(prefix) // 2]
     return {"truncated": True, "body": prefix}
+
+
+PROJECT_LEVEL_SEGMENT_KEY = "\x00__project__"
+
+_MEDIA_CALL_TYPES = ("image", "video", "audio")
+
+
+def _cancelled_agent_turn() -> ColumnElement[bool]:
+    return and_(ApiCall.status == CallStatus.CANCELLED, ApiCall.purpose == CallPurpose.ASSISTANT_SESSION)
 
 
 @dataclass(frozen=True)
@@ -141,6 +160,23 @@ def _parse_billing_snapshot(raw: object) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
+def _classify_asset_output_path(output_path: str | None) -> str:
+    """从 api_call.output_path 推断资产类型（characters/scenes/props/products/other）。
+
+    v0→v1 迁移前的历史任务会写入 ``clues/...`` 路径，这里归并到 props，
+    与迁移默认的 clue→prop 映射一致，避免旧账单被静默归入 other 而丢失。
+    """
+    if not output_path:
+        return "other"
+    normalized = output_path.replace("\\", "/").lower()
+    for asset_type in ("characters", "scenes", "props", "products"):
+        if f"/{asset_type}/" in normalized or normalized.startswith(f"{asset_type}/"):
+            return asset_type
+    if "/clues/" in normalized or normalized.startswith("clues/"):
+        return "props"
+    return "other"
+
+
 @dataclass(frozen=True, slots=True)
 class InterruptedCallSettlement:
     """启动收口翻掉的一行：调用 id、所属项目与翻成的终态，供上层发项目事件。"""
@@ -170,6 +206,31 @@ def _interrupted_target(task_id: str | None, task_statuses: dict[str, str]) -> t
     if status == "cancelled":
         return CallStatus.CANCELLED, None
     return CallStatus.FAILED, None
+
+
+def metered_usd(usd_cny: float):
+    """Converted amount for ordering only. Leave missing prices and subscriptions last."""
+    unit = func.coalesce(ApiCall.currency, "USD")
+    priced = and_(
+        ApiCall.status != CallStatus.PENDING,
+        or_(ApiCall.billing_mode.is_(None), ApiCall.billing_mode != "subscription"),
+    )
+    return case((priced, case((unit == "USD", ApiCall.cost_amount), (unit == "CNY", ApiCall.cost_amount / usd_cny))))
+
+
+def usage_order(sort, columns, identity):
+    field = sort.removeprefix("-")
+    value = columns[field]
+    return [value.desc().nulls_last() if sort.startswith("-") else value.asc().nulls_last(), identity.desc()]
+
+
+def _after_rank(statement, identity, order, anchor):
+    """Locate the last visible ID inside the same filtered, stably ordered result."""
+    ranked = statement.with_only_columns(
+        identity.label("identity"), func.row_number().over(order_by=order).label("position")
+    ).cte()
+    position = select(ranked.c.position).where(ranked.c.identity == anchor).scalar_subquery()
+    return identity.in_(select(ranked.c.identity).where(ranked.c.position > position))
 
 
 class UsageRepository(BaseRepository):
@@ -261,7 +322,7 @@ class UsageRepository(BaseRepository):
             model=model,
             prompt=prompt,
             resolution=resolution,
-            duration_seconds=duration_seconds,
+            duration_seconds=_duration_seconds(duration_seconds),
             aspect_ratio=aspect_ratio,
             generate_audio=generate_audio,
             status=CallStatus.PENDING,
@@ -321,7 +382,7 @@ class UsageRepository(BaseRepository):
         )
 
         billed = settlement.billed_duration_seconds
-        effective_duration_seconds = (
+        effective_duration_seconds = _duration_seconds(
             billed if billed is not None and 0 < billed <= MAX_BILLED_DURATION_SECONDS else row.duration_seconds
         )
 
@@ -579,7 +640,7 @@ class UsageRepository(BaseRepository):
         calls: list[AgentModelCall],
         billing_mode: str = "metered",
     ) -> list[int]:
-        """Agent 会话的一轮：每个模型写一条终态行，返回各行 id（ADR 0016）。
+        """Agent 会话的一轮：每个模型写一条终态行，返回各行 id（docs/adr/0102）。
 
         ``billing_mode="subscription"`` 时不计入现金成本（``cost_amount=NULL``），
         将目录推算参考值单独落入 ``api_equivalent_cost``，与按量付费现金总额物理隔离。
@@ -732,6 +793,115 @@ class UsageRepository(BaseRepository):
         )
         await self.session.commit()
 
+    async def get_actual_costs_by_segment(
+        self,
+        project_name: str,
+    ) -> dict[str, dict[str, dict[str, float]]]:
+        """按 segment_id + call_type + currency 汇总实际费用。
+
+        Returns:
+            {segment_id: {call_type: {currency: total_amount}}}
+            segment_id 为 None 的记录归入 ``PROJECT_LEVEL_SEGMENT_KEY`` 键。
+        """
+        stmt = (
+            select(
+                ApiCall.segment_id,
+                ApiCall.call_type,
+                ApiCall.currency,
+                func.sum(ApiCall.cost_amount).label("total"),
+            )
+            .where(
+                ApiCall.project_name == project_name,
+                or_(ApiCall.status.in_((CallStatus.SUCCESS, CallStatus.FAILED)), _cancelled_agent_turn()),
+                ApiCall.cost_amount > 0,
+                or_(ApiCall.billing_mode.is_(None), ApiCall.billing_mode != "subscription"),
+            )
+            .group_by(ApiCall.segment_id, ApiCall.call_type, ApiCall.currency)
+        )
+        stmt = self._scope_query(stmt, ApiCall)
+        rows = (await self.session.execute(stmt)).all()
+
+        result: dict[str, dict[str, dict[str, float]]] = {}
+        for seg_id, call_type, currency, total in rows:
+            key = seg_id if seg_id is not None else PROJECT_LEVEL_SEGMENT_KEY
+            result.setdefault(key, {}).setdefault(call_type, {})[currency] = round(total, 6)
+        return result
+
+    async def get_unpriced_calls_by_model(self, project_name: str) -> list[tuple[str, str, str, int]]:
+        """已结算但未定价（``cost_amount`` 为 NULL）的调用，按 (call_type, provider, model) 计数。
+
+        0 是定价为零，不在其中；历史上记为 0 的调用不会被追认为未定价。
+        """
+        stmt = (
+            select(ApiCall.call_type, ApiCall.provider, ApiCall.model, func.count().label("calls"))
+            .where(
+                ApiCall.project_name == project_name,
+                or_(
+                    ApiCall.status == CallStatus.SUCCESS,
+                    and_(ApiCall.call_type == CALL_TYPE_TEXT, ApiCall.status == CallStatus.FAILED),
+                    _cancelled_agent_turn(),
+                ),
+                ApiCall.cost_amount.is_(None),
+                or_(ApiCall.billing_mode.is_(None), ApiCall.billing_mode != "subscription"),
+            )
+            .group_by(ApiCall.call_type, ApiCall.provider, ApiCall.model)
+        )
+        stmt = self._scope_query(stmt, ApiCall)
+        rows = (await self.session.execute(stmt)).all()
+        return [(call_type, provider, model, calls) for call_type, provider, model, calls in rows]
+
+    async def has_media_calls(self, project_name: str) -> bool:
+        """本机是否有这个项目成功的媒体调用记录。
+
+        文本调用与失败、进行中的调用都对应不到已有产物的费用，不计入。
+        """
+        stmt = self._scope_query(
+            select(ApiCall.id)
+            .where(
+                ApiCall.project_name == project_name,
+                ApiCall.status == CallStatus.SUCCESS,
+                ApiCall.call_type.in_(_MEDIA_CALL_TYPES),
+            )
+            .limit(1),
+            ApiCall,
+        )
+        return (await self.session.execute(stmt)).first() is not None
+
+    async def get_project_image_costs_by_asset_type(
+        self,
+        project_name: str,
+    ) -> dict[str, dict[str, float]]:
+        """project-level（segment_id is null）的 image 成本按 output_path 前缀分拆。
+
+        Returns:
+            {asset_type: {currency: total_amount}}，asset_type ∈ {characters, scenes, props, products, other}。
+        """
+        stmt = (
+            select(
+                ApiCall.output_path,
+                ApiCall.currency,
+                func.sum(ApiCall.cost_amount).label("total"),
+            )
+            .where(
+                ApiCall.project_name == project_name,
+                ApiCall.status == CallStatus.SUCCESS,
+                ApiCall.cost_amount > 0,
+                ApiCall.call_type == "image",
+                ApiCall.segment_id.is_(None),
+                or_(ApiCall.billing_mode.is_(None), ApiCall.billing_mode != "subscription"),
+            )
+            .group_by(ApiCall.output_path, ApiCall.currency)
+        )
+        stmt = self._scope_query(stmt, ApiCall)
+        rows = (await self.session.execute(stmt)).all()
+
+        result: dict[str, dict[str, float]] = {}
+        for output_path, currency, total in rows:
+            asset_type = _classify_asset_output_path(output_path)
+            bucket = result.setdefault(asset_type, {})
+            bucket[currency] = round(bucket.get(currency, 0) + total, 6)
+        return result
+
     async def list_records(
         self,
         *,
@@ -740,6 +910,8 @@ class UsageRepository(BaseRepository):
         segment_ids: tuple[str, ...] = (),
         limit: int = 20,
         cursor: UsageCursor | None = None,
+        sort: str | None = None,
+        usd_cny: float = 7,
     ) -> dict[str, Any]:
         """按 ``started_at DESC, id DESC`` 取一页使用记录。
 
@@ -753,7 +925,27 @@ class UsageRepository(BaseRepository):
         total = (await self.session.execute(count_stmt)).scalar() or 0
 
         page_clauses = [*clauses]
-        if cursor is not None:
+        order = [ApiCall.started_at.desc(), ApiCall.id.desc()]
+        if sort:
+            columns = {
+                "cost": metered_usd(usd_cny),
+                "record": ApiCall.id,
+                "time": ApiCall.started_at,
+                "end": ApiCall.finished_at,
+                "duration": ApiCall.duration_ms,
+                "model": ApiCall.model,
+                "status": ApiCall.status,
+                "media": ApiCall.call_type,
+                "project": ApiCall.project_name,
+                "target": ApiCall.segment_id,
+                "task": ApiCall.task_id,
+                "error": ApiCall.error_message,
+            }
+            order = usage_order(sort, columns, ApiCall.id)
+            if cursor:
+                base = self._scope_query(select(ApiCall.id).where(*clauses), ApiCall)
+                page_clauses.append(_after_rank(base, ApiCall.id, order, cursor.id))
+        elif cursor is not None:
             page_clauses.append(
                 or_(
                     ApiCall.started_at < cursor.started_at,
@@ -764,7 +956,7 @@ class UsageRepository(BaseRepository):
             select(ApiCall, Task.task_type)
             .outerjoin(Task, Task.task_id == ApiCall.task_id)
             .where(*page_clauses)
-            .order_by(ApiCall.started_at.desc(), ApiCall.id.desc())
+            .order_by(*order)
             .limit(limit + 1)
         )
         rows = (await self.session.execute(self._scope_query(items_stmt, ApiCall))).all()
@@ -794,6 +986,51 @@ class UsageRepository(BaseRepository):
     async def provider_display_names(self, provider_ids: set[str], *, locale: str = DEFAULT_LOCALE) -> dict[str, str]:
         """供应商 id → 目录里的显示名；目录查不到的回退 id 本身，查不到的 Agent 供应商给泛称。"""
         return await provider_display_names(self.session, provider_ids, locale=locale)
+
+    async def task_usage(self, task_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Fetch all currencies and billing states in a single scoped page query."""
+        result = {
+            key: {"calls": 0, "pending": 0, "unpriced_calls": 0, "subscription_calls": 0, "cost": {}}
+            for key in task_ids
+        }
+        if not result:
+            return result
+        pending = ApiCall.status == CallStatus.PENDING
+        done = ApiCall.status != CallStatus.PENDING
+        subscribed = ApiCall.billing_mode == "subscription"
+        metered = and_(done, or_(ApiCall.billing_mode.is_(None), ~subscribed))
+        currency = func.coalesce(ApiCall.currency, "USD")
+        stmt = (
+            select(
+                ApiCall.task_id,
+                currency.label("unit"),
+                func.min(ApiCall.model).label("model"),
+                func.count().label("calls"),
+                func.sum(case((pending, 1), else_=0)).label("pending"),
+                func.sum(case((and_(done, subscribed), 1), else_=0)).label("subscription_calls"),
+                func.sum(case((and_(metered, ApiCall.cost_amount.is_(None)), 1), else_=0)).label("unpriced_calls"),
+                func.sum(case((and_(metered, ApiCall.cost_amount > 0), ApiCall.cost_amount), else_=0)).label("amount"),
+            )
+            .where(ApiCall.task_id.in_(task_ids), *_view_clauses(False))
+            .group_by(ApiCall.task_id, currency)
+        )
+        for row in await self.session.execute(self._scope_query(stmt, ApiCall)):
+            item = result[row.task_id]
+            if row.model:
+                item["model"] = min(item.get("model", row.model), row.model)
+            for key in ("calls", "pending", "subscription_calls", "unpriced_calls"):
+                item[key] += int(getattr(row, key))
+            if row.amount > 0:
+                item["cost"][row.unit] = round(float(row.amount), 6)
+        return result
+
+    async def count_pending_calls(self, filters: UsageFilters) -> int:
+        stmt = (
+            select(func.count())
+            .select_from(ApiCall)
+            .where(ApiCall.status == CallStatus.PENDING, *usage_filter_clauses(filters))
+        )
+        return (await self.session.execute(self._scope_query(stmt, ApiCall))).scalar_one()
 
     async def fetch_summary_rows(self, *, filters: UsageFilters | None = None) -> list[UsageSummaryRow]:
         """期间内可聚合的调用行（轻投影）；pending 行不参与任何汇总口径。"""
@@ -873,6 +1110,8 @@ class UsageRepository(BaseRepository):
         filters: UsageFilters | None = None,
         limit: int = 20,
         cursor: UsageSessionCursor | None = None,
+        sort: str | None = None,
+        usd_cny: float = 7,
     ) -> dict[str, Any]:
         """按最近一轮的时间倒序取一页 Agent 会话；每个会话一行。
 
@@ -892,14 +1131,42 @@ class UsageRepository(BaseRepository):
         total = (await self.session.execute(count_stmt)).scalar() or 0
 
         page_stmt = grouped
-        if cursor is not None:
+        order = [last_started.desc(), ApiCall.session_id.desc()]
+        if sort:
+            if sort.lstrip("-") == "session":
+                titles = self._scope_query(
+                    select(AgentSession.sdk_session_id, AgentSession.title), AgentSession
+                ).subquery()
+                page_stmt = grouped.outerjoin(titles, titles.c.sdk_session_id == ApiCall.session_id)
+                session_label = func.min(titles.c.title)
+            else:
+                session_label = ApiCall.session_id
+            inputs = func.coalesce(func.sum(ApiCall.input_tokens), 0)
+            outputs = func.coalesce(func.sum(ApiCall.output_tokens), 0)
+            columns = {
+                "cost": func.sum(metered_usd(usd_cny)),
+                "id": ApiCall.session_id,
+                "time": last_started,
+                "first": func.min(ApiCall.started_at),
+                "session": session_label,
+                "model": func.min(ApiCall.model),
+                "project": func.min(ApiCall.project_name),
+                "calls": func.count(),
+                "usage": inputs + outputs,
+                "input": inputs,
+                "output": outputs,
+            }
+            order = usage_order(sort, columns, ApiCall.session_id)
+            if cursor:
+                page_stmt = page_stmt.having(_after_rank(page_stmt, ApiCall.session_id, order, cursor.session_id))
+        elif cursor is not None:
             page_stmt = page_stmt.having(
                 or_(
                     last_started < cursor.last_started_at,
                     and_(last_started == cursor.last_started_at, ApiCall.session_id < cursor.session_id),
                 )
             )
-        page_stmt = page_stmt.order_by(last_started.desc(), ApiCall.session_id.desc()).limit(limit + 1)
+        page_stmt = page_stmt.order_by(*order).limit(limit + 1)
         heads = (await self.session.execute(page_stmt)).all()
         page = heads[:limit]
         if not page:
@@ -1030,6 +1297,8 @@ class UsageFilters:
     since: datetime | None = None
     until: datetime | None = None
     agent: bool | None = None
+    task_id: str | None = None
+    include_task_pending: bool = False
 
 
 def _view_clauses(agent: bool | None) -> list[ColumnElement[bool]]:
@@ -1048,6 +1317,8 @@ def usage_filter_clauses(filters: UsageFilters) -> list[ColumnElement[bool]]:
     ``project_name=""`` 要能筛出它们，只有 ``None`` 表示不筛这一维。
     """
     clauses: list[ColumnElement[bool]] = []
+    if filters.task_id is not None:
+        clauses.append(ApiCall.task_id == filters.task_id)
     if filters.project_name is not None:
         clauses.append(ApiCall.project_name == filters.project_name)
     if filters.providers:
@@ -1070,7 +1341,7 @@ def _records_base_clauses(
     statuses: tuple[str, ...],
     segment_ids: tuple[str, ...],
 ) -> list[ColumnElement[bool]]:
-    """记录列表的完整 WHERE：共享维度 + 状态/分镜多选 + 「有任务的 pending 不出现」。
+    """工作台按调用展示所有记录。旧版合并列表默认隐藏有关联任务的 pending。
 
     ``status=pending`` 且 ``task_id`` 非空的行由它服务的那个生成任务代表（进行中区读任务
     store），列表里再出现一次就是重复；无任务的 pending 调用没有别的代表，必须留下。
@@ -1080,7 +1351,8 @@ def _records_base_clauses(
         clauses.append(ApiCall.status.in_(statuses))
     if segment_ids:
         clauses.append(ApiCall.segment_id.in_(segment_ids))
-    clauses.append(or_(ApiCall.status != CallStatus.PENDING, ApiCall.task_id.is_(None)))
+    if not filters.include_task_pending and filters.task_id is None:
+        clauses.append(or_(ApiCall.status != CallStatus.PENDING, ApiCall.task_id.is_(None)))
     return clauses
 
 
@@ -1183,7 +1455,7 @@ def _record_to_dict(row: ApiCall, task_type: str | None) -> dict[str, Any]:
         "text_input_tokens": row.text_input_tokens,
         "text_output_tokens": row.text_output_tokens,
         "resolution": row.resolution,
-        "duration_seconds": row.duration_seconds,
+        "duration_seconds": _duration_seconds(row.duration_seconds),
         "aspect_ratio": row.aspect_ratio,
         "session_id": row.session_id,
     }

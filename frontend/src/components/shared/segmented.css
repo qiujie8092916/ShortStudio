@@ -1,0 +1,69 @@
+.st-switch {
+  width: fit-content;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  background: var(--muted);
+  max-width: 100%;
+  padding: 3px;
+  border-radius: 10px;
+  isolation: isolate;
+}
+.st-switch label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+  padding: 5px 12px;
+  min-height: 32px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+.st-switch label:hover,
+.st-switch label:has(input:checked) {
+  color: var(--foreground);
+}
+.st-switch label:has(:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.st-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 2;
+}
+.st-switch .st-pill {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--card);
+  border-radius: inherit;
+  box-shadow:
+    0 1px 3px #080b1118,
+    0 0 0 1px #080b1108;
+}
+@media (pointer: coarse) {
+  .st-switch label {
+    min-height: 40px;
+  }
+}
+
+.st-switch.st-switch-small label {
+  font-size: 12px;
+  padding: 4px 8px;
+  min-height: 27px;
+}
+@media (pointer: coarse) {
+  .st-switch.st-switch-small label {
+    min-height: 36px;
+  }
+}

@@ -6,7 +6,6 @@ import contextlib
 import json
 import logging
 import os
-import re
 import sys
 import tempfile
 import uuid
@@ -15,13 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
-from lib.agent.cli_lifecycle import (
-    CliLease,
-    CliPathInvalidError,
-    CliPathUnsafeError,
-    get_engine_cli_spec,
-    resolve_cli_executable,
-)
+from lib.agent.cli_lifecycle import CliLease, CliPathInvalidError, CliPathUnsafeError, resolve_cli_executable
 from lib.agent.permissions import (
     PermissionMode,
     classify_tool_approval_category,
@@ -39,10 +32,8 @@ from server.agent_runtime.driver import (
     EngineAuthProbe,
     EngineCapabilities,
     EngineCLINotFoundError,
-    EngineCLIVersionUnknownError,
     EngineConnectionError,
     EngineError,
-    EngineInputNotSentError,
     EngineProcessError,
     EngineSessionSpec,
     InputReceipt,
@@ -77,7 +68,7 @@ PI_CAPABILITIES = EngineCapabilities(
     supported_permission_modes=["approval-required", "auto-accept-edits", "auto", "full-access"],
     enforces_approval_required=True,
     supports_input_receipt=True,
-    supports_steer=True,
+    supports_queue_withdrawal=False,
     supports_interrupt=True,
     supports_cold_resume=True,
     supports_native_fork=False,
@@ -124,7 +115,7 @@ def _require_pi_cli_path(
         raise EngineConnectionError(str(exc)) from exc
     if not path:
         raise EngineCLINotFoundError(
-            f"Pi CLI not found. Install Pi via `{get_engine_cli_spec('pi').manual_install_hint}`, "
+            "Pi CLI not found. Install Pi manually via `npm install -g @mariozechner/pi-coding-agent`, "
             "or specify the CLI path in settings."
         )
     return path
@@ -164,7 +155,6 @@ def build_pi_models_config(
     protocol: str | None,
     base_url: str,
     model_ids: list[str],
-    explicit_key_ref: bool,
 ) -> dict[str, Any]:
     """Build Pi ``models.json`` referencing ``ARCREEL_PI_API_KEY`` by env var name (zero plaintext key)."""
     api_type = pi_api_type_for_protocol(protocol)
@@ -173,7 +163,7 @@ def build_pi_models_config(
     provider_cfg: dict[str, Any] = {
         "baseUrl": normalized_url,
         "api": api_type,
-        "apiKey": f"${_PI_API_KEY_ENV_VAR}" if explicit_key_ref else _PI_API_KEY_ENV_VAR,
+        "apiKey": _PI_API_KEY_ENV_VAR,
         "models": [
             {
                 "id": model_id,
@@ -362,7 +352,6 @@ class PiSessionHandle(SubprocessSessionHandleBase):
     ) -> None:
         self._spec = spec
         self._cli_path = cli_path
-        self._explicit_key_ref = False
         self._cli_manager = cli_manager if cli_manager is not None else get_cli_lifecycle_manager()
         self._cli_lease: CliLease | None = None
         self._process: asyncio.subprocess.Process | None = None
@@ -389,7 +378,7 @@ class PiSessionHandle(SubprocessSessionHandleBase):
         self._mcp_binding_event = asyncio.Event()
         self._verified_mcp_binding: dict[str, Any] | None = None
         self._effective_permission_mode: PermissionMode = resolve_effective_permission_mode(
-            "approval-required" if spec.role == "review" else spec.permission_mode,
+            spec.permission_mode,
             engine_kind="pi",
             supported_modes=PI_CAPABILITIES.supported_permission_modes,
             enforces_approval_required=PI_CAPABILITIES.enforces_approval_required,
@@ -438,7 +427,6 @@ class PiSessionHandle(SubprocessSessionHandleBase):
             model_ids = [m for m in (self._current_model,) if m and m.strip()]
             models_cfg = build_pi_models_config(
                 protocol=api_binding.wire_protocol,
-                explicit_key_ref=self._explicit_key_ref,
                 base_url=api_binding.base_url,
                 model_ids=model_ids,
             )
@@ -563,18 +551,6 @@ class PiSessionHandle(SubprocessSessionHandleBase):
 
             cli_path = await run_sync_transaction(acquire_cli)
 
-        if self._spec.api_binding is not None and self._spec.api_binding.api_key.strip():
-            version = self._cli_lease.version if self._cli_lease else None
-            if not version:
-                version = await _probe_version(cli_path, await asyncio.to_thread(build_agent_cli_env))
-            match = re.search(r"\bv?([0-9]+)[.]([0-9]+)[.][0-9]+\b", version or "")
-            if not match:
-                raise EngineCLIVersionUnknownError(
-                    "Cannot determine the Pi version. Configure a CLI that reports its version with --version "
-                    "or use the managed Pi installation."
-                )
-            # Pi 0.77 introduced explicit environment variable references.
-            self._explicit_key_ref = (int(match[1]), int(match[2])) >= (0, 77)
         cli_args, env = await run_sync_transaction(self._prepare_runtime_files_and_env)
         cmd = [cli_path, *cli_args]
 
@@ -751,7 +727,7 @@ class PiSessionHandle(SubprocessSessionHandleBase):
                     created_at=utc_now_iso(),
                 )
                 resolution: ApprovalResolution = await self._spec.on_approval(approval)
-                if resolution.decision in ("allow_once", "allow_session"):
+                if resolution.decision in ("allow_once", "allow_session", "allow_always"):
                     val = resolution.decision
                 else:
                     fb = (resolution.feedback or "").strip()
@@ -945,8 +921,6 @@ class PiSessionHandle(SubprocessSessionHandleBase):
         if images:
             cmd["images"] = images
         queued = self._is_streaming
-        if priority == "now" and not queued:
-            raise EngineInputNotSentError("Pi turn has already ended")
         pending = (message_uuid, text)
         if queued:
             cmd["streamingBehavior"] = "steer" if priority == "now" else "followUp"
@@ -974,11 +948,13 @@ class PiSessionHandle(SubprocessSessionHandleBase):
             )
         else:
             text = ""
-        index = next((i for i, (_uuid, sent) in enumerate(self._pending_queued_inputs) if sent == text), None)
-        if index is None:
-            return
+        index = next((i for i, (_uuid, sent) in enumerate(self._pending_queued_inputs) if sent == text), 0)
         message_uuid, _text = self._pending_queued_inputs.pop(index)
         self._event_queue.put_nowait({"type": "command_lifecycle", "command_uuid": message_uuid, "state": "started"})
+
+    async def cancel_queued_message(self, message_uuid: str) -> bool:
+        del message_uuid
+        return False
 
     async def interrupt(self) -> None:
         pending_ui = list(self._ui_tasks.values())
@@ -996,7 +972,6 @@ class PiSessionHandle(SubprocessSessionHandleBase):
         if api_binding is not None and self._agent_dir:
             models_cfg = build_pi_models_config(
                 protocol=api_binding.wire_protocol,
-                explicit_key_ref=self._explicit_key_ref,
                 base_url=api_binding.base_url,
                 model_ids=[cleaned],
             )
@@ -1013,7 +988,7 @@ class PiSessionHandle(SubprocessSessionHandleBase):
 
     async def set_permission_mode(self, mode: PermissionMode) -> None:
         effective = resolve_effective_permission_mode(
-            "approval-required" if self._spec.role == "review" else mode,
+            mode,
             engine_kind="pi",
             supported_modes=PI_CAPABILITIES.supported_permission_modes,
             enforces_approval_required=PI_CAPABILITIES.enforces_approval_required,
@@ -1063,7 +1038,7 @@ class PiSessionHandle(SubprocessSessionHandleBase):
 
 
 class PiDriver:
-    """``AgentEngineDriver`` implementation backed by the Pi CLI."""
+    """``AgentEngineDriver`` implementation backed by ``@mariozechner/pi-coding-agent`` CLI."""
 
     def __init__(
         self,

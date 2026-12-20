@@ -1,11 +1,10 @@
+import { Segmented } from "@/components/shared/Segmented";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { LazyBoundary } from "@/components/shared/LazyBoundary";
-import { Button } from "@/components/ui/button";
 import type { UsageSummary } from "@/types";
-import { costEntries } from "@/utils/providers/cost-format";
-import { formatUsageAmount } from "./usage-cost";
+import { costEntries, formatCurrencyAmount } from "@/utils/providers/cost-format";
 import { lazyNamed } from "@/utils/lazy-component";
 import { SeriesSwatch } from "./SeriesSwatch";
 import { formatCount } from "./usage-record-format";
@@ -26,18 +25,20 @@ const NAME_KEYS: Record<TrendMetric, { daily: string; weekly: string }> = {
 
 export function UsageTrendCard({ summary }: { summary: UsageSummary | null }) {
   const { t, i18n } = useTranslation("dashboard");
-  const [selectedMetric, setMetric] = useState<TrendMetric>("calls");
+  const [metric, setMetric] = useState<TrendMetric>("calls");
 
   const daily = useMemo(() => summary?.daily ?? [], [summary]);
   const { buckets, weekly } = useMemo(() => buildTrendBuckets(daily), [daily]);
   const primary = summary?.primary_currency ?? null;
-  const metric = primary ? selectedMetric : "calls";
   const excluded = costEntries(summary?.kpi.cost).filter(([currency]) => currency !== primary);
 
   const formatValue = (value: number) =>
     metric === "calls"
       ? formatCount(value, i18n.language)
-      : primary ? formatUsageAmount(primary, value) : "—";
+      : formatCurrencyAmount(primary ?? "USD", value, {
+          minimumFractionDigits: 0,
+          maximumFractionDigits: 6,
+        });
 
   const bucketLabel = (bucket: TrendBucket) =>
     bucket.days > 1
@@ -47,7 +48,10 @@ export function UsageTrendCard({ summary }: { summary: UsageSummary | null }) {
   const name = t(NAME_KEYS[metric][weekly ? "weekly" : "daily"]);
 
   return (
-    <section aria-label={t("usage_trend_title")} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+    <section
+      aria-label={t("usage_trend_title")}
+      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-sm font-medium">{t("usage_trend_title")}</h3>
         {weekly && (
@@ -55,29 +59,19 @@ export function UsageTrendCard({ summary }: { summary: UsageSummary | null }) {
             {t("usage_trend_weekly_chip")}
           </span>
         )}
-        <div role="group" aria-label={t("usage_trend_metric_label")} className="ml-auto flex items-center gap-1">
-          {METRICS.map((option) => {
-            const active = metric === option.value;
-            return (
-              <Button
-                key={option.value}
-                size="xs"
-                variant={active ? "secondary" : "ghost"}
-                aria-pressed={active}
-                disabled={option.value === "cost" && !primary}
-                onClick={() => setMetric(option.value)}
-              >
-                {t(option.labelKey)}
-              </Button>
-            );
-          })}
-        </div>
+        <Segmented
+          className="ml-auto st-switch-small"
+          label={t("usage_trend_metric_label")}
+          value={metric}
+          onChange={setMetric}
+          items={METRICS.map((o) => [o.value, t(o.labelKey)] as const)}
+        />
       </div>
 
       {buckets.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">{t("usage_trend_empty")}</p>
       ) : (
-        <div className="h-52">
+        <div className="h-40">
           <LazyBoundary variant="pane">
             <UsageTrendChart
               buckets={buckets}
@@ -104,7 +98,9 @@ export function UsageTrendCard({ summary }: { summary: UsageSummary | null }) {
             {excluded.length > 0
               ? t("usage_trend_cost_footnote_excluded", {
                   currency: primary,
-                  amounts: excluded.map(([currency, amount]) => formatUsageAmount(currency, amount)).join(" + "),
+                  amounts: excluded
+                    .map(([currency, amount]) => formatCurrencyAmount(currency, amount))
+                    .join(" + "),
                 })
               : t("usage_trend_cost_footnote", { currency: primary })}
           </p>

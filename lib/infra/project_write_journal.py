@@ -1,13 +1,10 @@
 """Before-images for a project operation, published before each participating write."""
 
-import asyncio
-import logging
 import os
 import shutil
 import sqlite3
 import threading
 from collections.abc import Collection, Generator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -16,15 +13,11 @@ import portalocker
 
 from lib.infra.path_safety import safe_join
 
-MODEL_RENAME_SETTING = "last_committed_model_rename"
 HISTORY_DB_FILENAME = "history.sqlite3"
 HISTORY_DB_RELATIVE_PATH = f"versions/{HISTORY_DB_FILENAME}"
 HISTORY_UNDO_RELATIVE_PATH = "versions/.history-undo"
 
-logger = logging.getLogger(__name__)
-
 _OWNER_FILE = "writer.lock"
-_COMMITTED_FILE = "committed"
 _local = threading.local()
 
 
@@ -74,50 +67,12 @@ def _copy_durable(source: Path, destination: Path) -> None:
         os.fsync(handle.fileno())
 
 
-def _rename_committed(stage: Path) -> bool:
-    if (stage / _COMMITTED_FILE).is_file():
-        return True  # 旧版已提交的日志
-    owner = stage / _OWNER_FILE
-    if owner.is_symlink():
-        raise ValueError("unexpected history journal owner symlink")
-    try:
-        token = owner.read_bytes()
-    except FileNotFoundError:
-        return False
-    if not token:
-        return False  # 普通写入和旧版未提交的日志
-
-    # 首次重开可能来自迁移或任意同步写入。独立连接不跨事件循环复用应用连接池。
-    # 运行库暂不可读时保留日志，不能把查询失败当成提交失败。
-    async def read_decision() -> str | None:
-        from sqlalchemy import select
-        from sqlalchemy.ext.asyncio import create_async_engine
-
-        from lib.db import get_async_engine
-        from lib.db.models.config import SystemSetting
-
-        runtime = get_async_engine()
-        # 仅复制 URL 会丢失 connect_args 中的 PostgreSQL search_path 等连接配置。
-        engine = create_async_engine(runtime.url, pool=runtime.pool.recreate())
-        try:
-            async with engine.connect() as connection:
-                return await connection.scalar(
-                    select(SystemSetting.value).where(SystemSetting.key == MODEL_RENAME_SETTING)
-                )
-        finally:
-            await engine.dispose()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, read_decision()).result() == token.decode("ascii")
-
-
 class ProjectJournal:
     def __init__(self, root: Path):
         self.root = _project_root_key(root)
         self.db = self.root / HISTORY_DB_RELATIVE_PATH
         self.stage = self.root / HISTORY_UNDO_RELATIVE_PATH
         self.started = False
-        self.externally_committed = False
         self._owner = portalocker.Lock(self.stage / _OWNER_FILE, mode="xb", flags=portalocker.LOCK_EX)
 
     @contextmanager
@@ -153,8 +108,6 @@ class ProjectJournal:
             if resolved.is_relative_to(self.root):
                 rel = resolved.relative_to(self.root).as_posix()
                 candidates[rel] = self._target(rel)
-        if not candidates:
-            return
         with self.connection() as db:
             missing = [
                 (rel, path)
@@ -198,14 +151,6 @@ class ProjectJournal:
             with self.connection() as db:
                 db.execute("INSERT OR IGNORE INTO staged_file VALUES (?)", (rel,))
 
-    def prepare_model_rename(self, token: str) -> None:
-        # 提交前在已持锁的句柄写入事务标识。Windows 上不重开或改名仍被锁定的文件。
-        owner = self._owner.fh
-        assert owner is not None
-        owner.write(token.encode("ascii"))
-        owner.flush()
-        os.fsync(owner.fileno())
-
     def settle(self, rollback: bool) -> None:
         self._owner.release()
         with self.connection() as db:
@@ -213,7 +158,7 @@ class ProjectJournal:
                 for rel, backup in db.execute("SELECT path,backup FROM undo_file ORDER BY rowid DESC"):
                     target = self._target(rel)
                     if backup is None:
-                        target.unlink(missing_ok=True)
+                        target.unlink(missing_ok=True)  # hard-delete: rollback -- file created by interrupted operation
                     else:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         source = safe_join(self.stage, backup)
@@ -225,7 +170,7 @@ class ProjectJournal:
                 restore_history(db)
             for (rel,) in db.execute("SELECT path FROM staged_file"):
                 target = self._target(rel)
-                target.unlink(missing_ok=True)
+                target.unlink(missing_ok=True)  # hard-delete: temp -- consumed input to a paid selection
             db.execute("DELETE FROM staged_file")
             db.execute("DELETE FROM undo_file")
             db.execute("DELETE FROM undo_resource")
@@ -237,8 +182,8 @@ class ProjectJournal:
                 db.execute("DELETE FROM undo_media_locator")
         if self.stage.is_dir():
             for candidate in self.stage.iterdir():
-                candidate.unlink()
-            self.stage.rmdir()
+                candidate.unlink()  # hard-delete: temp -- retired before-image
+            self.stage.rmdir()  # hard-delete: temp -- retired history undo directory
 
 
 def active_journal(root: Path) -> ProjectJournal | None:
@@ -281,7 +226,7 @@ def project_operation(root: Path) -> Generator[None]:
                 + (" OR EXISTS(SELECT 1 FROM undo_media_locator)" if has_media_undo else "")
             )
             pending = db.execute(pending_sql).fetchone()[0]
-        journal.settle(bool(pending) and not _rename_committed(journal.stage))
+        journal.settle(bool(pending))
     projects[journal.root] = journal
     try:
         yield
@@ -291,11 +236,6 @@ def project_operation(root: Path) -> Generator[None]:
         raise
     else:
         if journal.started:
-            try:
-                journal.settle(False)
-            except Exception:
-                if not journal.externally_committed:
-                    raise
-                logger.exception("已提交的项目日志待下次清理: %s", journal.root.name)
+            journal.settle(False)
     finally:
         del projects[journal.root]

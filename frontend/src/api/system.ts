@@ -1,4 +1,3 @@
-import { parseAuthStatus, type AuthStatus } from "@/utils/auth";
 import type {
   AutoBackendsResponse,
   RecommendationChange,
@@ -10,6 +9,9 @@ import type {
   TextModelTestRequest,
   TextModelTestResponse,
   TtsModelCapabilitiesResponse,
+  PromptTemplateDetail,
+  PromptTemplateListResponse,
+  PromptTemplatePartial,
   ModelCandidatesResponse,
   OnboardingStatus,
   SystemConfigPatch,
@@ -34,26 +36,15 @@ import type {
   UsageRecordPage,
   UsageSummary,
 } from "@/types";
-import {
-  API_BASE,
-  throwIfNotOk,
-  withAuth,
-  apiTransport,
-} from "./transport";
-import type {
-  UsageRecordsQuery,
-  UsageSessionsQuery,
-  UsageSummaryQuery,
-} from "./types";
+import { API_BASE, throwIfNotOk, withAuth, apiTransport } from "./transport";
+import type { UsageRecordsQuery, UsageSessionsQuery, UsageSummaryQuery } from "./types";
 
 export const systemApi = {
   async getSystemConfig(options: { signal?: AbortSignal } = {}): Promise<GetSystemConfigResponse> {
     return apiTransport.request("/system/config", { signal: options.signal });
   },
 
-  async getModelCandidates(
-    options: { signal?: AbortSignal } = {}
-  ): Promise<ModelCandidatesResponse> {
+  async getModelCandidates(options: { signal?: AbortSignal } = {}): Promise<ModelCandidatesResponse> {
     return apiTransport.request("/system/config/model-candidates", { signal: options.signal });
   },
 
@@ -74,9 +65,7 @@ export const systemApi = {
     });
   },
 
-  async getNarrationDefaults(
-    options: { signal?: AbortSignal } = {},
-  ): Promise<NarrationDefaultsResponse> {
+  async getNarrationDefaults(options: { signal?: AbortSignal } = {}): Promise<NarrationDefaultsResponse> {
     return apiTransport.request("/system/global-narration-settings", { signal: options.signal });
   },
 
@@ -113,9 +102,27 @@ export const systemApi = {
     return apiTransport.request("/system/version");
   },
 
-  async getOnboardingStatus(
-    options: { signal?: AbortSignal } = {}
-  ): Promise<OnboardingStatus> {
+  async listPromptTemplates(options: { signal?: AbortSignal } = {}): Promise<PromptTemplateListResponse> {
+    return apiTransport.request("/prompt-templates", { signal: options.signal });
+  },
+
+  async getPromptTemplate(
+    templateId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<PromptTemplateDetail> {
+    const path = templateId.split("/").map(encodeURIComponent).join("/");
+    return apiTransport.request(`/prompt-templates/${path}`, { signal: options.signal });
+  },
+
+  async getPromptPartial(
+    name: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<PromptTemplatePartial> {
+    const path = name.split("/").map(encodeURIComponent).join("/");
+    return apiTransport.request(`/prompt-templates/partials/${path}`, { signal: options.signal });
+  },
+
+  async getOnboardingStatus(options: { signal?: AbortSignal } = {}): Promise<OnboardingStatus> {
     return apiTransport.request("/onboarding/status", { signal: options.signal });
   },
 
@@ -123,16 +130,10 @@ export const systemApi = {
     return apiTransport.request("/onboarding/seen", { method: "POST" });
   },
 
-  /** 是否启用登录（公开接口，无需令牌）。 */
-  async getAuthStatus(options: { signal?: AbortSignal } = {}): Promise<AuthStatus> {
-    const payload: unknown = await apiTransport.request("/auth/status", { signal: options.signal });
-    return parseAuthStatus(payload);
-  },
-
   async downloadDiagnostics(): Promise<{ blob: Blob; filename: string }> {
     const response = await fetch(
       `${API_BASE}/system/logs/download`,
-      withAuth({ method: "GET" }),
+      withAuth("/system/logs/download", { method: "GET" }),
     );
     await throwIfNotOk(response, `HTTP ${response.status}`);
     const disposition = response.headers.get("Content-Disposition") ?? "";
@@ -142,9 +143,7 @@ export const systemApi = {
     return { blob, filename };
   },
 
-  async updateSystemConfig(
-    patch: SystemConfigPatch,
-  ): Promise<GetSystemConfigResponse> {
+  async updateSystemConfig(patch: SystemConfigPatch): Promise<GetSystemConfigResponse> {
     return apiTransport.request("/system/config", {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -153,9 +152,13 @@ export const systemApi = {
 
   async getUsageRecords(
     query: UsageRecordsQuery = {},
-    options: { signal?: AbortSignal } = {}
+    options: { signal?: AbortSignal } = {},
   ): Promise<UsageRecordPage> {
     const params = new URLSearchParams();
+    if (query.usdCny) params.set("usd_cny", String(query.usdCny));
+    if (query.sort) params.set("sort", query.sort);
+    if (query.taskId) params.set("task_id", query.taskId);
+    if (query.includeTaskPending) params.set("include_task_pending", "true");
     if (query.projectName !== undefined) params.append("project_name", query.projectName);
     if (query.providers?.length) params.append("provider", query.providers.join(","));
     if (query.models?.length) params.append("model", query.models.join(","));
@@ -175,9 +178,11 @@ export const systemApi = {
 
   async getUsageSessions(
     query: UsageSessionsQuery = {},
-    options: { signal?: AbortSignal } = {}
+    options: { signal?: AbortSignal } = {},
   ): Promise<UsageAgentSessionPage> {
     const params = new URLSearchParams();
+    if (query.usdCny) params.set("usd_cny", String(query.usdCny));
+    if (query.sort) params.set("sort", query.sort);
     if (query.projectName !== undefined) params.append("project_name", query.projectName);
     if (query.providers?.length) params.append("provider", query.providers.join(","));
     if (query.models?.length) params.append("model", query.models.join(","));
@@ -193,25 +198,23 @@ export const systemApi = {
 
   async getUsageSession(
     sessionId: string,
-    options: { signal?: AbortSignal } = {}
+    options: { signal?: AbortSignal } = {},
   ): Promise<UsageAgentSessionDetail> {
     return apiTransport.request(`/usage/sessions/${encodeURIComponent(sessionId)}`, {
       signal: options.signal,
     });
   },
 
-  async getUsageRecord(
-    recordId: number,
-    options: { signal?: AbortSignal } = {}
-  ): Promise<UsageRecordDetail> {
+  async getUsageRecord(recordId: number, options: { signal?: AbortSignal } = {}): Promise<UsageRecordDetail> {
     return apiTransport.request(`/usage/records/${recordId}`, { signal: options.signal });
   },
 
   async getUsageSummary(
     query: UsageSummaryQuery = {},
-    options: { signal?: AbortSignal } = {}
+    options: { signal?: AbortSignal } = {},
   ): Promise<UsageSummary> {
     const params = new URLSearchParams();
+    if (query.usdCny) params.set("usd_cny", String(query.usdCny));
     if (query.projectName !== undefined) params.append("project_name", query.projectName);
     if (query.provider) params.append("provider", query.provider);
     if (query.model) params.append("model", query.model);
@@ -246,10 +249,15 @@ export const systemApi = {
   },
 
   async saveNewImageTarget(target: NewImageTarget): Promise<{ target: NewImageTarget }> {
-    return apiTransport.request("/object-storage/new-image-target", { method: "PUT", body: JSON.stringify({ target }) });
+    return apiTransport.request("/object-storage/new-image-target", {
+      method: "PUT",
+      body: JSON.stringify({ target }),
+    });
   },
 
-  async saveObjectStorageConnection(data: SaveObjectStorageConnectionPayload): Promise<SavedObjectStorageConnection> {
+  async saveObjectStorageConnection(
+    data: SaveObjectStorageConnectionPayload,
+  ): Promise<SavedObjectStorageConnection> {
     return apiTransport.request("/object-storage/connection", { method: "PUT", body: JSON.stringify(data) });
   },
 
@@ -258,7 +266,8 @@ export const systemApi = {
     options?: { resetNewImageTarget?: boolean; expectedConnectionId?: number },
   ): Promise<ObjectStorageCleanupResult> {
     const params = new URLSearchParams({ delete_remote_objects: String(deleteRemoteObjects) });
-    if (options?.expectedConnectionId != null) params.set("expected_connection_id", String(options.expectedConnectionId));
+    if (options?.expectedConnectionId != null)
+      params.set("expected_connection_id", String(options.expectedConnectionId));
     if (options?.resetNewImageTarget) {
       params.set("reset_new_image_target", "true");
     }
@@ -311,7 +320,10 @@ export const systemApi = {
   async cancelObjectStorageRelocation(expectedConnectionId?: number | null): Promise<ObjectStorageSettings> {
     return apiTransport.request("/object-storage/connection/relocation/cancel", {
       method: "POST",
-      body: expectedConnectionId == null ? undefined : JSON.stringify({ expected_connection_id: expectedConnectionId }),
+      body:
+        expectedConnectionId == null
+          ? undefined
+          : JSON.stringify({ expected_connection_id: expectedConnectionId }),
     });
   },
 

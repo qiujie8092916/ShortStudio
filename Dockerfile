@@ -2,7 +2,7 @@ FROM node:26-slim AS frontend-builder
 
 WORKDIR /build/frontend
 
-RUN npm install -g pnpm@12.27.0
+RUN npm install -g pnpm@12.26.0
 
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
@@ -21,7 +21,6 @@ RUN echo "apt refresh: ${APT_REFRESH}" \
     ca-certificates \
     curl \
     git \
-    libatomic1 \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
 
@@ -58,9 +57,6 @@ COPY public/ public/
 COPY LICENSE NOTICE ./
 COPY LICENSES/ LICENSES/
 
-COPY --from=frontend-builder /usr/local/bin/node /usr/local/bin/node
-COPY --from=frontend-builder /usr/local/LICENSE /usr/local/share/doc/node/LICENSE
-RUN node --version
 COPY --from=frontend-builder /build/frontend/dist/ frontend/dist/
 
 ARG BUILD_COMMIT=

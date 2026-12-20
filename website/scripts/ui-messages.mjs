@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { relative, resolve, sep } from "node:path";
 
 const UI_ROOT = "website/i18n/en";
 const FOOTER_PATH = `${UI_ROOT}/docusaurus-theme-classic/footer.json`;
@@ -32,7 +32,7 @@ export function untranslatedMessages(root) {
     .flatMap((path) =>
       Object.entries(JSON.parse(readFileSync(path, "utf8")))
         .filter(([, entry]) => CJK.test(entry?.message ?? ""))
-        .map(([key, entry]) => `${relative(root, path)}\t${key}\t${entry.message}`),
+        .map(([key, entry]) => `${relative(root, path).split(sep).join("/")}\t${key}\t${entry.message}`),
     );
 }
 

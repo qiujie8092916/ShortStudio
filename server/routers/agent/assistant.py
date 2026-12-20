@@ -33,7 +33,7 @@ from lib.infra.api_errors import (
 from lib.infra.logging_utils import redact_diagnostic_text
 from server.agent_runtime.driver import ApprovalResolution, CapabilityUnsupportedError, EngineAccountMismatchError
 from server.agent_runtime.failure_observation import build_startup_failure_observation
-from server.agent_runtime.models import ActiveSession, SessionMeta
+from server.agent_runtime.models import SessionMeta, WithdrawalIntent
 from server.agent_runtime.service import (
     AssistantService,
     InterruptSettleTimeoutError,
@@ -47,6 +47,7 @@ from server.agent_runtime.session_branch import SessionBranchError
 from server.agent_runtime.session_manager import (
     AgentStartupError,
     QueuedMessageNotFoundError,
+    QueuedMessageWithdrawalPendingError,
     SessionArchivedError,
     SessionBusyError,
     SessionCapacityError,
@@ -54,7 +55,7 @@ from server.agent_runtime.session_manager import (
     SessionTranscriptTransferError,
     UnrecordedMessageError,
 )
-from server.http.auth import CurrentUser, reject_embedded_agent
+from server.http.auth import reject_embedded_agent
 from server.http.i18n import Translator, get_locale
 from server.routers.agent.agent_config import raise_unsupported_agent_effort
 
@@ -68,7 +69,7 @@ def _capability_unsupported(exc: CapabilityUnsupportedError) -> UnprocessableErr
     return UnprocessableError("agent_capability_unsupported", engine=exc.engine_kind)
 
 
-_CAPABILITY_ERROR_KEYS = frozenset({"cold_resume", "native_fork", "interrupt"})
+_CAPABILITY_ERROR_KEYS = frozenset({"cold_resume", "native_fork", "queue_withdrawal", "interrupt"})
 
 
 def _account_conflict(exc: EngineAccountMismatchError) -> ConflictError:
@@ -164,7 +165,6 @@ class ImageRequest(BaseModel):
 
 
 class SendRequest(ImageRequest):
-    episode_id: int | None = Field(default=None, gt=0)
     content: str = ""
     session_id: str | None = None
     client_key: str | None = Field(default=None, max_length=128)
@@ -225,8 +225,6 @@ async def send_message(
             "locale": get_locale(request),
             "client_key": req.client_key,
         }
-        if req.episode_id is not None:
-            kwargs["episode_id"] = req.episode_id
         if "source_kind" in req.model_fields_set:
             kwargs["source_kind_provided"] = True
             kwargs["source_kind"] = req.source_kind
@@ -510,14 +508,6 @@ async def list_sessions(
     return {"sessions": [s.model_dump(mode="json") for s in sessions]}
 
 
-global_router = APIRouter(dependencies=[Depends(reject_embedded_agent)])
-
-
-@global_router.get("/agent/sessions/active")
-async def list_active_sessions(current_user: CurrentUser) -> dict[str, list[ActiveSession]]:
-    return {"sessions": await get_assistant_service().list_active_sessions(current_user.id)}
-
-
 @router.get("/sessions/{session_id}")
 async def get_session(project_name: str, session_id: str, _t: Translator):
     service = get_assistant_service()
@@ -625,8 +615,8 @@ async def _act_on_queued_message(
         raise UnprocessableError("agent_cross_engine_switch_unsupported") from exc
     except QueuedMessageNotFoundError as exc:
         raise NotFoundError("queued_message_not_found") from exc
-    except ValueError as exc:
-        raise BadRequestError("request_invalid") from exc
+    except QueuedMessageWithdrawalPendingError as exc:
+        raise ConflictError("queued_message_withdrawal_pending") from exc
     except CapabilityUnsupportedError as exc:
         raise _capability_unsupported(exc) from exc
     except SessionCapacityError as exc:
@@ -645,56 +635,43 @@ async def _act_on_queued_message(
         ) from exc
 
 
-class QueuedMessageChange(ImageRequest):
-    text: str | None = None
-    position: int | None = Field(default=None, ge=0)
-    revision: int = Field(ge=0)
-
-
-@router.patch("/sessions/{session_id}/queued-messages/{message_id}")
-async def change_queued_message(
-    project_name: str, session_id: str, message_id: str, body: QueuedMessageChange, _t: Translator
-):
-    if body.text is None and body.position is None:
-        raise BadRequestError("request_invalid")
+async def _withdraw_queued_message(
+    project_name: str, session_id: str, message_id: str, intent: WithdrawalIntent, _t: Translator
+) -> dict:
     return await _act_on_queued_message(
         project_name,
         session_id,
-        lambda service: service.change_queued_message(
-            project_name,
-            session_id,
-            message_id,
-            text=body.text,
-            images=body.images,
-            position=body.position,
-            revision=body.revision,
-        ),
+        lambda service: service.withdraw_queued_message(project_name, session_id, message_id, intent=intent),
         _t,
     )
 
 
+@router.post("/sessions/{session_id}/queued-messages/{message_id}/edit")
+async def edit_queued_message(project_name: str, session_id: str, message_id: str, _t: Translator):
+    return await _withdraw_queued_message(project_name, session_id, message_id, "edit", _t)
+
+
 @router.delete("/sessions/{session_id}/queued-messages/{message_id}")
-async def delete_queued_message(project_name: str, session_id: str, message_id: str, revision: int, _t: Translator):
+async def delete_queued_message(project_name: str, session_id: str, message_id: str, _t: Translator):
+    return await _withdraw_queued_message(project_name, session_id, message_id, "delete", _t)
+
+
+@router.post("/sessions/{session_id}/queued-messages/{message_id}/resend")
+async def resend_queued_message(project_name: str, session_id: str, message_id: str, request: Request, _t: Translator):
     return await _act_on_queued_message(
         project_name,
         session_id,
-        lambda service: service.change_queued_message(
-            project_name, session_id, message_id, delete=True, revision=revision
-        ),
+        lambda service: service.resend_queued_message(project_name, session_id, message_id, locale=get_locale(request)),
         _t,
     )
 
 
 @router.post("/sessions/{session_id}/queued-messages/{message_id}/send-now")
-async def send_queued_message_now(
-    project_name: str, session_id: str, message_id: str, revision: int, request: Request, _t: Translator
-):
+async def send_queued_message_now(project_name: str, session_id: str, message_id: str, _t: Translator):
     return await _act_on_queued_message(
         project_name,
         session_id,
-        lambda service: service.send_queued_message_now(
-            project_name, session_id, message_id, revision=revision, locale=get_locale(request)
-        ),
+        lambda service: service.send_queued_message_now(project_name, session_id, message_id),
         _t,
     )
 

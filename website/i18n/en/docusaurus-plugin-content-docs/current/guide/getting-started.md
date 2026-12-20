@@ -41,15 +41,13 @@ The default workflow uses remote model APIs and normally does not require a loca
 
 ArcReel 1.0.0 manages all HTTP API keys under **Unified Providers**, with separate **Direct Agent Connections** for personal subscriptions and local ACP tools.
 
-Open **Global settings** from the project lobby. Inside a project, click the account at the bottom of the sidebar and choose **Global settings**. Under General you can change the language, configure storage, check sign-in status, download diagnostics, and recover deleted projects. Open Appearance to adjust the theme, transparency, and motion.
-
 #### Unified Provider Credentials {#media-and-text-credentials}
 
 Configure built-in or custom provider keys under Settings → Providers to drive text, image, video, narration audio (TTS), and ArcReel Agent from one place. See [Provider and Model Configuration](./providers.md#capability-matrix) for how built-in vendors and connection profiles are organized, and check Settings → Providers for the models available in this version.
 
 #### Direct Agent Connections (Optional) {#assistant-credentials}
 
-If you prefer to drive ArcReel Agent with an official Claude Code, Codex, or Antigravity subscription OAuth account or a custom local ACP command, configure a direct connection under Settings → Agent without entering an API key. See [Agent Engines, MCP, and Memory](./agent-engines.md).
+If you prefer to drive ArcReel Agent with an official Claude Code, Codex, or Antigravity subscription OAuth account or a custom local ACP command, configure a direct connection under Settings → ArcReel Agent without entering an API key. See [Agent Engines, MCP, and Memory](./agent-engines.md).
 
 ## 2. Deploy ArcReel {#deploy-arcreel}
 
@@ -111,17 +109,17 @@ For a long-running or production instance, we recommend PostgreSQL. Follow the [
 
 ## 3. Complete the Initial Setup {#first-time-setup}
 
-The first time you enter the project lobby, the tour introduces the production workflow and ways to start a project. You can skip the tour and replay it later in **Settings → About**. To try writing a shot by hand, create a blank project. You can do this without configuring a model.
+After signing in, first complete the onboarding tour and open the read-only demo project. It introduces the project lobby, workbench, Agent, and settings without consuming model credits.
 
 Then open **Settings**.
 
 ### 3.1 Configure Unified Providers and Default Models {#configure-media-providers}
 
-Add keys under Settings → Providers (different plans from the same vendor, such as Pay-as-you-go and Plan / Subscription, can be configured independently with their own billing mode), enable the text, image, video, or audio models you need, and choose global defaults under Settings → Providers → Default models. Before creating the project, check that the video model supports your [generation route](./workflows.md#video-production-routes). Enabled text models on supported API protocols with an available engine driver become available to ArcReel Agent automatically (excluding service-account channels such as Vertex AI); see [Configuration Layers](./providers.md#configuration-layers) for global and project precedence. The default Docker image does not bundle Claude Code, Codex, or Pi CLIs; if you plan to run ArcReel Agent with a provider text model, first confirm the matching agent CLI is installed and ready in Section 3.2.
+Add keys under Settings → Providers (different plans from the same vendor, such as Pay-as-you-go and Plan / Subscription, can be configured independently with their own billing mode), enable the text, image, video, or audio models you need, and choose global defaults under Settings → Default Models. Before creating the project, check that the video model supports your [generation route](./workflows.md#video-production-routes). Enabled text models on supported API protocols with an available engine driver become available to ArcReel Agent automatically (excluding service-account channels such as Vertex AI); see [Configuration Layers](./providers.md#configuration-layers) for global and project precedence. The default Docker image does not bundle Claude Code, Codex, or Pi CLIs; if you plan to run ArcReel Agent with a provider text model, first confirm the matching agent CLI is installed and ready in Section 3.2.
 
 ### 3.2 Confirm Agent CLI Readiness and Optional Direct Connections {#configure-assistant}
 
-Under **Settings → Agent**, click **New Agent**, choose an engine and select a connection method. You can [install managed versions](./agent-engines.md#cli-lifecycle) of Claude Code, Codex, Pi and Antigravity here. Provider models use existing credentials. Subscriptions require sign-in, and custom local ACP uses your own command. Then choose a default model, reasoning effort and permissions for new sessions.
+Before running ArcReel Agent with a unified provider text model, OAuth subscription, or managed engine, confirm under Settings → ArcReel Agent that the matching agent CLI is installed and ready (Claude Code, Codex, and Antigravity support one-click managed installation; Pi requires local installation). The remaining items are optional: add an official subscription OAuth sign-in or a custom local ACP command (local ACP uses your own executable and does not require a managed CLI check), and choose the default provider text model or direct connection under New Session Defaults.
 
 ### 3.3 Configure Concurrency and Cost {#configure-concurrency-and-cost}
 
@@ -129,71 +127,47 @@ Run a small batch first so you can check the provider quota, turnaround time, an
 
 ## 4. Create Your First Project {#create-first-project}
 
-In the lobby, click **New project**. Search existing projects by name. Narration and drama projects without episodes open in **Source & episodes**. Projects with episodes open at the first episode on your first visit. Later visits open the most recent episode you viewed on this device that still exists. The **Agent** menu in the top bar lists running sessions and those waiting for your answer or approval. Select a session to return to its project and conversation. If the referenced episode still exists, it opens too.
+On the project list page, click **New Project**.
 
-### 4.1 Choose a Starting Point {#choose-project-source}
+### 4.1 Choose a Project Source {#choose-project-source}
 
 #### Novel {#source-novel}
 
-Select **Novel**. Choose a file, drop it onto the text area, or paste text. After creation, open **Source & episodes** to split the full source. On the first import, ArcReel tries once to generate the story setting (synopsis, genre, theme, and world) with the text model. This may incur charges. The source stays saved if generation fails. ArcReel does not automatically overwrite the story setting afterward.
+Upload a short chapter as whole-source text, then plan the episodes to produce. You can also use a self-contained excerpt as the source text for one episode.
 
-In the project sidebar, open **Project Settings → Basics**, edit the story setting, and click **Save**. Future episode planning and script writing use the new setting. Existing scripts stay unchanged. If another window saves the same field first, your edits remain in the form. Copy any text you want to keep before clicking **Discard changes** to see the latest version.
+#### Finished Screenplay {#source-screenplay}
 
-#### Existing Screenplay {#source-screenplay}
+Use Drama mode and upload the script with its characters, scenes, and dialogue. Set the source type to Screenplay, then check dialogue and voice-over against the original during content confirmation.
 
-If the original already contains scenes and dialogue, choose **Existing screenplay** and import it the same way. Each episode has an independent copy of its source. You can change its source type separately.
+#### Ad or Short Video {#source-ad}
 
-#### One-line Idea {#source-idea}
-
-Enter your idea and click **Create and start shaping**. Review or edit the prefilled message in the new Agent session for Episode 1, then send it. The Agent asks questions and proposes an outline. Once you confirm it, the Agent saves the prose as a novel under **Script → Episode source**. If prompted to approve the write, check the text and episode first.
-
-#### Blank Project {#source-blank}
-
-Choose **Blank project** to start in the Episode 1 script draft. Add the first shot manually or fill in the episode source later. Only **One-line idea** requires an Agent.
-
-#### Ad {#source-ad}
-
-An ad has one episode. Starting from **Blank project** saves your optional ad brief as the episode source. With **One-line idea**, the Agent asks about your audience and selling points and saves the ad brief after you confirm the concept. To show a product, add it in **Project assets** and upload its original photos.
-
-#### Import from Backup {#source-backup}
-
-Choose **Import from backup** and select your project ZIP. Review any upgrade notices. If the project ID is already in use, import under a new ID to keep the existing project. Check the episodes, files, and cuts after import.
+In an Ad / Short Video project, enter the creative direction and target duration in the project overview. If the video features a product, add it and upload its source images.
 
 ### 4.2 Choose a Content Mode {#choose-content-mode}
 
-Enter the project title and choose a content mode, aspect ratio, and video generation method. The content mode determines the script structure independently of the source type. The generation method determines whether to create storyboard images first or generate video directly from references. **You cannot change the content mode or video generation method after creation.** See the [mode selection table](./workflows.md#mode-selection-table).
+The content mode determines how the script is structured. The generation route determines whether to generate storyboard images first or generate clips directly from references. Both choices are fixed after creation. See the [mode selection table](./workflows.md#mode-selection-table).
 
-You can adjust the visual style, models, and voiceover in project settings. If source import or episode creation fails after the project has been created, retry in the dialog or open the existing project to check its contents.
+The new-project wizard has two steps. First set the project basics: title, content mode, aspect ratio, and generation route. Then pick a visual style and target length. Models follow global defaults while narration defaults to post-production voiceover (switching to TTS narration inherits the global model, voice, and speed unless overridden); these options stay folded into a one-line summary and can be expanded when this project needs its own settings.
 
 ## 5. Run the Workflow with the Agent {#run-workflow-with-assistant}
 
-Open an Agent session from the project sidebar. Send a short message and check that the Agent responds.
-
-**Project assets** in the sidebar is shared across episodes. You can add characters and scenes before creating an episode. Narration and drama projects also have **Source & episodes**, where you can import the full text. Use **Project Overview** on the right to edit story settings, track episode progress and see imported files. When space is tight, select **Open project overview** in the top bar. Select **+** (**New episode**) beside **Episodes** in the sidebar to open a new episode. Use the menu on a sidebar episode to rename, move or delete it. Review the impact list before confirming deletion.
-
-Inside an episode, the top bar switches between **Script**, **Storyboard** and **Edit**.
-
-In **Script**, click the episode title in the header to rename it. Press Enter to save or Esc to discard the change. Drag the divider to the right of the Agent panel or to the left of the inspector to resize it. You can also focus the divider with Tab and use the left and right arrow keys. Your device remembers each width. Double-click the divider to restore the default.
+Open the Agent panel on the right side of the project workbench. Send a short message and check that the Agent responds.
 
 Work through the process in stages instead of asking it to "generate the entire final video" at once.
 
 ### 5.1 Content Analysis {#content-analysis}
 
-Tell the Agent the aspect ratio, audience, and target duration. In Narration or Drama projects, confirm the source text and production scope in Script. For an ad, check the audience and selling points in the episode source.
+Tell the Agent the aspect ratio, audience, and target duration. In Narration or Drama projects, confirm the source text and production scope in Episodes. An ad or short video can start from the creative direction and products in the overview.
 
 ### 5.2 Episodes and Script {#episodes-and-script}
 
-For a long work, open **Source & episodes** and import the book. Click where you want an episode to end, check the marker and character count, then choose **Create episode N up to here**. You can also select **Split with AI** and review the scope and cost before confirming. Both options append episodes. Select **Import source** to add chapters after any text still waiting to be split. Editing, moving or deleting an episode leaves the split position unchanged. Writing and splitting work without a video model.
+After choosing **Stop planning** in Episodes, you can close the popover or leave the page. The current section finishes, and the episodes planned so far are kept. When replanning, choose **Stop generating** to keep the candidate generated so far. You can resume from the saved progress later.
 
-In **Compare**, select the paragraph number on a shot card to find its source passage. If the excerpt is missing, the shot shows **Not linked yet**. Use a selection to create a shot or append it to your Agent draft for review before sending.
-
-If another window or the Agent changed this episode’s source, your input stays in the editor. Review the latest text before saving again. Only the current source is kept.
-
-Choose an episode. Start with a blank script or ask the Agent to edit the existing script. Check shot durations, dialogue and asset references. For an ad, also check product references.
+Open the episode you want to produce. In Narration and Drama projects, run Script Planning, then check shot durations, dialogue, and newly identified assets in Content Review. Choose **Confirm Script** to create the formal script (or **Replace Existing Script** when a formal script already exists). Ads and short videos generate a formal script directly. Check the result in the workspace. See [Content Structure](./workflows.md#stage-content-structure) for review criteria.
 
 ### 5.3 Character, Scene, and Prop Assets {#character-scene-prop-assets}
 
-In **Project assets**, select a card to review its sheet or choose **Fill missing sheets for this episode** to generate the sheets you select. You can also upload an existing picture as an asset sheet. Continue once key character looks and product details are ready.
+In Assets, find the characters, scenes, and props referenced by the script. Generate and review the primary asset sheets. You can also upload an existing picture as an asset sheet. Continue once key character looks and product details are ready.
 
 ### 5.4 Storyboard Images {#storyboard-images}
 
@@ -213,58 +187,26 @@ In a Narration project, select TTS narration in Project Settings and choose the 
 
 ## 6. Monitor Tasks and Costs {#tasks-and-cost}
 
-The **Next step** button in the header shows the current pending count; click it to open the list grouped by stage, then select an item to jump straight to that gap. After jumping to a different location, choose **Back to where I was** to return.
-
-Open **Tasks** in the project sidebar to see running, queued, failed, and completed tasks. When you cancel a queued task, review any affected dependencies before confirming. Bulk cancellation applies only to queued tasks in the current project. Tasks that have started cannot be cancelled. Open **Tasks** in the lobby header to see tasks across projects.
-
-Open **Global settings → Usage & cost** to see calls in progress, outcomes, usage, and reference costs. If the active task list is marked incomplete, it shows only some of the queued and running tasks. The estimate covers only eligible targets for this operation. You can still submit when the price is unknown.
+Open Usage Records from the workspace header to see calls in progress, outcomes, usage, and reference costs. If the active task list is marked incomplete, it shows only some of the queued and running tasks. The project overview estimates costs from the current script. The provider bill gives the final charges.
 
 If generation fails, expand the error and task details. When a finished video cannot be retrieved, use Retry Download if the task panel offers it. See [task states and recovery](./faq.md#task-states) for other failures.
 
-## 7. Edit and Export {#compose-and-export}
+## 7. Edit and Render {#compose-and-export}
 
 ### 7.1 Edit and render the final cut {#compose-final-video}
 
-Switch to the **Edit** stage at the top of the workbench. An episode can have several edit timelines, each an independent cut. Switch between them with the drop-down in the stage header, or click **+** to create one from the current script without changing the existing cuts. You can also ask the Agent for a cut. Initial assembly uses the measured duration of each selected video. For shots without video, the storyboard image takes the duration in the script. If no duration is set, ArcReel estimates it from speech and reading speed. If there is too little information, enter a positive whole number of seconds for the indicated shot in the script.
+After the videos are generated, switch to the **Edit** view at the top of the episode page. An episode's final form is defined by its edit timeline: let the Agent make a cut, or create an edit timeline from the script and then ask the Agent to adjust it in the chat. Every script layout uses the same entry points.
 
-The timeline keeps clip order, durations, and source in and out points. Reordering the storyboard leaves the cut intact. New shots appear only in the media bin. A deleted shot leaves a gap in place. If a replacement video is too short, the issue list shows how many seconds each affected clip lacks. Select a longer version or adjust the in and out points. If the video is still available but its duration could not be read, ask the Agent to check the version number and select that version again. ArcReel retries the measurement without generating another video. Clips from older versions whose original duration is unknown appear as dashed blocks. Select one and set its in and out points in the inspector to restore it.
+Click **Render** at the top of the edit view and select **Final cut** in the "Render · <edit timeline name>" dialog. An up-to-date final cut can be downloaded directly. When there is no final cut yet, or it is behind the edit timeline, start a render; the dialog shows its progress, and you can download the result when it finishes.
 
-Below the stage are four tracks for video, narration, subtitles, and music. Edit them directly:
-
-- Click a shot in the media bin on the left to insert it after the selected clip, or at the end when nothing is selected.
-- Drag a clip to reorder it, or drag its edges to change the in and out points. Dragging only previews the change locally and saves once when you release. Press Esc to cancel without saving.
-- Move the playhead into a clip and press S, or click **Split** in the inspector. Use Tab to move focus, press Enter or Space to select a clip, then press Delete to remove it. In a narrow media bin, click **Music** at the top to upload or place a track.
-- Set the original audio volume, hold duration, and transition to the next clip in the inspector on the right. After typing a time or adjusting the volume with the arrow keys, press Enter or move focus away to save. Press Esc to cancel. Dragging the volume slider saves when you release it.
-
-Click a subtitle line on the subtitle track to rewrite the text shown in this cut. The change applies only to the selected line. A repeated line in the same shot and the same shot reused elsewhere are not affected. When you split a clip, the second half keeps the rewritten text. If you trim a line out of a clip, its rewrite reappears when you extend the clip to include it again. When you delete a clip, its rewrites are removed too. The change is saved only in the current edit timeline. The script dialogue stays the same and no voiceover is generated again. Click **Restore original** to undo it. If the script dialogue changes later, the old rewrite no longer applies and the subtitle shows the new dialogue. Subtitle style applies to the whole video and cannot be set per line. The final cut, animatic, and Jianying draft use the rewritten text. Earlier revisions still show the original line.
-
-After typing, click **Save**. If the original line in the script changes before you save, ArcReel rejects the entire edit. Check the new line before editing the subtitle again. Closing the inspector keeps your input. Until you save, **Export** is unavailable and you cannot insert media or drag clips. Selecting another line or clip, or switching cut or stage, asks whether to save or discard.
-
-If another window or the Agent saves the same edit timeline first, your change is not submitted. The page keeps it as a draft and shows the latest revision number and change summary. Check it, then click **Redo on latest revision** or **Discard changes**. If loading the latest revision fails, the draft stays and leaving still asks first. Click **Retry**; you can redo only after the latest revision loads. While a draft exists or a save is in progress, **Export** is unavailable until the latest revision loads. If reloading fails after a successful save, click **Retry** to read the result without submitting the edit again. Updates to other cuts in the same episode preserve your selected export format.
-
-If another window deletes the current cut, this page keeps your unsaved input and drafts without switching to another cut. Keep this page open and restore the original cut from the project trash in another window. If this page still shows the cut as missing, click **Retry**. To drop your edits, click **Discard changes**.
-
-In **Edit**, select a timeline, save your changes, and click **Export**. Check the timeline name and revision before choosing a format.
-
-- **Final cut** renders an MP4. Open a **Jianying draft** in Jianying Desktop to continue editing. Both need video covering each clip’s in and out points.
-- **Images ZIP** includes original images in clip order. **Storyboard PDF** shows each image, shot ID, start time, and duration. **Animatic MP4** plays the boards with the edit’s timing, holds, transitions, available narration, subtitles, and music. These three formats require a storyboard image and a known range for each clip. They work without an Agent or video model. Reference video projects can export a final cut or a Jianying draft.
-
-Check missing clips under **Final cut**. Click a clip to locate the cut or a shot ID to edit the shot, then use the return button. A shot used three times can leave three gaps, but it is quoted and generated once. If the expected video ends before the out point, select a longer version or adjust the cut. Generating missing videos is a separate action.
-
-ArcReel creates tasks only for shots you confirmed that still lack video when each task is submitted. If another window adds the video first, the receipt lists the skipped shot. If the submission check finds that the video is too short, the receipt flags it. Check the clip and select a longer version or adjust the out point. If the cut changes during submission, tasks already queued continue to run. Reopen **Export** and check the latest revision and remaining gaps before submitting again.
-
-Click **Download** when the task finishes. Reopen the timeline to see progress and results. If another revision is exporting the same output, wait for it to finish. Images ZIP, Storyboard PDF, and Animatic MP4 show the revision of the available file. Click **Download previous file** to retrieve the previous export. Exporting again replaces the previous file for that format and option set. Download it first if you need to keep it.
-
-With authentication enabled, each click on **Download** or **Download previous file** requests a single-use link. If the download is interrupted, click the button again. If another export has replaced the selected file, the download stops. Reopen **Export** and check the file version before downloading again.
-
-Each combination of **Final cut** options is saved separately.
+The dialog also selects the final cut version; each combination is a separate final cut:
 
 - **Narration version**: available only to TTS voiceover projects, defaulting to **With narration**. A narration longer than its clip is mixed in at its full length; it is not shortened, later narrations are not shifted, and the issue list reports the overlap. Whatever runs past the end of the final cut is cut off.
 - **Burn in subtitles**: checked by default. Subtitles are drawn into the video frames and cannot be turned off during playback; the font is the bundled Source Han Sans. When subtitles contain characters this font lacks, the issue list names those characters.
 
-For background music, click the upload button next to **Music** in the media bin and upload MP3, WAV, or M4A audio (up to 100 MB). ArcReel measures the loudness once during upload and brings every BGM to the same loudness level; near-silent audio cannot be uploaded. BGM belongs to the whole project, so edit timelines in every episode can use it. Click a track in the media bin to place it at the playhead. Drag it on the music track to move it, or drag its edges to trim it. Adjust its start, in and out points, volume, and fades in the inspector, or delete the placement. You can also ask the Agent to place BGM; when the BGM is shorter than the timeline, the Agent places another section after it. Only one BGM plays at a time; any part past the end of the edit timeline is cut off with a 1-second fade-out at the cut. Both the final cut and the Jianying draft mix in the BGM. Uploaded BGM files cannot be deleted from the page yet.
+For background music, click the upload button next to the BGM track name in the edit view and upload MP3, WAV, or M4A audio (up to 100 MB). ArcReel measures the loudness once during upload and brings every BGM to the same loudness level; near-silent audio cannot be uploaded. BGM belongs to the whole project, so edit timelines in every episode can use it. After uploading, ask the Agent in the chat to place the BGM on the edit timeline; when the BGM is shorter than the timeline, the Agent places another section after it. Only one BGM plays at a time; any part past the end of the edit timeline is cut off with a 1-second fade-out at the cut. Both the final cut and the Jianying draft mix in the BGM. Uploaded BGM cannot be deleted from the page yet.
 
-Before exporting, check the following items.
+Before rendering, check:
 
 - clip order;
 - aspect ratio;
@@ -273,13 +215,13 @@ Before exporting, check the following items.
 - whether background music is needed;
 - whether adjacent clips need transitions.
 
-In the inspector, choose **Dissolve**, **Fade through black**, or **Fade through white** between a clip and the next one. Other transitions from earlier versions are kept and exported but cannot be newly selected. The preview fades the picture out and in around the cut. Fade through black matches the export. Dissolve and fade through white pass through black in the preview, so check the exported video for the final effect.
+Transitions in the preview may differ from the exported video. When you select a clip with a transition, its details remind you to check the exported video for the final effect.
 
 ### 7.2 Export a Jianying draft {#export-jianying-draft}
 
-To refine the edit in Jianying, click **Export** and select **Jianying draft**. See the [Jianying Draft Export guide](./jianying-export.md) for detailed steps.
+To keep refining subtitles, audio tracks, transitions, and pacing in Jianying, select **Jianying draft** in the same render dialog. See the [Jianying Draft Export guide](./jianying-export.md) for detailed steps.
 
-To move a project, export a backup from project settings. The project ZIP includes timelines and their revision history but excludes files you can export again. To keep the exact files you delivered, download and save them separately.
+**Export project** in the top bar only downloads the whole project as an archive; it does not export final cuts or Jianying drafts.
 
 ## 8. First Project Completion Checklist {#first-project-checklist}
 

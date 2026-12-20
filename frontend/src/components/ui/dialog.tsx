@@ -1,3 +1,4 @@
+import { SettingsScope } from "@/utils/form-scope"
 import * as React from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 import { cn } from "cn"
@@ -30,7 +31,7 @@ function DialogOverlay({
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-overlay bg-scrim transition-opacity duration-160 ease-out data-[starting-style]:opacity-0 data-[ending-style]:opacity-0",
+        "fixed inset-0 isolate z-overlay bg-scrim duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         className
       )}
       {...props}
@@ -49,14 +50,16 @@ function DialogContent({
   showCloseButton?: boolean
 }) {
   const { t } = useTranslation("common")
+  const settingsScope = React.useContext(SettingsScope)
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
+        data-settings-form={settingsScope ? "" : undefined}
         data-size={size}
         className={cn(
-          "fixed top-1/2 left-1/2 z-overlay flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-popover text-sm text-popover-foreground shadow-overlay sg-popup origin-center outline-none data-[size=default]:max-w-lg data-[size=lg]:max-w-2xl data-[size=sm]:max-w-sm data-[size=xl]:max-w-4xl data-[size=wizard]:h-[min(760px,calc(100dvh-48px))] data-[size=wizard]:max-w-180 data-[size=viewer]:h-[calc(100dvh-2rem)]",
+          "fixed top-1/2 left-1/2 z-overlay flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-popover text-sm text-popover-foreground shadow-overlay ring-1 ring-foreground/10 duration-100 outline-none data-[size=default]:max-w-lg data-[size=lg]:max-w-2xl data-[size=sm]:max-w-sm data-[size=xl]:max-w-4xl data-[size=wizard]:h-[min(760px,calc(100dvh-48px))] data-[size=wizard]:max-w-180 data-[size=viewer]:h-[calc(100dvh-2rem)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className
         )}
         {...props}
@@ -93,12 +96,13 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-function DialogBody({ className, ...props }: React.ComponentProps<"div">) {
+function DialogBody({ className, spacing, ...props }: React.ComponentProps<"div"> & { spacing?: 1 | 2 | 3 | 4 }) {
   return (
     <div
       data-slot="dialog-body"
       className={cn(
-        "relative min-h-0 flex-1 overflow-y-auto px-5 py-4 [scrollbar-gutter:stable]",
+        "@container relative min-h-0 flex-1 overflow-y-auto px-5 py-4 [scrollbar-gutter:stable]",
+        spacing && ["", "space-y-1", "space-y-2", "space-y-3", "space-y-4"][spacing],
         className
       )}
       {...props}

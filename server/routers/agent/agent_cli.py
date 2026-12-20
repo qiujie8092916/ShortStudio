@@ -1,5 +1,6 @@
 """Agent CLI three-layer lifecycle REST API (status, explicit path, verified managed install, controlled update)."""
 
+import asyncio
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
@@ -14,6 +15,7 @@ from lib.agent.cli_lifecycle import (
     CliResolutionSource,
     CliUpdatePolicy,
     get_engine_cli_spec,
+    validate_explicit_cli_path,
 )
 from lib.config.repository import SystemSettingRepository
 from lib.db import get_async_session
@@ -74,7 +76,6 @@ class CliEngineStatusResponse(BaseModel):
     active_lease_count: int = 0
     update_command: list[str] | None = None
     manual_install_hint: str = ""
-    node_available: bool | None = None
     active_job: CliJobResponse | None = None
 
 
@@ -125,7 +126,6 @@ def _status_to_response(item: CliEngineStatus, translate: Translator) -> CliEngi
         active_lease_count=item.active_lease_count,
         update_command=list(item.update_command) if item.update_command else None,
         manual_install_hint=item.manual_install_hint,
-        node_available=item.node_available,
         active_job=_job_to_response(item.active_job, translate) if item.active_job else None,
     )
 
@@ -157,14 +157,27 @@ async def set_explicit_cli_path(
 ) -> CliEngineStatusResponse:
     spec = _require_engine_spec(engine_kind)
     cleaned = (req.cli_path or "").strip()
-    try:
-        await manager.set_explicit_path(spec, cleaned or None, db)
-    except CliPathUnsafeError as exc:
-        raise UnprocessableError("cli_path_unsafe") from exc
-    except CliPathInvalidError as exc:
-        if exc.message_key == "cli_path_missing":
-            raise UnprocessableError("cli_path_missing", path=exc.path or cleaned) from exc
-        raise UnprocessableError("cli_path_absolute") from exc
+    if cleaned:
+        try:
+            await asyncio.to_thread(
+                validate_explicit_cli_path,
+                cleaned,
+                data_root=manager.data_root,
+                require_exists=True,
+            )
+        except CliPathUnsafeError as exc:
+            raise UnprocessableError("cli_path_unsafe") from exc
+        except CliPathInvalidError as exc:
+            if exc.message_key == "cli_path_missing":
+                raise UnprocessableError("cli_path_missing", path=exc.path or cleaned) from exc
+            raise UnprocessableError("cli_path_absolute") from exc
+
+    repo = SystemSettingRepository(db)
+    if cleaned:
+        await repo.upsert(spec.setting_path_key, cleaned)
+    else:
+        await repo.delete(spec.setting_path_key)
+    await db.commit()
 
     refreshed = await manager.get_engine_status(engine_kind, explicit_path=cleaned or None)
     return _status_to_response(refreshed, translate)

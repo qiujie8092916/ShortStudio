@@ -1,8 +1,17 @@
-import type { ChangeSource, FocusTarget } from "./focus";
 import type { ItemLocationStatus } from "../project";
-import type { SessionAttention, SessionStatus } from "../agent/assistant";
+import type { PresentationResourceType } from "../generation/presentation";
 
 export type ProjectEventSource = "webui" | "worker" | "filesystem";
+
+export type ProjectChangePane = "characters" | "scenes" | "props" | "products" | "episode";
+
+export interface ProjectChangeFocus {
+  pane: ProjectChangePane;
+  episode?: number;
+  anchor_type?: "character" | "scene" | "prop" | "product" | "segment" | "reference_unit";
+  anchor_id?: string;
+  tab?: string;
+}
 
 export interface ProjectChange {
   entity_type:
@@ -16,7 +25,9 @@ export interface ProjectChange {
     | "shot"
     | "reference_unit"
     | "episode"
+    | "script_plan"
     | "overview"
+    | "draft"
     | "grid"
     | "task"
     | "usage_record"
@@ -47,8 +58,7 @@ export interface ProjectChange {
   location_status?: ItemLocationStatus;
   task_type?: string;
   status?: string;
-  target?: FocusTarget | null;
-  fields?: string[];
+  focus?: ProjectChangeFocus | null;
   important: boolean;
   asset_fingerprints?: Record<string, number>;
 }
@@ -59,7 +69,6 @@ export interface ProjectChangeBatchPayload {
   fingerprint: string;
   generated_at: string;
   source: ProjectEventSource;
-  origin: ChangeSource;
   changes: ProjectChange[];
 }
 
@@ -74,13 +83,46 @@ export interface ProjectDeletedPayload {
   project_name: string;
 }
 
-export interface AssistantSessionActivityPayload {
+export interface AssistantSessionResumedPayload {
   project_name: string;
   session_id: string;
-  status: SessionStatus;
-  attention: SessionAttention | null;
-  /** 引擎自行开始了新一轮（例如任务完成唤醒），当前打开的会话需要重新接上流。 */
-  resumed: boolean;
+  status: "running";
+}
+
+export interface WorkspaceFocusTarget {
+  request_id: string;
+  type: "character" | "scene" | "prop" | "product" | "segment" | "grid" | "reference_unit";
+  id: string;
+  route: string;
+  highlight: true;
+  highlight_style: "flash";
+  expires_at: number;
+  project?: string;
+}
+
+export interface WorkspaceFocusTargetInput {
+  request_id?: string;
+  type: WorkspaceFocusTarget["type"];
+  id: string;
+  route?: string;
+  highlight?: boolean;
+  highlight_style?: WorkspaceFocusTarget["highlight_style"];
+  expires_at?: number;
+  project?: string;
+}
+
+export interface PlaybackStartRequest {
+  request_id: string;
+  resource_type: PresentationResourceType;
+  resource_id: string;
+  seconds: number | null;
+}
+
+export interface WorkspaceNotificationTarget {
+  type: WorkspaceFocusTarget["type"];
+  id: string;
+  route: string;
+  highlight_style?: WorkspaceFocusTarget["highlight_style"];
 }
 
 export interface WorkspaceNotification {
@@ -89,7 +131,7 @@ export interface WorkspaceNotification {
   tone: "info" | "success" | "error" | "warning";
   created_at: number;
   read: boolean;
-  target?: FocusTarget | null;
+  target?: WorkspaceNotificationTarget | null;
 }
 
 export interface WorkspaceNotificationInput {
@@ -97,12 +139,4 @@ export interface WorkspaceNotificationInput {
   tone?: WorkspaceNotification["tone"];
   target?: WorkspaceNotification["target"];
   read?: boolean;
-}
-
-export interface PendingItem {
-  stage: "script" | "assets" | "shots" | "edit";
-  shot_number: string | null;
-  reason: string;
-  action: string;
-  target: FocusTarget;
 }

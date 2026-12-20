@@ -21,6 +21,7 @@ interface VersionTimeMachineProps {
   resourceId: string;
   onRestore?: (version: number) => void | Promise<unknown>;
   iconOnly?: boolean;
+  historyLabel?: string;
   readOnly?: boolean;
   busy?: boolean;
   onRestoringChange?: (restoring: boolean) => void;
@@ -252,6 +253,7 @@ export function VersionTimeMachine({
   resourceId,
   onRestore,
   iconOnly = false,
+  historyLabel,
   readOnly = false,
   busy = false,
   onRestoringChange,
@@ -319,6 +321,7 @@ export function VersionTimeMachine({
     } catch {
       if (!signal.aborted && !silent) setVersions([]);
     } finally {
+      // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally -- 已在 finally 中复位；被 abort 时由接管的新一轮加载负责复位
       if (!signal.aborted) setLoading(false);
     }
   }, [projectName, resourceType, resourceId]);
@@ -425,7 +428,7 @@ export function VersionTimeMachine({
     selectedVersion != null
       ? versions.find((v) => v.version === selectedVersion) ?? null
       : null;
-  const label = t("version_mgmt");
+  const label = historyLabel ?? t("version_mgmt");
 
   const trigger = controlled ? null : iconOnly ? (
     <Tooltip>
@@ -453,7 +456,7 @@ export function VersionTimeMachine({
       {trigger}
       <PopoverContent align="end" anchor={anchor} finalFocus={anchor}>
         <div className="flex items-center justify-between gap-2">
-          <PopoverTitle id={titleId}>{t("history_versions")}</PopoverTitle>
+          <PopoverTitle id={titleId}>{historyLabel ?? t("history_versions")}</PopoverTitle>
           {currentVersion > 0 && (
             <Badge variant="secondary">
               <span className="num">{t("current_version", { version: currentVersion })}</span>

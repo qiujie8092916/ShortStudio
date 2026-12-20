@@ -105,14 +105,16 @@ describe("ACP & Antigravity connection modal", () => {
 
   it("builds a custom local ACP connection with literal argv array", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
-    render(<AddCredentialModal open initial={{ auth_mode: "local_acp" }} onSubmit={onSubmit} onClose={vi.fn()} />);
+    render(<AddCredentialModal open onSubmit={onSubmit} onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByTestId("auth-mode-local-acp"));
 
     fireEvent.change(screen.getByTestId("acp-command-input"), { target: { value: "/usr/local/bin/my-acp" } });
     fireEvent.click(screen.getByTestId("acp-add-arg"));
     fireEvent.change(screen.getByTestId("acp-arg-input-0"), { target: { value: "--stdio" } });
     fireEvent.click(screen.getByTestId("acp-add-arg"));
     fireEvent.change(screen.getByTestId("acp-arg-input-1"), { target: { value: "$(echo literal)" } });
-    fireEvent.change(screen.getByPlaceholderText("本地 ACP Agent"), { target: { value: "My Local ACP" } });
+    fireEvent.change(screen.getByPlaceholderText("本地 ACP 智能体"), { target: { value: "My Local ACP" } });
 
     fireEvent.click(screen.getByRole("button", { name: "添加" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
@@ -137,7 +139,9 @@ describe("ACP & Antigravity connection modal", () => {
       allow_silent_auto_update: false,
     }));
 
-    render(<AddCredentialModal open initial={{ auth_mode: "local_acp" }} onSubmit={vi.fn()} onClose={vi.fn()} />);
+    render(<AddCredentialModal open onSubmit={vi.fn()} onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByTestId("auth-mode-local-acp"));
 
     fireEvent.click(await screen.findByTestId("acp-registry-entry-gemini-cli-acp"));
     const installBtn = screen.getByTestId("acp-install-registry-entry");

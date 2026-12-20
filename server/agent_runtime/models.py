@@ -1,6 +1,6 @@
 """Agent runtime data models."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
@@ -43,38 +43,37 @@ class Heartbeat:
     """Periodic heartbeat emitted when no live messages arrive within idle_timeout."""
 
 
+QueuedMessageState = Literal["queued", "unsent"]
+WithdrawalIntent = Literal["edit", "delete"]
+
+
 @dataclass(slots=True)
-class InFlightInput:
-    """Correlation for an in-flight command. Pending user inputs live in SessionInputs."""
+class QueuedMessage:
+    """In-memory queued user message awaiting acceptance by the agent engine."""
 
     entry: dict[str, Any]
     cli_uuid: str
-    client_key: str
-    wakeup: bool = False
-    logged: bool = False
+    content: str | list[dict[str, Any]] = ""
+    client_key: str | None = None
+    state: QueuedMessageState = "queued"
+    withdrawal: WithdrawalIntent | Literal["send_now"] | None = None
+    withdrawing: bool = False
+    withdrawn: bool = False
+    id: str = field(init=False)
 
-    @property
-    def id(self) -> str:
-        return str(self.entry["uuid"])
+    def __post_init__(self) -> None:
+        self.id = str(self.entry["uuid"])
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "content": self.entry.get("content", []),
+            "timestamp": self.entry.get("timestamp"),
+            "state": self.state,
+        }
 
 
 SessionStreamEvent = SubscriptionReady | LiveMessage | Heartbeat
-
-
-SessionAttention = Literal["approval", "question"]
-"""驻留会话里等待用户处理的事项，审批优先；只在列表与项目事件中投影，不落库。"""
-
-
-class ActiveSession(BaseModel):
-    """大厅只读投影，不包含引擎配置、消息和凭据。"""
-
-    id: str
-    project_name: str
-    episode_id: int | None
-    title: str
-    status: SessionStatus
-    attention: SessionAttention | None
-    updated_at: datetime
 
 
 class SessionMeta(BaseModel):
@@ -98,7 +97,6 @@ class SessionMeta(BaseModel):
     engine_thread_id: str | None = None
     account_ref: str | None = None
     permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE
-    permission_fallback_reason: str | None = None
     archived_readonly: bool = False
     migration_status: str | None = None
     model: str | None = None
@@ -110,32 +108,5 @@ class SessionMeta(BaseModel):
     allowed_reasoning_efforts: list[ReasoningEffort] = Field(default_factory=lambda: list(REASONING_EFFORTS))
     hide_reasoning_effort: bool = False
     context_usage: ContextUsageSnapshot | None = None
-    attention: SessionAttention | None = None
     created_at: datetime
     updated_at: datetime
-
-    def config_payload(self) -> dict[str, Any]:
-        """Fields shared by initial SSE snapshots and driver renegotiation on resume."""
-        return self.model_dump(
-            mode="json",
-            include={
-                "source_kind",
-                "engine_kind",
-                "connection_id",
-                "provider_id",
-                "credential_type",
-                "credential_id",
-                "wire_protocol",
-                "model",
-                "reasoning_effort",
-                "permission_mode",
-                "permission_fallback_reason",
-                "connection_missing",
-                "account_changed",
-                "archived_readonly",
-                "capabilities",
-                "reasoning_efforts_known",
-                "allowed_reasoning_efforts",
-                "hide_reasoning_effort",
-            },
-        )

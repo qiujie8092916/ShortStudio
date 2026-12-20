@@ -34,7 +34,6 @@ function makeBaseState(): ProjectsState {
     projectsLoading: false,
     currentProjectName: null,
     currentProjectData: null,
-    migrationReport: null,
     previewAssets: null,
     currentScripts: {},
     activeEpisodeScript: IDLE_ACTIVE_SCRIPT,

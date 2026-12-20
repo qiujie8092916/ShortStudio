@@ -1,3 +1,5 @@
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { Globe2 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronRight, CircleCheck, CircleX, Globe, Loader2, Trash2, Wifi } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -227,14 +229,14 @@ export function PublicBaseUrlBlock({ refreshNonce = 0 }: { refreshNonce?: number
   const activeLeases = load.status === "ready" ? load.settings.active_public_relay_leases : 0;
 
   return (
-    <section aria-labelledby={headingId} className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-4">
+    <section aria-labelledby={headingId} className="st-panel flex min-w-0 flex-col gap-3 rounded-lg border border-border p-4">
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex items-center gap-2">
             <Globe aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            <h3 id={headingId} className="text-base font-medium">
+            <FormLabel icon={Globe2} id={headingId} className="text-base font-medium">
               {t("public_base_url_title")}
-            </h3>
+            </FormLabel>
           </div>
           <p className="max-w-[44em] text-sm text-muted-foreground">{t("public_base_url_desc")}</p>
         </div>

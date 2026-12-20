@@ -1,3 +1,5 @@
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { HardDrive } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
 import { ChevronRight, CircleAlert, CircleCheck, CircleX, Loader2, Minus, Pencil, Plus, Trash2, Wifi } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -350,12 +352,12 @@ export function ObjectStorageBlock({ onConnectionChanged }: { onConnectionChange
   const connection = settings?.connection ?? null;
 
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
+    <section aria-labelledby={headingId} className="st-panel flex flex-col gap-3">
       <div className="flex items-start gap-4">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h3 id={headingId} className="text-base font-medium">
+          <FormLabel icon={HardDrive} id={headingId} className="text-base font-medium">
             {t("object_storage_title")}
-          </h3>
+          </FormLabel>
           <p className="text-sm text-muted-foreground">{t("object_storage_desc")}</p>
         </div>
         {load.status === "ready" && !connection && (

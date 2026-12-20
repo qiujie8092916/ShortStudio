@@ -59,6 +59,7 @@ class RenderedPrompt:
     text: str | None = None
     unavailable: str | None = None
     unavailable_params: dict[str, object] = field(default_factory=dict)
+    is_text_form: bool = False
     warnings: tuple[dict[str, Any], ...] = ()
     reference_count: int | None = None
     max_reference_images: int | None = None
@@ -77,18 +78,19 @@ def _unavailable_before_rendering(prompt: object) -> str | None:
     """渲染之前就能判定的不可用原因：待生成或为空；``None`` 表示该提示词值得渲染。"""
     if prompt is None:
         return UNAVAILABLE_PENDING
-    if isinstance(prompt, str) and not prompt.strip():
+    if (isinstance(prompt, str) and not prompt.strip()) or prompt == {}:
         return UNAVAILABLE_MISSING
     return None
 
 
 def _render(prompt: object, render: Any) -> RenderedPrompt:
+    is_text_form = isinstance(prompt, str)
     if (reason := _unavailable_before_rendering(prompt)) is not None:
-        return RenderedPrompt(unavailable=reason)
+        return RenderedPrompt(unavailable=reason, is_text_form=is_text_form)
     try:
-        return RenderedPrompt(text=render(prompt))
+        return RenderedPrompt(text=render(prompt), is_text_form=is_text_form)
     except ValueError, TypeError, KeyError:
-        return RenderedPrompt(unavailable=UNAVAILABLE_INVALID)
+        return RenderedPrompt(unavailable=UNAVAILABLE_INVALID, is_text_form=is_text_form)
 
 
 async def _render_reference_unit_video(
@@ -114,11 +116,12 @@ async def _render_reference_unit_video(
         )
     except ValueError, TypeError, KeyError:
         logger.warning("参考视频单元 %s 的字段不合规，无法渲染预览", unit.get("unit_id"), exc_info=True)
-        return RenderedPrompt(unavailable=UNAVAILABLE_INVALID)
+        return RenderedPrompt(unavailable=UNAVAILABLE_INVALID, is_text_form=True)
     return RenderedPrompt(
         text=rendered["text"],
         unavailable=rendered["unavailable"],
         unavailable_params=rendered["unavailable_params"],
+        is_text_form=rendered["is_text_form"],
         warnings=tuple(rendered["warnings"]),
     )
 
@@ -178,19 +181,21 @@ async def preview_item_prompts(
     image: RenderedPrompt | None = None
     generation_input: StoryboardImageInput | None = None
     image_prompt = item.get("image_prompt")
+    is_text_form = isinstance(image_prompt, str)
     if image_prompt is not None and (reason := _unavailable_before_rendering(image_prompt)) is not None:
-        image = RenderedPrompt(unavailable=reason)
+        image = RenderedPrompt(unavailable=reason, is_text_form=is_text_form)
     else:
         try:
             assembled = await asyncio.to_thread(_assemble)
         except ValueError, TypeError, KeyError:
-            image = RenderedPrompt(unavailable=UNAVAILABLE_INVALID)
+            image = RenderedPrompt(unavailable=UNAVAILABLE_INVALID, is_text_form=is_text_form)
         else:
             if (refused := assembled.refusal) is not None:
                 refusal = input_refusal_error(refused)
                 image = RenderedPrompt(
                     unavailable=refusal.key,
                     unavailable_params=dict(refusal.params),
+                    is_text_form=is_text_form,
                 )
             else:
                 generation_input = assembled
@@ -208,12 +213,15 @@ async def preview_item_prompts(
             try:
                 rendered = generation_input.render(max_reference_images=max_reference_images, model=model)
             except ImageCapabilityError as exc:
-                storyboard_image = RenderedPrompt(unavailable=exc.code, unavailable_params=exc.params)
+                storyboard_image = RenderedPrompt(
+                    unavailable=exc.code, unavailable_params=exc.params, is_text_form=is_text_form
+                )
             except ValueError, TypeError, KeyError:
-                storyboard_image = RenderedPrompt(unavailable=UNAVAILABLE_INVALID)
+                storyboard_image = RenderedPrompt(unavailable=UNAVAILABLE_INVALID, is_text_form=is_text_form)
             else:
                 storyboard_image = RenderedPrompt(
                     text=rendered.prompt,
+                    is_text_form=is_text_form,
                     warnings=rendered.warnings,
                 )
         if generation_input is not None:

@@ -4,7 +4,7 @@
 
 - **类型范围**（画廊各类型页）：该类型 × 全项目；角色类型含其衍生。
 - **集范围**（集层下一步、Agent 的 ``episode_id``）：本集引用的资产与衍生
-  （:func:`lib.project.episode_asset_references.episode_asset_shot_ids`，唯一的计算点）。
+  （:func:`lib.project.episode_asset_references.episode_referenced_assets`，唯一的计算点）。
 - **点名**（Agent 的 ``names``）：显式选择，已有资产图的也照常重生。
 
 不点名时只选待生成（产物清单判为 missing）的目标；过期与现行的图不进批量。缺描述的目标
@@ -36,7 +36,6 @@ from lib.generation.generation_result import (
     GenerationResultBuilder,
     GenerationSelectionMode,
     GenerationTargetState,
-    artifact_is_reusable,
     observe_artifact_status,
     select_generation_targets,
 )
@@ -48,15 +47,13 @@ from lib.project.asset_derivatives import (
     derivative_table,
     split_derivative_artifact_id,
 )
-from lib.project.asset_types import ASSET_SPECS, asset_name_comparison_key, normalize_asset_name
-from lib.project.episode_asset_references import episode_asset_shot_ids
+from lib.project.asset_types import ASSET_SPECS, asset_name_comparison_key, resolve_asset_key
+from lib.project.episode_asset_references import ReferencedAsset, episode_referenced_assets
 from lib.project.project_manager import ProjectManager, find_episode
-from lib.project.resource_paths import CHARACTER_DERIVATIVE_RESOURCE_TYPE
 from lib.prompts.prompt_builders import build_character_derivative_prompt
 from lib.references.reference_catalog import derivative_reference
 from lib.script.script_references import payload_reference_names
 from server.services.admission.image_references import check_asset_image_limit, limit_problem, reference_image_limit
-from server.services.currency.asset_sheet_keep import description_change
 
 logger = logging.getLogger(__name__)
 
@@ -98,8 +95,6 @@ class AssetSheetScope:
     asset_type: str | None = None
     episode_id: int | None = None
     names: tuple[str, ...] | None = None
-    unit_ids: tuple[str, ...] | None = None
-    force: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,10 +115,6 @@ class AssetSheetUnit:
     @property
     def is_derivative(self) -> bool:
         return self.owner is not None
-
-    @property
-    def resource_type(self) -> str:
-        return CHARACTER_DERIVATIVE_RESOURCE_TYPE if self.is_derivative else ASSET_SPECS[self.asset_type].bucket_key
 
     @property
     def owner_unit_id(self) -> str | None:
@@ -215,12 +206,25 @@ def project_asset_sheet_units(project: Mapping[str, Any], asset_type: str | None
     return units
 
 
-def episode_unit_shot_ids(project: Mapping[str, Any], script: Mapping[str, Any] | None) -> dict[str, tuple[str, ...]]:
-    """按单元 ID 给出本集引用镜号，见 :func:`episode_asset_shot_ids`。"""
+def _resolve_named_unit_id(project: Mapping[str, Any], asset_type: str, name: str) -> str:
+    """把点名的名字解析成规范单元 ID；解析不到时保留原拼写，让结果逐项报告「不存在」。"""
 
-    return {
-        asset_unit_id(item.asset_type, item.name): ids for item, ids in episode_asset_shot_ids(project, script).items()
-    }
+    bucket = project.get(ASSET_SPECS[asset_type].bucket_key)
+    owner_name, separator, derivative_name = name.partition("/")
+    owner_key = resolve_asset_key(bucket, owner_name)
+    if owner_key is None:
+        return asset_unit_id(asset_type, name)
+    if not separator:
+        return asset_unit_id(asset_type, owner_key)
+    table = derivative_table(bucket.get(owner_key) if isinstance(bucket, Mapping) else None)
+    derivative_key = resolve_asset_key(table, derivative_name)
+    if derivative_key is None:
+        return asset_unit_id(asset_type, name)
+    return asset_unit_id(asset_type, derivative_artifact_id(owner_key, derivative_key))
+
+
+def _referenced_unit_ids(referenced: frozenset[ReferencedAsset]) -> frozenset[str]:
+    return frozenset(asset_unit_id(item.asset_type, item.name) for item in referenced)
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,8 +238,6 @@ class AssetSheetBatchPlan:
     generating: frozenset[str]
     preflight: GenerationBatchResult
     states: Mapping[str, GenerationTargetState] = field(default_factory=dict)
-    shots: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
-    """集范围下每个单元在本集出现的镜号（按脚本顺序）；其他范围为空。"""
 
     @property
     def target_ids(self) -> list[str]:
@@ -294,7 +296,7 @@ def plan_asset_sheet_batch(
     resolver: ArtifactCurrencyResolver,
     scope: AssetSheetScope,
     *,
-    shots: Mapping[str, tuple[str, ...]] | None = None,
+    referenced: frozenset[ReferencedAsset] | None = None,
     project_path: Path | None = None,
     image_limit: tuple[int | None, str] = (None, ""),
 ) -> AssetSheetBatchPlan:
@@ -307,18 +309,16 @@ def plan_asset_sheet_batch(
 
     units = project_asset_sheet_units(project, scope.asset_type)
     if scope.episode_id is not None:
-        units = [unit for unit in units if shots and unit.unit_id in shots]
+        wanted = _referenced_unit_ids(referenced or frozenset())
+        units = [unit for unit in units if unit.unit_id in wanted]
     by_id = {unit.unit_id: unit for unit in units}
 
-    requested_ids = list(scope.unit_ids) if scope.unit_ids else None
+    requested_ids: list[str] | None = None
     if scope.names is not None:
         assert scope.asset_type is not None
-        requested_ids = [asset_unit_id(scope.asset_type, name) for name in scope.names]
-    if requested_ids is not None:
-        # 点名与审批报价用的 unit_ids 走同一份解析：按 NFC 对到真实落盘的单元（同名多形式后写入的胜出，
-        # 与 resolve_asset_key 一致）；类型前缀与本体/衍生仍逐段区分，对不上的保留原拼写报「不存在」。
-        canonical = {normalize_asset_name(unit.unit_id): unit.unit_id for unit in units}
-        requested_ids = list(dict.fromkeys(canonical.get(normalize_asset_name(uid), uid) for uid in requested_ids))
+        requested_ids = list(
+            dict.fromkeys(_resolve_named_unit_id(project, scope.asset_type, name) for name in scope.names)
+        )
     selection = select_generation_targets(
         candidates=[unit.candidate for unit in units],
         requested_ids=requested_ids,
@@ -329,11 +329,7 @@ def plan_asset_sheet_batch(
     accepted: list[GenerationTargetState] = []
     accepted_ids: set[str] = set()
     dependencies: dict[str, str] = {}
-    # 不依赖点名顺序，保证衍生始终能看到同批的本体任务。
-    for state in sorted(selection.targets, key=lambda state: by_id[state.unit_id].is_derivative):
-        if scope.unit_ids and not scope.force and artifact_is_reusable(state):
-            builder.skip(state)
-            continue
+    for state in selection.targets:
         unit = by_id[state.unit_id]
         label = ASSET_SPECS[unit.asset_type].label_zh
         if unit.description is None:
@@ -397,7 +393,6 @@ def plan_asset_sheet_batch(
 
     return AssetSheetBatchPlan(
         selection=selection.mode,
-        shots=shots or {},
         targets=tuple(accepted),
         units=by_id,
         dependencies=dependencies,
@@ -477,16 +472,17 @@ async def load_asset_sheet_batch_plan(
 ) -> tuple[dict[str, Any], AssetSheetBatchPlan]:
     """读取项目现状并规划一批；返回规划所依据的项目载荷与规划结果。"""
 
-    def _read() -> tuple[dict[str, Any], ArtifactCurrencyResolver, dict[str, tuple[str, ...]]]:
+    def _read() -> tuple[dict[str, Any], ArtifactCurrencyResolver, frozenset[ReferencedAsset] | None]:
         project = projects.load_project(project_name)
         resolver = active_artifact_currency_resolver(projects.get_project_path(project_name), project)
-        shots: dict[str, tuple[str, ...]] = {}
+        referenced = None
         if scope.episode_id is not None:
-            script = load_episode_script(projects, project_name, scope.episode_id)
-            shots = episode_unit_shot_ids(project, script)
-        return project, resolver, shots
+            referenced = episode_referenced_assets(
+                project, load_episode_script(projects, project_name, scope.episode_id)
+            )
+        return project, resolver, referenced
 
-    project, resolver, shots = await asyncio.to_thread(_read)
+    project, resolver, referenced = await asyncio.to_thread(_read)
     project_path = await asyncio.to_thread(projects.get_project_path, project_name)
     limit = await reference_image_limit(project_name, project, project_path)
     draft = await asyncio.to_thread(
@@ -494,7 +490,7 @@ async def load_asset_sheet_batch_plan(
         project,
         resolver,
         scope,
-        shots=shots,
+        referenced=referenced,
         project_path=project_path,
         image_limit=limit,
     )
@@ -517,17 +513,10 @@ def asset_sheet_statuses(
 
     状态只取产物清单的判定：登记了文件却读不到的判 missing（待生成），``blocked`` 是清单本身
     读不出，原样报告。``resolver`` 为 ``None`` 表示整份清单读不出，每张图都报告 ``blocked``。
-    仅可证明描述已改的图带 ``keep_token``，供「沿用旧图」核对作者看到的内容。
     """
 
     rows: list[dict[str, Any]] = []
-    if units is None:
-        units = project_asset_sheet_units(project)
-    if resolver is not None:
-        resolver.preload_sheet_history(
-            {(unit.resource_type, unit.name) for unit in units if unit.candidate.artifact_path}
-        )
-    for unit in units:
+    for unit in project_asset_sheet_units(project) if units is None else units:
         status, _blocker = (
             (ArtifactStatus.BLOCKED, None)
             if resolver is None
@@ -538,21 +527,17 @@ def asset_sheet_statuses(
             )
         )
         owner, derivative = split_derivative_artifact_id(unit.name) if unit.is_derivative else (unit.name, None)
-        row: dict[str, Any] = {
-            "unit_id": unit.unit_id,
-            "asset_type": unit.asset_type,
-            "name": owner,
-            "derivative": derivative,
-            "status": (status or ArtifactStatus.MISSING).value,
-            "description_missing": unit.description is None,
-            "image_to_image": unit.image_to_image,
-        }
-        if status is ArtifactStatus.STALE and resolver is not None:
-            assert unit.candidate.artifact_key is not None
-            change = description_change(resolver, unit.candidate.artifact_key, unit.resource_type, unit.name)
-            if change:
-                row.update(keep_token=change.token, description=change.description, snapshot=change.snapshot)
-        rows.append(row)
+        rows.append(
+            {
+                "unit_id": unit.unit_id,
+                "asset_type": unit.asset_type,
+                "name": owner,
+                "derivative": derivative,
+                "status": (status or ArtifactStatus.MISSING).value,
+                "description_missing": unit.description is None,
+                "image_to_image": unit.image_to_image,
+            }
+        )
     return rows
 
 
@@ -568,28 +553,22 @@ def collect_asset_sheet_statuses(
 
     产物清单不可读时（:class:`ArtifactManifestError`）不抛错，按契约将各资产报告为 ``blocked``；
     ``include_derivative_references=True`` 时保留三态 ``referenced``（已引用 / 确认未引用 / 剧本未读全为 ``None``）。
-    指定集时返回该集引用的资产与相应镜号。
     """
 
     project = projects.load_project(project_name)
-    project_dir = projects.get_project_path(project_name)
     units = project_asset_sheet_units(project, asset_type)
-    shots: dict[str, tuple[str, ...]] | None = None
     if episode_id is not None:
-        script = load_episode_script(projects, project_name, episode_id)
-        shots = episode_unit_shot_ids(project, script)
-        units = [unit for unit in units if unit.unit_id in shots]
+        referenced = episode_referenced_assets(project, load_episode_script(projects, project_name, episode_id))
+        wanted = _referenced_unit_ids(referenced)
+        units = [unit for unit in units if unit.unit_id in wanted]
 
     try:
-        resolver = active_artifact_currency_resolver(project_dir, project)
+        resolver = active_artifact_currency_resolver(projects.get_project_path(project_name), project)
     except ArtifactManifestError:
         logger.exception("asset sheet status: artifact manifest unreadable for project %s", project_name)
         resolver = None
 
     rows = asset_sheet_statuses(project, resolver, units=units)
-    if shots is not None:
-        for row in rows:
-            row["shots"] = list(shots.get(row["unit_id"], ()))
     if include_derivative_references:
         ref_names: set[str] = set()
         complete = True
@@ -649,7 +628,6 @@ __all__ = [
     "asset_sheet_statuses",
     "asset_unit_id",
     "collect_asset_sheet_statuses",
-    "episode_unit_shot_ids",
     "load_asset_sheet_batch_plan",
     "load_episode_script",
     "plan_asset_sheet_batch",

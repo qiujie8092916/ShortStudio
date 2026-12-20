@@ -1,3 +1,6 @@
+import { tr } from "@/i18n/studioText";
+import { useReportingRate, reportedCost } from "./reporting-currency";
+import { Cell, TableRow } from "./UsageTable";
 import type { ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -10,8 +13,8 @@ import { TruncatedText } from "@/components/shared/TruncatedText";
 import { Button } from "@/components/ui/button";
 import { useNowTick } from "@/hooks/useNowTick";
 import { isActiveStatus, useTasksStore } from "@/stores/tasks-store";
-import { formatUsageAmount } from "./usage-cost";
-import { formatShortDateTime } from "@/utils/date-format";
+import { formatCurrencyAmount } from "@/utils/providers/cost-format";
+import { formatTableDateTime } from "@/utils/date-format";
 import {
   MEDIA_META,
   STATUS_DOT_CLASSES,
@@ -31,31 +34,50 @@ export interface RecordRowProps {
   projectLabel?: (record: UsageRecordView) => string;
   showProject?: boolean;
   onOpenDetail?: (recordId: number) => void;
+  onOpenTask?: (taskId: string) => void;
   trailing?: ReactNode;
 }
 
-export function TargetLabel({ record, focusable = true }: { record: UsageRecordView; focusable?: boolean }) {
+export function TargetLabel({
+  record,
+  focusable = true,
+  taskType,
+}: {
+  record: Pick<UsageRecordView, "projectName" | "segmentId" | "segmentRef" | "purpose">;
+  focusable?: boolean;
+  taskType?: string;
+}) {
   const { t } = useTranslation("dashboard");
   const { item, prefix, name } = targetParts(record.segmentId, record.segmentRef, record.purpose, t);
   const text = item?.excerpt ? `${name} · ${item.excerpt}` : name;
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       {item && (
-        <EpisodeItemRefView
-          item={{ ...item, excerpt: "" }}
-          kind={item.kind}
-          projectName={record.projectName}
-          className="shrink-0"
-        />
+        <span className="inline-flex shrink-0" title={item.thumbnail ? tr("关联片段的当前预览") : undefined}>
+          <EpisodeItemRefView
+            item={{ ...item, excerpt: "" }}
+            kind={item.kind}
+            projectName={record.projectName}
+          />
+        </span>
       )}
-      {prefix && <span className="num shrink-0 text-foreground">{prefix}</span>}
-      {text && (
-        <TruncatedText
-          text={text}
-          focusable={focusable}
-          className={item || prefix ? "text-subtle-foreground" : "text-foreground"}
-        />
-      )}
+      <span className="min-w-0">
+        {taskType && <span>{taskType}</span>}
+        {taskType ? (
+          record.segmentId && <TruncatedText text={record.segmentId} className="table-secondary" />
+        ) : (
+          <>
+            {prefix && <span>{prefix}</span>}
+            {text && (
+              <TruncatedText
+                text={text}
+                focusable={focusable}
+                className={prefix ? "table-secondary" : undefined}
+              />
+            )}
+          </>
+        )}
+      </span>
     </span>
   );
 }
@@ -67,8 +89,11 @@ function ActiveTextStatusLabel({ taskId }: { taskId: string }) {
   if (!task || !isActiveStatus(task.status)) {
     return (
       <span className="flex min-w-0 items-center gap-1.5">
-        <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT_CLASSES.pending)} />
-        <span className={cn("min-w-0 wrap-anywhere", STATUS_TEXT_CLASSES.pending)}>
+        <span
+          aria-hidden="true"
+          className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT_CLASSES.pending)}
+        />
+        <span className={cn("shrink-0 whitespace-nowrap", STATUS_TEXT_CLASSES.pending)}>
           {t(STATUS_LABEL_KEYS.pending)}
         </span>
       </span>
@@ -105,11 +130,16 @@ function StatusLabel({
   const phraseKey = record.status === "failed" && showPhrase ? failurePhraseKey(record.errorCode) : null;
   return (
     <span className="flex min-w-0 items-center gap-1.5">
-      <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT_CLASSES[record.status])} />
-      <span className={cn("min-w-0 wrap-anywhere", STATUS_TEXT_CLASSES[record.status])}>
+      <span
+        aria-hidden="true"
+        className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT_CLASSES[record.status])}
+      />
+      <span className={cn("shrink-0 whitespace-nowrap", STATUS_TEXT_CLASSES[record.status])}>
         {t(STATUS_LABEL_KEYS[record.status])}
       </span>
-      {phraseKey && <TruncatedText text={t(phraseKey)} focusable={focusable} className="text-muted-foreground" />}
+      {phraseKey && (
+        <TruncatedText text={t(phraseKey)} focusable={focusable} className="text-muted-foreground" />
+      )}
     </span>
   );
 }
@@ -124,15 +154,39 @@ function ElapsedCell({ record }: { record: UsageRecordView }) {
 
 function DurationLabel({ record }: { record: UsageRecordView }) {
   const { t } = useTranslation("dashboard");
-  return record.status === "pending" ? <ElapsedCell record={record} /> : <>{formatDurationMs(record.durationMs, t)}</>;
+  return record.status === "pending" ? (
+    <ElapsedCell record={record} />
+  ) : (
+    <>{formatDurationMs(record.durationMs, t)}</>
+  );
 }
 
 function CostLabel({ record }: { record: UsageRecordView }) {
+  const rate = useReportingRate();
   const { t } = useTranslation("dashboard");
   if (record.status === "pending") return "—";
-  if (record.billingMode === "subscription") return t("usage_cost_subscription_included");
+  if (record.billingMode === "subscription") {
+    return (
+      <>
+        <span className="block">{t("usage_cost_subscription_included")}</span>
+        {record.apiEquivalentCost !== null && (
+          <span className="num block text-muted-foreground">
+            {t("usage_cost_approximate_amount", {
+              amount: rate
+                ? reportedCost({ [record.currency]: record.apiEquivalentCost }, rate)
+                : formatCurrencyAmount(record.currency, record.apiEquivalentCost, {
+                    maximumFractionDigits: 4,
+                  }),
+            })}
+          </span>
+        )}
+      </>
+    );
+  }
   if (record.costAmount === null) return t("usage_cost_unpriced");
-  const amount = formatUsageAmount(record.currency, record.costAmount);
+  const amount = rate
+    ? reportedCost({ [record.currency]: record.costAmount }, rate)
+    : formatCurrencyAmount(record.currency, record.costAmount, { maximumFractionDigits: 4 });
   return <span className="num">{amount}</span>;
 }
 
@@ -140,7 +194,11 @@ function MediaIcon({ record, className }: { record: UsageRecordView; className?:
   const { t } = useTranslation("dashboard");
   const media = MEDIA_META[record.mediaType];
   return (
-    <media.Icon role="img" aria-label={t(media.labelKey)} className={cn("size-3.5 shrink-0", media.iconClass, className)} />
+    <media.Icon
+      role="img"
+      aria-label={t(media.labelKey)}
+      className={cn("size-3.5 shrink-0", media.iconClass, className)}
+    />
   );
 }
 
@@ -151,6 +209,7 @@ export function RecordRow({
   projectLabel,
   showProject = true,
   onOpenDetail,
+  onOpenTask,
   trailing,
 }: RecordRowProps) {
   const { t } = useTranslation("dashboard");
@@ -198,42 +257,61 @@ export function RecordRow({
   }
 
   return (
-    <tr className="border-t border-border transition-colors hover:bg-muted/30">
-      <td className="py-2 pl-3">
+    <TableRow className="border-t border-border transition-colors hover:bg-muted/30">
+      <Cell field="media" data-label={t("usage_col_media_type")} className="py-2 pl-3">
         <MediaIcon record={record} />
-      </td>
+      </Cell>
       {showProject && (
-        <td className="px-2 py-2">
-          <TruncatedText text={projectLabel?.(record) ?? record.projectName} />
-        </td>
+        <Cell field="project" data-label={t("usage_col_project")} className="px-2 py-2">
+          <TruncatedText text={projectLabel?.(record) ?? record.projectName} className="font-medium" />
+        </Cell>
       )}
-      <td className="px-2 py-2">
+      <Cell field="target" data-label={t("usage_col_target")} className="px-2 py-2">
         <TargetLabel record={record} />
-      </td>
-      <td className="px-2 py-2">
-        <TruncatedText text={model} className="num text-xs text-subtle-foreground" />
-        <TruncatedText text={providerLabel(record.provider)} className="text-xs text-muted-foreground" />
-      </td>
-      <td className="px-2 py-2">
+      </Cell>
+      <Cell field="model" data-label={t("usage_col_model")} className="px-2 py-2">
+        <TruncatedText text={model} className="num" />
+        <TruncatedText text={providerLabel(record.provider)} className="table-secondary" />
+      </Cell>
+      <Cell field="status" data-label={t("usage_col_status")} className="px-2 py-2">
         <StatusLabel record={record} showPhrase />
-      </td>
-      <td className="num px-2 py-2 text-right text-xs wrap-anywhere text-muted-foreground">
+      </Cell>
+      <Cell field="duration" data-label={t("usage_col_duration")} className="num text-right">
         <DurationLabel record={record} />
-      </td>
-      <td className="num px-2 py-2 text-xs whitespace-nowrap text-muted-foreground">
-        {formatShortDateTime(record.startedAt) ?? "—"}
-      </td>
-      <td className="px-2 py-2 text-right text-xs wrap-anywhere">
+      </Cell>
+      <Cell field="time" data-label={t("usage_col_time")} className="num">
+        {formatTableDateTime(record.startedAt) ?? "—"}
+      </Cell>
+      <Cell field="cost" data-label={t("usage_col_cost")} className="text-right">
         <CostLabel record={record} />
-      </td>
-      <td className="py-2 pr-3 text-right">
-        {trailing ??
-          (canOpen && (
-            <Button variant="ghost" size="xs" onClick={() => onOpenDetail(recordId)}>
-              {t("usage_row_detail")}
+      </Cell>
+      <Cell field="record" extra>
+        {record.recordId ?? "—"}
+      </Cell>
+      <Cell field="task" extra>
+        {record.taskId ?? "—"}
+      </Cell>
+      <Cell field="end" extra>
+        {record.finishedAt ? formatTableDateTime(record.finishedAt) : "—"}
+      </Cell>
+      <Cell field="error" extra>
+        {record.errorMessage || record.errorCode || "—"}
+      </Cell>
+      <Cell field="actions" className="py-2 pr-3 text-right">
+        <div className="flex flex-wrap items-center gap-1">
+          {trailing ??
+            (canOpen && (
+              <Button variant="outline" size="sm" onClick={() => onOpenDetail(recordId)}>
+                {t("usage_row_detail")}
+              </Button>
+            ))}
+          {record.taskId && onOpenTask && (
+            <Button size="sm" variant="outline" onClick={() => onOpenTask(record.taskId!)}>
+              {tr("查看关联任务")}
             </Button>
-          ))}
-      </td>
-    </tr>
+          )}
+        </div>
+      </Cell>
+    </TableRow>
   );
 }

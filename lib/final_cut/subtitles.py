@@ -12,7 +12,9 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from lib.final_cut.render_plan import OutputProfile
+from lib.edit_timeline.captions import CaptionWindow, Subtitle, overlay_captions
+from lib.edit_timeline.model import CaptionTrack
+from lib.final_cut.render_plan import OutputProfile, RenderPlan
 from lib.infra.text_metrics import count_reading_units
 from lib.subtitle_style.baseline import JIANYING_FONT_PX_PER_SIZE, subtitle_style_baseline
 from lib.subtitle_style.font import SUBTITLE_FONT_FAMILY, cell_height_per_em
@@ -156,6 +158,28 @@ class BurnedSubtitle:
     text: str
 
 
+def with_clip_captions(
+    original: tuple[BurnedSubtitle, ...],
+    plan: RenderPlan,
+    captions: dict[str, str],
+    tracks: dict[str, CaptionTrack] | None = None,
+) -> tuple[BurnedSubtitle, ...]:
+    """Replace only the interval covered by each manual caption, retaining adjacent speech."""
+    if not captions and not tracks:
+        return original
+    windows = (
+        CaptionWindow(
+            round(part.start_frame * 1_000_000 / plan.profile.fps),
+            round(part.end_frame * 1_000_000 / plan.profile.fps),
+            captions.get(part.clip.clip_id),
+            (tracks or {}).get(part.clip.clip_id, ()),
+        )
+        for part in plan.clips
+    )
+    source = (Subtitle(c.start_us, c.end_us, c.text) for c in original)
+    return tuple(BurnedSubtitle(*cue) for cue in overlay_captions(source, windows))
+
+
 def _timestamp(microseconds: int) -> str:
     centiseconds = max(round(microseconds / 10_000), 0)
     seconds, centi = divmod(centiseconds, 100)
@@ -209,5 +233,6 @@ __all__ = [
     "ass_document",
     "subtitle_layout",
     "subtitle_lines",
+    "with_clip_captions",
     "wrap_chinese",
 ]

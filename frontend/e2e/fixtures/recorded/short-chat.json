@@ -1,0 +1,10 @@
+{
+  "method": "GET",
+  "path": "/api/v1/shorts/demo/text-chat",
+  "status": 200,
+  "body": {
+    "provider": "",
+    "threads": [],
+    "new_id": "00000000000040008000000000000004"
+  }
+}

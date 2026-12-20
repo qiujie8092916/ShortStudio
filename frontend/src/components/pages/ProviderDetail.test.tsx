@@ -40,6 +40,14 @@ describe("ProviderDetail", () => {
     vi.restoreAllMocks();
   });
 
+  it("requires an active credential for discovery but allows manual model setup", async () => {
+    vi.spyOn(API, "getProviderConfig").mockResolvedValue({ ...detailFor("zh"), status: "unconfigured" });
+    vi.mocked(API.listProviderModels).mockResolvedValue({ models: [], discoverable: true });
+    render(<ProviderDetail providerId="gemini-aistudio" />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "获取模型" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "添加模型" })).toBeEnabled();
+  });
+
   it("keeps the saved detail when a slower language refetch lands last", async () => {
     let resolveLanguage: (detail: ProviderConfigDetail) => void = () => {};
     vi.spyOn(API, "getProviderConfig")

@@ -1,4 +1,5 @@
 import io
+import json
 import logging
 from pathlib import Path
 
@@ -19,11 +20,12 @@ from lib.infra.api_errors import ConflictError
 from lib.project.project_manager import ProjectManager
 from lib.project.project_migration_failure import (
     MIGRATION_FAILURE_CODE,
+    MIGRATION_FAILURE_FILENAME,
     record_migration_failure,
 )
 from lib.project.project_schema import CURRENT_PROJECT_SCHEMA_VERSION
-from server.agent_toolset.declaration import ToolRisk
-from server.agent_toolset.toolset import tool_risk
+from lib.workflow.workflow_plan import WorkflowPlanRequest, build_workflow_plan
+from lib.workflow.workflow_state import WorkflowStatus
 from server.http.auth import create_download_token, create_token
 from server.http.cors_config import resolve_cors_policy
 from server.mcp.remote_mcp import (
@@ -33,10 +35,41 @@ from server.mcp.remote_mcp import (
     mount_remote_mcp,
     remote_mcp_app,
 )
+from server.services.project.workflow_planner import WorkflowPlanner
 from server.services.runtime import Services
 from tests.factories import register_project_sources
 from tests.fakes import FakeConfigResolver
-from tests.integration.server.agent_tool_support import session_mcp_client
+
+
+class _Planner:
+    async def get_plan(self, project_name: str, request: WorkflowPlanRequest, **_caller_scope):
+        assert project_name == "demo"
+        status = WorkflowStatus.model_validate(
+            {
+                "project_revision": "sha256-v1:project",
+                "source_revision": None,
+                "project": {"content_mode": "ad", "generation_mode": "storyboard", "grid_storyboard": False},
+                "target": {
+                    "episode": request.episode_id,
+                    "script": "scripts/episode_1.json",
+                    "script_filename": "episode_1.json",
+                    "source": "source/episode_1.txt",
+                },
+                "content": None,
+                "blockers": [],
+                "gates": {"script_plan_review": {"state": "not_applicable", "revision": None}},
+                "artifacts": {
+                    "asset_sheets": {},
+                    "script_plan": {"state": "not_applicable"},
+                    "script": {"state": "missing"},
+                    "storyboards": {"current_ids": [], "stale_ids": [], "missing_ids": []},
+                    "videos": {"current_ids": [], "stale_ids": [], "missing_ids": []},
+                    "audio": {"state": "not_applicable", "current_ids": [], "stale_ids": [], "missing_ids": []},
+                },
+                "next_action": {"type": "generate_script", "reason": "script missing"},
+            }
+        )
+        return build_workflow_plan(status)
 
 
 @pytest.fixture
@@ -49,6 +82,14 @@ def remote_projects(tmp_path: Path) -> ProjectManager:
     register_project_sources(manager, "demo", own_episodes=("第一集原文",))
     (project_dir / "scripts").mkdir(exist_ok=True)
     (project_dir / "scripts" / "episode_1.json").write_text('{"episode":1,"scenes":[]}', encoding="utf-8")
+    drafts = project_dir / "drafts" / "episode_1"
+    drafts.mkdir(parents=True)
+    (drafts / "script_plan_normalized_script.json").write_text(
+        '{"title":"第一集","scenes":[{"scene_id":"E1S01","duration_seconds":4,'
+        '"segment_break":false,"characters_in_scene":[],"scenes":[],"props":[],'
+        '"scene_description":"山门前。","utterances":[],"source_text":"第一集原文"}]}',
+        encoding="utf-8",
+    )
     activate_artifact_target_state(project_dir, bump_schema=False)
     (projects_root / "empty").mkdir()
     outside = tmp_path / "outside"
@@ -67,6 +108,7 @@ def remote_server(remote_projects: ProjectManager):
 
     services = Services(
         projects=remote_projects,
+        workflow_planner=_Planner(),
         capabilities=FakeConfigResolver(image_backend_error=ValueError("image capability unavailable")),
     )
     return build_remote_mcp_server(
@@ -91,6 +133,7 @@ def remote_batch_server(remote_projects: ProjectManager, db_factory, monkeypatch
     queue = GenerationQueue(session_factory=db_factory, project_manager=remote_projects)
     services = Services(
         projects=remote_projects,
+        workflow_planner=_Planner(),
         capabilities=FakeConfigResolver(),
         queue=queue,
     )
@@ -110,65 +153,6 @@ def _mounted(server) -> FastAPI:
     return app
 
 
-async def test_mcp_hosts_publish_the_same_risks(remote_projects, remote_server) -> None:
-    app = _mounted(remote_server)
-    async with (
-        remote_server.session_manager.run(),
-        httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), headers={"Authorization": "Bearer arc-valid"}
-        ) as http,
-        Client(streamable_http_client("http://127.0.0.1/mcp", http_client=http)) as remote,
-        session_mcp_client(project_name="demo", data_root=remote_projects.data_root) as session,
-    ):
-        external = {t.name: t for t in (await remote.list_tools()).tools}
-        embedded = {t.name: t for t in (await session.list_tools()).tools}
-
-    assert {
-        "generate_videos",
-        "manage_timeline",
-        "get_workflow_plan",
-        "get_script_plan_content",
-        "patch_script_plan",
-        "generate_script_plan",
-        "generate_episode_script",
-        "confirm_script_review",
-        "complete_script_plan_rebuild",
-    }.isdisjoint(external)
-    assert {
-        "get_episode_script",
-        "patch_episode_script",
-        "plan_episodes",
-        "write_script",
-        "redo_script",
-        "create_timeline",
-        "copy_timeline",
-        "retry_project_migration",
-    } <= embedded.keys()
-    assert "付费生成" in embedded["write_script"].description
-    assert embedded["redo_script"].annotations.destructive_hint
-    assert embedded["preview_video_generation"].annotations.read_only_hint
-    assert "付费生成" in embedded["submit_video_generation"].description
-    assert not embedded["rename_timeline"].annotations.destructive_hint
-    assert embedded["delete_timeline"].annotations.destructive_hint
-    for name in ("preview_video_generation", "submit_video_generation", "rename_timeline", "delete_timeline"):
-        schema = embedded[name].input_schema
-        assert schema["additionalProperties"] is False
-        assert {"preview", "action"}.isdisjoint(schema["properties"])
-    assert external.keys() - embedded.keys() == {"list_projects", "create_project"}
-    for name, tool in external.items():
-        assert isinstance(tool_risk(name), ToolRisk), name
-        assert tool.annotations is not None, name
-        assert tool.annotations.read_only_hint is not None, name
-        assert tool.description
-    for name, tool in embedded.items():
-        assert tool.annotations == external[name].annotations, name
-        assert tool.description == external[name].description, name
-    assert embedded["query_provider_assets"].annotations.read_only_hint
-    assert not embedded["recheck_provider_asset_link"].annotations.read_only_hint
-    assert "user_requested" not in embedded["upload_to_provider_asset_library"].input_schema["properties"]
-    assert tool_risk("upload_to_provider_asset_library") is ToolRisk.EDIT
-
-
 def test_remote_mcp_accepts_source_upload_sized_requests(remote_server) -> None:
     remote_mcp_app(remote_server)
     assert remote_server.session_manager.max_request_body_size > 300 * 1024 * 1024
@@ -178,6 +162,7 @@ def test_remote_mcp_rejects_mismatched_projects_roots(tmp_path: Path) -> None:
     projects = ProjectManager(tmp_path / "scope-projects")
     services = Services(
         projects=ProjectManager(tmp_path / "service-projects"),
+        workflow_planner=_Planner(),
         capabilities=FakeConfigResolver(image_backend_error=ValueError("image capability unavailable")),
     )
 
@@ -544,6 +529,76 @@ async def test_remote_api_keys_share_the_persisted_single_operator_owner(
     assert len((await queue.list_tasks(project_name="demo"))["items"]) == 1
 
 
+def _plant_migration_failure(project_dir: Path, origin: str) -> None:
+    script = project_dir / "scripts" / "episode_1.json"
+    if origin == "raised":
+        record_migration_failure(
+            project_dir,
+            FileNotFoundError(2, "No such file or directory", str(script)),
+            schema_version=CURRENT_PROJECT_SCHEMA_VERSION,
+        )
+    elif origin == "legacy_record":
+        reason = f"cannot read {script.resolve()}"
+        (project_dir / MIGRATION_FAILURE_FILENAME).write_text(
+            json.dumps(
+                {
+                    "schema_version": CURRENT_PROJECT_SCHEMA_VERSION,
+                    "failed_at": "2026-01-01T00:00:00",
+                    "reason": reason,
+                    "details": [{"file": str(script), "violation": reason}],
+                }
+            ),
+            encoding="utf-8",
+        )
+    else:
+        (project_dir / MIGRATION_FAILURE_FILENAME).mkdir()
+
+
+@pytest.mark.parametrize("origin", ["raised", "legacy_record", "unreadable_record"])
+async def test_remote_workflow_plan_names_migration_failures_by_project_relative_path(
+    remote_projects: ProjectManager, origin: str
+) -> None:
+    """迁移失败原因经成功返回值回给远程 Agent：只带项目内相对路径，仍能定位问题文件。"""
+    project_dir = remote_projects.get_project_path("demo")
+    _plant_migration_failure(project_dir, origin)
+
+    async def verify_api_key(token: str):
+        return {"sub": "apikey:test", "via": "apikey"} if token == "arc-valid" else None
+
+    services = Services(
+        projects=remote_projects,
+        workflow_planner=WorkflowPlanner(remote_projects),
+        capabilities=FakeConfigResolver(image_backend_error=ValueError("image capability unavailable")),
+    )
+    server = build_remote_mcp_server(
+        projects=remote_projects, services=services, token_verifier=ArcApiKeyVerifier(verify_api_key)
+    )
+    app = _mounted(server)
+    async with (
+        server.session_manager.run(),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer arc-valid"},
+            follow_redirects=True,
+        ) as client,
+        Client(streamable_http_client("http://localhost/mcp", http_client=client)) as session,
+    ):
+        result = await session.call_tool("get_workflow_plan", {"project": "demo", "episode_id": 1})
+
+    assert not result.is_error
+    plan = result.structured_content["workflow_plan"]
+    message = json.dumps(result.structured_content, ensure_ascii=False) + "".join(
+        block.text for block in result.content if isinstance(block, TextContent)
+    )
+    assert str(project_dir) not in message
+    assert str(project_dir.resolve()) not in message
+    blocker = next(item for item in plan["blockers"] if item["code"] == MIGRATION_FAILURE_CODE)
+    expected = MIGRATION_FAILURE_FILENAME if origin == "unreadable_record" else "scripts/episode_1.json"
+    assert expected in blocker["reason"]
+    assert expected in json.dumps(plan["next_action"]["args"]["details"], ensure_ascii=False)
+
+
 async def test_remote_mcp_host_initializes_first_request_and_can_restart() -> None:
     async def verify_api_key(token: str):
         return {"sub": "apikey:test", "via": "apikey"} if token == "arc-valid" else None
@@ -594,61 +649,3 @@ async def test_remote_mcp_redacts_unexpected_tool_exception(remote_server, monke
     assert "UnexpectedToolError: Error executing tool get_project_content" in formatted_logs
     assert "sk-secret-999" not in formatted_logs
     assert "token=••••" in formatted_logs
-
-
-def test_batch_risk_includes_deletions_regardless_of_position() -> None:
-
-    timeline = {"timeline": "tl-1", "summary": "调整片段", "base_revision": 1}
-    move = {"op": "move", "clip": "c1", "after": None}
-    split = {"op": "split", "clip": "c1", "source_at": 1.5}
-    delete = {"op": "delete_bgm", "clip": "b1"}
-    assert tool_risk("edit_timeline", {**timeline, "operations": [move, split]}) is ToolRisk.EDIT
-    for operations in ([delete, move], [move, delete]):
-        assert tool_risk("edit_timeline", {**timeline, "operations": operations}) is ToolRisk.DESTRUCTIVE
-    assert tool_risk("edit_timeline") is ToolRisk.DESTRUCTIVE
-    script = {"script": "episode_1.json", "base_revision": 1}
-    update = {"op": "update", "id": "E1S01", "fields": {"duration_seconds": 6}}
-    assert tool_risk("patch_episode_script", {**script, "operations": [update]}) is ToolRisk.EDIT
-    mixed = {**script, "operations": [update, {"op": "remove", "id": "E1S02"}]}
-    assert tool_risk("patch_episode_script", mixed) is ToolRisk.DESTRUCTIVE
-    assert tool_risk("generate_videos") is None
-    assert tool_risk("manage_timeline") is None
-
-
-async def test_pending_items_are_shared_advice_and_never_gate_saves(remote_projects, remote_server, monkeypatch):
-    from tests.integration.server.routers.projects_router_support import build_projects_client
-
-    remote_projects.save_script("demo", {"episode": 1, "title": "开篇", "scenes": []}, "episode_1.json")
-    remote_projects.add_character("demo", "阿岚", "修表匠")
-    register_project_sources(remote_projects, "demo", own_episodes=("第二集",))
-    base = "/api/v1/projects/demo"
-    with build_projects_client(monkeypatch, remote_projects) as client:
-        before = client.get(f"{base}/pending-items")
-        assert before.status_code == 200, before.text
-        assert [item["reason"] for item in before.json()["pending_items"][:2]] == ["empty_script", "missing_script"]
-        saved = client.post(f"{base}/script-items", json={"base_revision": 1, "script_file": "episode_1.json"})
-        assert saved.status_code == 200, saved.text
-        data = client.get(f"{base}/pending-items").json()
-
-    items = data["pending_items"]
-    assert [item["stage"] for item in items] == ["script", "assets", "shots", "shots", "edit"]
-    assert items[0]["target"]["episode_id"] == 2
-    assert items[1]["target"]["asset_id"] == "阿岚"
-    assert items[2]["target"]["shot_id"] == items[2]["shot_number"] == "E1S01"
-    assert items[3]["action"] == "add_video"
-    assert items[4]["target"]["episode_id"] == 1
-    app = _mounted(remote_server)
-    async with (
-        remote_server.session_manager.run(),
-        httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), headers={"Authorization": "Bearer arc-valid"}
-        ) as http,
-        Client(streamable_http_client("http://127.0.0.1/mcp", http_client=http)) as remote,
-        session_mcp_client(project_name="demo", data_root=remote_projects.data_root, role="review") as review,
-    ):
-        for host, args in ((remote, {"project": "demo"}), (review, {})):
-            tool = next(t for t in (await host.list_tools()).tools if t.name == "get_pending_items")
-            assert tool.annotations.read_only_hint
-            result = await host.call_tool(tool.name, args)
-            assert not result.is_error
-            assert result.structured_content == data

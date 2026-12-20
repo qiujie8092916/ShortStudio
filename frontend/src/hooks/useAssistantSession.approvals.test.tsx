@@ -2,8 +2,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { API } from "@/api";
-import { AgentConversation } from "@/components/copilot/AgentConversation";
-import { useAssistantSession } from "./useAssistantSession";
+import { AgentCopilot } from "@/components/copilot/AgentCopilot";
+import { useAppStore } from "@/stores/app-store";
 import { useAssistantStore } from "@/stores/assistant-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import type { SessionMeta } from "@/types";
@@ -43,17 +43,11 @@ beforeEach(() => {
   vi.spyOn(API, "getAgentModelOptions").mockResolvedValue({ direct_connections: [], provider_groups: [] });
 });
 
-function Conversation() {
-  const project = useProjectsStore((s) => s.currentProjectName);
-  const api = useAssistantSession(project);
-  return <AgentConversation api={api} draftKey={project ?? ""} onNewSession={api.createNewSession} />;
-}
-
 describe("approval cards", () => {
   async function openApprovals() {
     mockIdleSession();
     useProjectsStore.getState().setCurrentProject("demo", null);
-    render(<Conversation />);
+    render(<AgentCopilot />);
     await waitFor(() => expect(FakeSseStream.instances).toHaveLength(1));
     const stream = FakeSseStream.instances[0];
     return {
@@ -87,6 +81,18 @@ describe("approval cards", () => {
     expect(screen.getByTestId("agent-approval-card")).toHaveTextContent("Read B");
     act(() => stream.resolve("b"));
     expect(screen.queryByTestId("agent-approval-card")).not.toBeInTheDocument();
+  });
+
+  it("tells the user an always-allow rule was saved after the Agent cancelled the call", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(API, "respondAssistantApproval").mockResolvedValue({ success: true, status: "rule_saved" });
+    const stream = await openApprovals();
+    act(() => stream.approval("a", "Read A"));
+
+    await user.click(screen.getByRole("button", { name: "始终允许" }));
+
+    expect(screen.queryByTestId("agent-approval-card")).not.toBeInTheDocument();
+    expect(useAppStore.getState().toast?.text).toContain("已保存永久允许规则");
   });
 
   it("updates replayed approvals in place and removes a resolved approval behind the head", async () => {

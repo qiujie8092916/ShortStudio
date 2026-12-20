@@ -456,6 +456,7 @@ class MediaAndPresentationPlannerMixin(AssetAndGridPlannerMixin):
             final_cut_basis,
             output_profile_for_project,
             resolve_final_cut_inputs,
+            take_video,
             video_resource_type_for,
         )
 
@@ -474,12 +475,16 @@ class MediaAndPresentationPlannerMixin(AssetAndGridPlannerMixin):
             variant=variant,
             profile=output_profile_for_project(self.project, episode.kind),
             script_unit_ids=episode.by_id.keys(),
-            video_of=lambda unit_id: current_video_from_history(
-                self.project_dir,
-                self._load_versions([(resource_type, unit_id)]).get(resource_type, {}).get(unit_id, {}),
-                resource_type,
-                unit_id,
-                self._formal_content_digest,
+            video_of=lambda unit_id: (
+                take_video(self.project_dir, episode_number, resource_type, unit_id, self._formal_content_digest)
+                if "::" in unit_id
+                else current_video_from_history(
+                    self.project_dir,
+                    self._load_versions([(resource_type, unit_id)]).get(resource_type, {}).get(unit_id, {}),
+                    resource_type,
+                    unit_id,
+                    self._formal_content_digest,
+                )
             ),
             bgm_sources=self._bgm_sources(document.latest.content.bgm),
         )
@@ -545,19 +550,6 @@ class MediaAndPresentationPlannerMixin(AssetAndGridPlannerMixin):
         self._remember_dependency_digest(self.project_dir / observation.artifact_path, observation.content_digest)
         return observation.content_digest
 
-    def _plan_storyboard_export(self, key: ArtifactKey) -> None:
-        from lib.artifacts.manifest_types import StoryboardFormat
-        from lib.edit_timeline.preview import preview_media
-
-        number, timeline, kind = cast(tuple[int, str, str], key.components)
-        episode = next((e for e in self.episodes if e.episode == number), None)
-        if episode and (doc := self._timeline(number, timeline)):
-            media = preview_media(
-                self.project_dir, self.project, doc, doc.latest, episode.kind, episode.by_id, images_only=True
-            )
-            fmt = StoryboardFormat(kind)
-            self._add_if_present(key, media.storyboard_path(fmt), media.storyboard_basis(fmt))
-
     def _plan_jianying_draft(self, key: ArtifactKey) -> None:
         """按剪辑时间线的最新修订与各单元当前的呈现模型重建剪映草稿的依据。
 
@@ -586,12 +578,19 @@ class MediaAndPresentationPlannerMixin(AssetAndGridPlannerMixin):
             )
             for unit_id in draft_unit_ids(document.latest.content, items)
         ]
+        bucket = versions.get(resource_type)
+        video_versions = {}
+        for unit in units:
+            history = bucket.get(unit.unit_id) if isinstance(bucket, Mapping) else None
+            if isinstance(history, Mapping) and type(version := history.get("current_version")) is int:
+                video_versions[unit.unit_id] = version
         basis = build_jianying_draft_basis(
             timeline_id=timeline_id,
             revision=document.latest,
             narration=narration,
             aspect_ratio=resolve_video_aspect_ratio(self.project, resource_type),
             units=units,
+            video_versions=video_versions,
             bgm_sources=self._bgm_sources(document.latest.content.bgm),
         )
         self._add_if_present(key, jianying_draft_artifact_path(episode_number, timeline_id, narration), basis)

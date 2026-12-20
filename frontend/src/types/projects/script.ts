@@ -1,8 +1,68 @@
-import type { RenderedPromptPreview } from "./script-shared";
-export type { RenderedPromptPreview };
 
-export type DurationSeconds = number | null;
+import type {
+  DraftSoftViolation,
+  ReferenceScriptPlanDraft,
+  ReferenceUnitCapabilityMap,
+  ScriptReviewViolation,
+} from "../generation/reference-video";
+import type {
+  NewAssetDecision,
+  NewAssetType,
+  PlanNewAsset,
+  RenderedPromptPreview,
+} from "./script-shared";
+
+export type {
+  NewAssetDecision,
+  NewAssetType,
+  PlanNewAsset,
+  RenderedPromptPreview,
+};
+
+export const SHOT_TYPES = [
+  "Extreme Close-up",
+  "Close-up",
+  "Medium Close-up",
+  "Medium Shot",
+  "Medium Long Shot",
+  "Long Shot",
+  "Extreme Long Shot",
+  "Over-the-shoulder",
+  "Point-of-view",
+] as const;
+
+export type ShotType = (typeof SHOT_TYPES)[number];
+
+export const CAMERA_MOTIONS = [
+  "Static",
+  "Pan Left",
+  "Pan Right",
+  "Tilt Up",
+  "Tilt Down",
+  "Zoom In",
+  "Zoom Out",
+  "Push In",
+  "Pull Out",
+  "Truck Left",
+  "Truck Right",
+  "Pedestal Up",
+  "Pedestal Down",
+  "Orbit",
+  "Tracking Shot",
+  "Shake",
+] as const;
+
+export type CameraMotion = (typeof CAMERA_MOTIONS)[number];
+
+export type DurationSeconds = number;
 export type AssetStatus = "pending" | "storyboard_ready" | "completed";
+
+export interface Dialogue {
+  speaker: string;
+  line: string;
+}
+
+export type UtteranceKind = "dialogue" | "voiceover";
 
 export interface DialogueUtterance {
   kind: "dialogue";
@@ -18,6 +78,104 @@ export interface VoiceoverUtterance {
 
 export type Utterance = DialogueUtterance | VoiceoverUtterance;
 
+export interface DramaSceneContent {
+  scene_id: string;
+  duration_seconds: number;
+  segment_break: boolean;
+  characters_in_scene: string[];
+  scenes: string[];
+  props: string[];
+  scene_description: string;
+  utterances: Utterance[];
+  source_text: string;
+}
+
+export interface DramaNormalizedScript {
+  title: string;
+  scenes: DramaSceneContent[];
+  new_assets?: PlanNewAsset[];
+}
+
+export interface NarrationScriptPlanSegment {
+  segment_id: string;
+  novel_text: string;
+  duration_seconds: number;
+  segment_break: boolean;
+  characters_in_segment: string[];
+  scenes: string[];
+  props: string[];
+}
+
+export interface NarrationScriptPlanDraft {
+  segments: NarrationScriptPlanSegment[];
+  episode?: number;
+  new_assets?: PlanNewAsset[];
+}
+
+export type ScriptReviewStatus =
+  | "not_applicable"
+  | "no_script_plan"
+  | "pending_review"
+  | "confirmed";
+
+export interface ScriptOverwriteEntry {
+  id: string;
+  has_storyboard: boolean;
+  has_video: boolean;
+  has_narration_audio: boolean;
+  has_end_frame: boolean;
+  grid_id: string | null;
+}
+
+export interface ScriptOverwrite {
+  revision: string;
+  entries: ScriptOverwriteEntry[];
+  storyboard_count: number;
+  video_count: number;
+  narration_audio_count: number;
+  end_frame_count: number;
+  grid_member_count: number;
+  grid_count: number;
+  text: string;
+}
+
+export interface ScriptReviewState {
+  episode: number;
+  content_mode: string | null;
+  status: ScriptReviewStatus;
+  fingerprint: string | null;
+  revision?: string | null;
+  confirmed_at: string | null;
+  content: DramaNormalizedScript | NarrationScriptPlanDraft | ReferenceScriptPlanDraft | null;
+  blocking_issues?: ScriptReviewViolation[];
+  soft_violations?: DraftSoftViolation[];
+  supported_durations: number[] | null;
+  duration_tiers: {
+    with_references: number[];
+    units: ReferenceUnitCapabilityMap;
+  } | null;
+  episode_target_duration: number | null;
+  script_overwrite: ScriptOverwrite | null;
+}
+
+export interface Composition {
+  shot_type: ShotType;
+  lighting: string;
+  ambiance: string;
+}
+
+export interface ImagePrompt {
+  scene: string;
+  composition: Composition;
+}
+
+export interface VideoPrompt {
+  action: string;
+  camera_motion: CameraMotion;
+  ambiance_audio: string;
+  dialogue: Dialogue[];
+}
+
 export interface GeneratedAssets {
   storyboard_image: string | null;
   storyboard_last_image: string | null;
@@ -31,7 +189,6 @@ export interface GeneratedAssets {
 }
 
 export interface NarrationSegment {
-  utterances?: DialogueUtterance[];
   segment_id: string;
   episode: number;
   duration_seconds: DurationSeconds;
@@ -40,10 +197,8 @@ export interface NarrationSegment {
   characters_in_segment: string[];
   scenes?: string[];
   props?: string[];
-  image_model?: string | null;
-  video_model?: string | null;
-  image_prompt: string | null;
-  video_prompt: string | null;
+  image_prompt: ImagePrompt | string | null;
+  video_prompt: VideoPrompt | string | null;
   note?: string;
   end_frame_image?: string | null;
   generated_assets?: GeneratedAssets;
@@ -57,10 +212,8 @@ export interface DramaScene {
   characters_in_scene: string[];
   scenes?: string[];
   props?: string[];
-  image_model?: string | null;
-  video_model?: string | null;
-  image_prompt: string | null;
-  video_prompt: string | null;
+  image_prompt: ImagePrompt | string | null;
+  video_prompt: VideoPrompt | string | null;
   utterances?: Utterance[];
   scene_description?: string;
   source_text?: string;
@@ -94,8 +247,6 @@ export interface DramaEpisodeScript {
 }
 
 export interface AdShot {
-  utterances?: DialogueUtterance[];
-  source_text?: string;
   shot_id: string;
   section: string;
   duration_seconds: DurationSeconds;
@@ -104,10 +255,8 @@ export interface AdShot {
   scenes?: string[];
   props?: string[];
   products_in_shot?: string[];
-  image_model?: string | null;
-  video_model?: string | null;
-  image_prompt: string | null;
-  video_prompt: string | null;
+  image_prompt: ImagePrompt | string | null;
+  video_prompt: VideoPrompt | string | null;
   note?: string;
   end_frame_image?: string | null;
   generated_assets?: GeneratedAssets;
@@ -123,6 +272,40 @@ export interface AdEpisodeScript {
   shots: AdShot[];
 }
 
-export type EpisodeScript = (NarrationEpisodeScript | DramaEpisodeScript | AdEpisodeScript) & {
-  metadata?: { writing?: { revision: number; completed_source_digest?: string | null } };
-};
+export type EpisodeScript = NarrationEpisodeScript | DramaEpisodeScript | AdEpisodeScript;
+
+export interface AuthorPromptsRequest {
+  entry_ids?: string[] | null;
+  rewrite?: boolean;
+  instructions?: string | null;
+  overwrite_revision?: string | null;
+}
+
+export interface PromptOverwrite {
+  revision: string | null;
+  entries: { id: string; fields: string[] }[];
+  text: string;
+}
+
+export interface AuthorPromptsResponse {
+  batch: { batch_id: string; members: { unit_id: string; task_id: string | null; deduped?: boolean }[] };
+}
+
+export interface PlanScriptRequest {
+  instructions?: string | null;
+}
+
+export type PlanScriptResponse = AuthorPromptsResponse;
+
+export interface GenerateAdScriptRequest {
+  instructions?: string | null;
+  regenerate?: boolean;
+  overwrite_revision?: string | null;
+}
+
+export interface ItemPromptPreview {
+  item_id: string;
+  content_mode: "narration" | "drama" | "ad";
+  storyboard_image: RenderedPromptPreview;
+  video: RenderedPromptPreview;
+}

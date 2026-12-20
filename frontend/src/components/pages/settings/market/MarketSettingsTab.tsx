@@ -1,10 +1,12 @@
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Loader2, RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { API } from "@/api";
 import { SaveBar } from "@/components/shared/edit-unit/SaveBar";
 import { useEditUnit } from "@/components/shared/edit-unit/useEditUnit";
-import { PageFooter } from "@/components/shared/page-shell/PageBody";
+import { PageShellFooter } from "@/components/shared/page-shell/PageShell";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -38,11 +40,11 @@ function SettingsBlock({
 }) {
   const titleId = useId();
   return (
-    <section aria-labelledby={titleId} className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4">
+    <section aria-labelledby={titleId} className="st-panel flex flex-col gap-4 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-col gap-1">
-        <h3 id={titleId} className="text-sm font-medium">
+        <FormLabel icon={SlidersHorizontal} id={titleId} className="text-sm font-medium">
           {title}
-        </h3>
+        </FormLabel>
         {description && (
           <p id={descriptionId} className="text-sm text-muted-foreground">
             {description}
@@ -197,9 +199,9 @@ function GithubProxySettings({ active }: { active: boolean }) {
             </p>
           </div>
           {active && (
-            <PageFooter constrained>
+            <PageShellFooter constrained>
               <SaveBar unit={unit} />
-            </PageFooter>
+            </PageShellFooter>
           )}
         </>
       )}

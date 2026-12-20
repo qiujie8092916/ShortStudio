@@ -46,7 +46,7 @@ class FrozenImageReferences:
     def cleanup(self) -> None:
         """Remove local snapshots and release any freeze protection references (sync, idempotent)."""
         if self._directory is not None:
-            shutil.rmtree(self._directory, ignore_errors=True)
+            shutil.rmtree(self._directory, ignore_errors=True)  # hard-delete: temp -- 冻结参考图的临时副本目录
         if self._protection_session is not None:
             for descriptor in self.descriptors.values():
                 if descriptor.freeze_ref is not None:
@@ -55,7 +55,9 @@ class FrozenImageReferences:
     async def acleanup(self) -> None:
         """Remove local snapshots and release freeze protection references without blocking the event loop."""
         if self._directory is not None:
-            await run_noninterruptible_sync(shutil.rmtree, self._directory, ignore_errors=True)
+            await run_noninterruptible_sync(
+                shutil.rmtree, self._directory, ignore_errors=True
+            )  # hard-delete: temp -- 冻结参考图的临时副本目录
         for descriptor in self.descriptors.values():
             if descriptor.freeze_ref is None:
                 continue
@@ -134,7 +136,9 @@ def _freeze_references(
             verify_frozen_observation_unchanged_sync(obs)
     except BaseException:
         if directory_holder:
-            shutil.rmtree(directory_holder[0], ignore_errors=True)
+            shutil.rmtree(
+                directory_holder[0], ignore_errors=True
+            )  # hard-delete: temp -- 冻结参考图失败时的临时副本目录
         if session is not None:
             for _reference, _visual, obs in observations:
                 if obs.descriptor.freeze_ref is not None:

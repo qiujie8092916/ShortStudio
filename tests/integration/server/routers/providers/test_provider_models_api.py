@@ -1,55 +1,32 @@
-"""供应商模型接口：列出、启用与停用、按 ID 添加与移除、Sheet 的供应商设置与模型信息。"""
+"""供应商模型接口：列出、启用与停用、按 ID 添加与移除、Sheet 的供应商设置与模型信息，绑内存库。"""
 
-import os
-import sqlite3
-import threading
 from collections.abc import Generator
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
 from dataclasses import replace
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
 
-import portalocker
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from hypothesis import example, given
-from hypothesis import strategies as st
-from sqlalchemy import event, text
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from arcreel_catalog_core import EntryKey
 from lib.catalog import builtin_discovery
 from lib.catalog import query as catalog
 from lib.config.service import ConfigService
-from lib.db import bind_runtime_database, get_async_session
+from lib.db import get_async_session
 from lib.db.repositories.credential_repository import CredentialRepository
 from lib.db.repositories.custom_provider_repo import CustomProviderRepository
-from lib.infra.project_write_journal import HISTORY_DB_RELATIVE_PATH, HISTORY_UNDO_RELATIVE_PATH
-from lib.project.project_manager import ProjectManager, bind_project_manager, get_project_manager
-from lib.project.revision_store import RevisionStore
 from server.routers.providers import catalog as catalog_router
 from server.routers.providers import provider_models
-from tests.asset_rename_scripts import make_reference_script, narration_script
 from tests.auth_deps import AUTH_DEPENDENCIES, override_auth
 from tests.catalog_support import install_catalog, with_min_app_version
-from tests.fakes import fail_project_json_write
 from tests.http_capture import capture_http
 
 
 @pytest.fixture
 def models_client(db_factory: async_sessionmaker[AsyncSession]) -> Generator[TestClient]:
-    with _open_models_client(db_factory) as client:
-        yield client
-
-
-@contextmanager
-def _open_models_client(db_factory: async_sessionmaker[AsyncSession]) -> Generator[TestClient]:
     app = FastAPI()
 
     async def _override_session():
@@ -60,12 +37,10 @@ def _open_models_client(db_factory: async_sessionmaker[AsyncSession]) -> Generat
     override_auth(app)
     app.include_router(provider_models.router, prefix="/api/v1", dependencies=AUTH_DEPENDENCIES)
     app.include_router(catalog_router.router, prefix="/api/v1", dependencies=AUTH_DEPENDENCIES)
-    try:
-        with bind_runtime_database(engine=db_factory.kw["bind"]), TestClient(app) as test_client:
-            yield test_client
-    finally:
-        catalog.install_user_added_models(())
-        catalog.install_user_entries(())
+    with TestClient(app) as test_client:
+        yield test_client
+    catalog.install_user_added_models(())
+    catalog.install_user_entries(())
 
 
 def _models(client: TestClient, provider_id: str) -> dict[str, dict]:
@@ -309,6 +284,7 @@ async def test_custom_model_rename_rewrites_and_remove_clears_references(
     async with db_factory() as session:
         await ConfigService(session).set_setting("default_text_backend", f"{provider_id}/house-model")
         await session.commit()
+    from lib.project.project_manager import get_project_manager
 
     pm = get_project_manager()
     pm.create_project("demo")
@@ -339,238 +315,6 @@ async def test_custom_model_rename_rewrites_and_remove_clears_references(
 
     assert models_client.delete(f"/api/v1/providers/{provider_id}/models/spare").status_code == 204
     assert set(_models(models_client, provider_id)) == set()
-
-
-@pytest.mark.parametrize(
-    ("mode", "items", "field", "backend"),
-    [
-        ("storyboard", "segments", "image_model", "openai-images"),
-        ("storyboard", "segments", "video_model", "ark"),
-        ("reference_video", "video_units", "video_model", "newapi-video"),
-    ],
-)
-async def test_model_rename_updates_only_current_shot_selection(
-    models_client: TestClient,
-    db_factory: async_sessionmaker[AsyncSession],
-    mode: str,
-    items: str,
-    field: str,
-    backend: str,
-) -> None:
-    if backend == "ark":
-        provider = "ark"
-        _add_user_model(models_client, provider, "old", "video")
-    else:
-        db_id = await _custom_provider(
-            db_factory, [{"model_id": "old", "display_name": "old", "endpoint": backend, "is_enabled": True}]
-        )
-        provider = f"custom-{db_id}"
-    pm = get_project_manager()
-    path = pm.create_project("demo")
-    pm.create_project_metadata("demo", extras={"generation_mode": mode})
-    script = make_reference_script() if mode == "reference_video" else narration_script()
-    id_field, first, second = (
-        ("unit_id", "E1U1", "E1U2") if items == "video_units" else ("segment_id", "E1S01", "E1S02")
-    )
-    script[items][0][field] = f"{provider}/old"
-    script[items].append({**script[items][0], id_field: second, field: f"{provider}/old-v2"})
-    pm.save_script("demo", script, "episode_1.json")
-    before = pm.load_script("demo", "episode_1.json")
-    unrelated = make_reference_script(2) if mode == "reference_video" else narration_script(episode=2)
-    unrelated[items][0][field] = "another/old"
-    pm.save_script("demo", unrelated, "episode_2.json")
-    other_episode = pm.load_script("demo", "episode_2.json")
-    project = pm.load_project("demo")
-
-    url = f"/api/v1/providers/{provider}/models/old"
-    invalid = models_client.patch(url, json={"model_id": "new model"})
-    assert invalid.status_code == 422
-    assert "old" in _models(models_client, provider)
-    assert pm.load_script("demo", "episode_1.json") == before
-
-    response = models_client.patch(url, json={"model_id": "new"})
-    assert response.status_code == 200
-    current = pm.load_script("demo", "episode_1.json")
-    assert current[items] == [{**before[items][0], field: f"{provider}/new"}, before[items][1]]
-    assert current["metadata"]["revision"] == 2
-    store = RevisionStore(path, "script", "1")
-    assert store.read(1).content == before
-    assert store.read(2).changed_ids == (first,)
-    assert pm.load_script("demo", "episode_2.json") == other_episode
-    assert pm.load_project("demo") == project
-
-    assert models_client.delete(f"/api/v1/providers/{provider}/models/new").status_code == 204
-    assert pm.load_script("demo", "episode_1.json") == current
-
-
-class TestModelRenameLockOrder:
-    @pytest.fixture
-    def db_factory(self, file_db_factory: async_sessionmaker[AsyncSession]) -> async_sessionmaker[AsyncSession]:
-        return file_db_factory
-
-    @pytest.mark.parametrize("builtin", [True, False])
-    async def test_project_writer_can_still_write_runtime_db_while_rename_waits(
-        self, models_client: TestClient, db_factory: async_sessionmaker[AsyncSession], monkeypatch, builtin: bool
-    ) -> None:
-        provider = "ark" if builtin else await _create_relay(db_factory)
-        _add_user_model(models_client, provider, "old", "video")
-        pm = get_project_manager()
-        root = pm.create_project("demo")
-        pm.create_project_metadata("demo", extras={"video_backend": f"{provider}/old"})
-        project_lock = root / ".project.json.lock"
-        waiting = threading.Event()
-        acquire = portalocker.Lock.acquire
-
-        def observe(lock, *args, **kwargs):
-            if Path(lock.filename) == project_lock:
-                waiting.set()
-            return acquire(lock, *args, **kwargs)
-
-        url = f"/api/v1/providers/{provider}/models/old"
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            with portalocker.Lock(project_lock, flags=portalocker.LOCK_EX):
-                monkeypatch.setattr(portalocker.Lock, "acquire", observe)
-                rename = pool.submit(models_client.patch, url, json={"model_id": "new"})
-                assert waiting.wait(5)
-                # 图片保存已持有项目锁，此时登记正式对象必须还能取得同一运行库的写锁。
-                with closing(sqlite3.connect(db_factory.kw["bind"].url.database, timeout=0)) as other:
-                    other.execute("BEGIN IMMEDIATE")
-            assert rename.result().status_code == 200
-        assert pm.load_project("demo")["video_backend"] == f"{provider}/new"
-
-
-def _seed_model_references(old: str) -> None:
-    pm = get_project_manager()
-    for project in ("first", "second"):
-        pm.create_project(project)
-        pm.create_project_metadata(
-            project, extras={"video_backend": old, "model_settings": {old: {"resolution": "720p"}}}
-        )
-        script = narration_script()
-        script["segments"][0]["video_model"] = old
-        pm.save_script(project, script, "episode_1.json")
-
-
-@contextmanager
-def _block_journal_cleanup(engine: AsyncEngine, root: Path | None) -> Generator[None]:
-    if root is None:
-        yield
-        return
-    # COMMIT 开始后，项目卷既不能发布标记、还原原稿，也不能清空撤销记录。
-    committing = threading.Event()
-    event.listen(engine.sync_engine, "commit", lambda _connection: committing.set())
-    replace = os.replace
-
-    def deny_replace(src, dst, *args, **kwargs):
-        if committing.is_set() and Path(src).parent == root / HISTORY_UNDO_RELATIVE_PATH:
-            raise PermissionError("journal unavailable")
-        return replace(src, dst, *args, **kwargs)
-
-    with closing(sqlite3.connect(root / HISTORY_DB_RELATIVE_PATH)) as db, pytest.MonkeyPatch.context() as fault:
-        fault.setattr(os, "replace", deny_replace)
-        db.execute("CREATE TRIGGER refuse_cleanup BEFORE DELETE ON undo_file BEGIN SELECT RAISE(ABORT, 'busy'); END")
-        yield
-        assert committing.is_set()
-        assert db.execute("SELECT 1 FROM undo_file").fetchone()
-        db.execute("DROP TRIGGER refuse_cleanup")
-
-
-async def _reject_rename_commit(session: AsyncSession) -> None:
-    # 在运行库 COMMIT 时才拒绝改名，确保项目写入和全局设置更新都已执行。
-    await session.execute(text("PRAGMA foreign_keys=ON"))
-    await session.execute(text("CREATE TABLE guard (id REFERENCES system_setting(key) DEFERRABLE INITIALLY DEFERRED)"))
-    await session.execute(
-        text(
-            "CREATE TRIGGER reject_rename AFTER UPDATE ON system_setting BEGIN INSERT INTO guard VALUES ('missing'); END"
-        )
-    )
-    await session.commit()
-
-
-@pytest.mark.invariant
-@given(builtin=st.booleans(), commit=st.booleans(), blocked=st.sampled_from([None, "first", "second"]))
-@example(builtin=True, commit=True, blocked="second")
-@example(builtin=False, commit=False, blocked="second")
-async def test_model_rename_matches_provider_after_journal_recovery(example_database, builtin, commit, blocked):
-    with TemporaryDirectory() as directory, bind_project_manager(ProjectManager(directory)):
-        async with example_database(Path(directory) / "runtime.db") as sessions:
-            with _open_models_client(sessions) as client:
-                provider = "ark" if builtin else await _create_relay(sessions)
-                _add_user_model(client, provider, "old", "video")
-                old = f"{provider}/old"
-                _seed_model_references(old)
-                pm = get_project_manager()
-                original = {name: pm.load_script(name, "episode_1.json") for name in ("first", "second")}
-                async with sessions() as session:
-                    await ConfigService(session).set_setting("default_video_backend", old)
-                    await session.commit()
-                    if not commit:
-                        await _reject_rename_commit(session)
-
-                url = f"/api/v1/providers/{provider}/models/old"
-                with _block_journal_cleanup(sessions.kw["bind"], pm.get_project_path(blocked) if blocked else None):
-                    if commit:
-                        assert client.patch(url, json={"model_id": "new"}).status_code == 200
-                    else:
-                        with pytest.raises((IntegrityError, PermissionError), match=r"FOREIGN KEY|journal unavailable"):
-                            client.patch(url, json={"model_id": "new"})
-
-                expected = "new" if commit else "old"
-                assert _models(client, provider).keys() & {"old", "new"} == {expected}
-                ref = f"{provider}/{expected}"
-                async with sessions() as session:
-                    assert await ConfigService(session).get_setting("default_video_backend", "") == ref
-
-                reopened = ProjectManager(directory)
-                for name, before in original.items():
-                    reopened.update_project(name, lambda data: data.update(title="续写"))
-                    project = reopened.load_project(name)
-                    assert (project["title"], project["video_backend"]) == ("续写", ref)
-                    assert project["model_settings"] == {ref: {"resolution": "720p"}}
-                    script = reopened.load_script(name, "episode_1.json")
-                    assert script["segments"][0]["video_model"] == ref
-                    store = RevisionStore(reopened.get_project_path(name), "script", "1")
-                    assert [r.number for r in store.history()] == ([1, 2] if commit else [1])
-                    assert store.read(1).content == before
-                    assert store.read(2 if commit else 1).content == script
-
-
-@pytest.mark.parametrize("builtin", [True, False])
-async def test_model_rename_rolls_back_and_retries_against_current_selections(
-    models_client: TestClient,
-    db_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
-    builtin: bool,
-) -> None:
-    provider = "ark" if builtin else await _create_relay(db_factory)
-    _add_user_model(models_client, provider, "old", "video")
-    old = f"{provider}/old"
-    async with db_factory() as session:
-        await ConfigService(session).set_setting("default_video_backend", old)
-        await session.commit()
-    pm = get_project_manager()
-    _seed_model_references(old)
-
-    url = f"/api/v1/providers/{provider}/models/old"
-    with monkeypatch.context() as fault:
-        fail_project_json_write(fault, pm.get_project_path("second") / "project.json", after_write=True)
-        failed = models_client.patch(url, json={"model_id": "new"})
-    assert failed.status_code == 409
-    assert "second" in failed.json()["detail"]
-    assert "old" in _models(models_client, provider)
-    async with db_factory() as session:
-        assert await ConfigService(session).get_setting("default_video_backend", "") == old
-    for project in ("first", "second"):
-        assert pm.load_project(project)["video_backend"] == old
-        assert pm.load_script(project, "episode_1.json")["segments"][0]["video_model"] == old
-        assert [r.number for r in RevisionStore(pm.get_project_path(project), "script", "1").history()] == [1]
-
-    with pm.locked_script("first", "episode_1.json") as edited:
-        edited["segments"][0]["video_model"] = "another/choice"
-    assert models_client.patch(url, json={"model_id": "new"}).status_code == 200
-    assert pm.load_script("first", "episode_1.json")["segments"][0]["video_model"] == "another/choice"
-    assert pm.load_script("second", "episode_1.json")["segments"][0]["video_model"] == f"{provider}/new"
-    assert pm.load_project("first")["video_backend"] == f"{provider}/new"
 
 
 def _flash():

@@ -34,7 +34,7 @@ DURATION_CONFIRMATION_CODE = "reference_duration_confirmation_required"
 """The one blocker a user can clear by agreeing to the request tier and cost."""
 
 REFERENCE_OVERFLOW_CODE = "video_reference_images_exceeded"
-"""The one blocker that withdraws only its own unit instead of holding the batch."""
+"""The one blocker that withdraws only its own unit instead of holding the batch (ADR 0061)."""
 
 
 class BatchAdmissionDecision(StrEnum):
@@ -275,13 +275,9 @@ class BatchAdmission:
         self.record_blocked_units(builder, states=states)
 
     def record_blocked_units(
-        self,
-        builder: GenerationResultBuilder,
-        *,
-        states: Mapping[str, GenerationTargetState] | None = None,
-        partial: bool = False,
+        self, builder: GenerationResultBuilder, *, states: Mapping[str, GenerationTargetState] | None = None
     ) -> None:
-        for ticket in self.refused_tickets if partial or self.admitted else self.tickets:
+        for ticket in self.refused_tickets if self.admitted else self.tickets:
             withheld = self.withheld_problem_for(ticket)
             problem = ticket.problems[0] if ticket.problems else withheld
             if problem is None:

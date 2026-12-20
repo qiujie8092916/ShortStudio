@@ -3,7 +3,7 @@
 import asyncio
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -427,6 +427,46 @@ async def delete_mcp_server(
         raise NotFoundError("mcp_server_not_found")
     await repo.delete(row)
     await db.commit()
+
+
+class ImportCCService(BaseModel):
+    name: str
+    display_name: str | None = None
+    transport: McpTransport
+    command: str | None = None
+    args: list[str] = Field(default_factory=list, max_length=128)
+    url: str | None = None
+    missing: list[str] = Field(default_factory=list, max_length=128)
+
+
+@router.post("/cc-switch", dependencies=[Depends(reject_embedded_agent)], response_model=McpServerResponse)
+async def import_cc_service(req: ImportCCService, db: DbDep, user: UserDep) -> McpServerResponse:
+    # Import definitions only. Never start a command or migrate credentials from the host.
+    _, _, secrets = protect_launch_credentials(req.args, req.url, reserved=req.missing)
+    if secrets:
+        raise HTTPException(400, "参数含敏感值，请手动配置")
+    repo = McpServerRepository(db)
+    try:
+        row = await repo.create(
+            name=req.name,
+            display_name=req.display_name,
+            scope="instance",
+            scope_id="",
+            transport=req.transport,
+            enabled=False,
+            override_mode="define",
+            command=req.command if req.transport == "stdio" else None,
+            args=req.args if req.transport == "stdio" else [],
+            url=req.url if req.transport == "http" else None,
+            missing_secret_keys=req.missing,
+            source="imported:cc-switch",
+            user_id=user.id,
+        )
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ConflictError("mcp_name_conflict", name=req.name) from exc
+    return _row_to_response(row)
 
 
 @router.get("/discover", response_model=DiscoverMcpServersResponse)

@@ -71,7 +71,6 @@ async def test_inserted_bgm_takes_defaults_and_is_cut_at_the_timeline_end(
     assert [clip.id for clip in result.bgm] == ["b1", "b2"]
     readout = await service.read("demo", timeline_id)
     assert readout.duration == 3.0
-    assert [clip.source_duration for clip in readout.bgm] == [2.0, 2.0]
     assert _rows(readout.bgm) == [
         ("b1", "雨夜", 0.0, 1.5, 0.0, 1.5, 0.25, 0.75, 0.75),
         ("b2", "雨夜", 1.5, 3.0, 0.0, 2.0, 0.4, 0.5, 1.0),
@@ -90,7 +89,7 @@ async def test_set_and_delete_bgm_change_only_the_named_clip(service: EditTimeli
         {"op": "insert_bgm", "bgm_id": bgm_id, "start": 1.5, "source_out": 1},
     )
 
-    result = await _edit(
+    await _edit(
         service,
         timeline_id,
         2,
@@ -104,10 +103,7 @@ async def test_set_and_delete_bgm_change_only_the_named_clip(service: EditTimeli
             "fade_out": 0,
         },
         {"op": "delete_bgm", "clip": "b2"},
-        {"op": "insert_bgm", "bgm_id": bgm_id, "start": 1.5},
-        {"op": "delete_bgm", "clip": "b3"},
     )
-    assert result.deleted_clip_ids == ("b2",)
 
     readout = await service.read("demo", timeline_id)
     assert _rows(readout.bgm) == [("b1", "雨夜", 0.2, 1.2, 0.5, 1.5, 0.6, 1.0, 0.0)]
@@ -158,6 +154,24 @@ async def test_unknown_bgm_is_rejected_with_where_to_find_valid_ids(service: Edi
 
 
 @pytest.mark.usefixtures("three_clips")
+async def test_editing_a_bgm_clip_someone_else_just_changed_conflicts_on_that_clip(
+    service: EditTimelineService, bgm_id: str
+) -> None:
+    timeline_id = await _create(service)
+    await _edit(service, timeline_id, 1, {"op": "insert_bgm", "bgm_id": bgm_id, "start": 0, "source_out": 1})
+    await _edit(service, timeline_id, 2, {"op": "set_bgm", "clip": "b1", "volume": 0.1})
+
+    with pytest.raises(EditTimelineError) as raised:
+        await _edit(service, timeline_id, 2, {"op": "set_bgm", "clip": "b1", "fade_in": 0})
+
+    assert raised.value.code == "revision_conflict"
+    assert raised.value.params["conflicting_clip_ids"] == ["b1"]
+
+    result = await _edit(service, timeline_id, 2, {"op": "set_volume", "clip": "c2", "volume": 0.5})
+    assert result.revision == 4
+
+
+@pytest.mark.usefixtures("three_clips")
 async def test_bgm_whose_entry_disappears_reads_as_a_blocking_issue(
     pm: ProjectManager, service: EditTimelineService, bgm_id: str
 ) -> None:
@@ -172,4 +186,3 @@ async def test_bgm_whose_entry_disappears_reads_as_a_blocking_issue(
         ("blocking", ("b1",), {"bgm_id": bgm_id})
     ]
     assert readout.bgm[0].name is None
-    assert readout.bgm[0].source_duration is None

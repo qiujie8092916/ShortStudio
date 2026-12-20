@@ -23,11 +23,11 @@ ArcReel talks to ComfyUI over HTTP and nothing else. Assets are uploaded through
 
 ### 1.1 Create a comfyui Provider {#create-provider}
 
-Under Settings → Providers → Vendors and plans, select ComfyUI on the left. If a connection already exists, choose **New connection** to add another server. Enter a name and a base URL reachable from the ArcReel server. Leave the key blank if the server requires no authentication. If a reverse proxy handles authentication, follow its configuration.
+Under Settings → Providers, add a custom provider, choose the `comfyui` protocol, and enter a base URL reachable from the ArcReel server. Leave the API key blank if ComfyUI requires no authentication. If a reverse proxy handles authentication, follow its configuration.
 
 Test Connection (free read-only probe) requests `/system_stats`, with `Authorization: Bearer` when an API key is set. A proxy requiring a custom header or query parameter can block that check. Use the endpoint's [Request Preview and Trial Run](#test) to verify the authentication in the endpoint definition.
 
-ComfyUI does not support model discovery. Import a workflow or select an existing workflow for a model before saving a new connection.
+ComfyUI providers have no model discovery. After importing a workflow, add a model under the provider and choose that endpoint.
 
 ## 2. Export and Import the Workflow {#import}
 
@@ -38,21 +38,17 @@ ComfyUI's export menu has two entries, and only one of them works here:
 
 Import steps:
 
-1. In the ComfyUI plan’s Models section, select **Import workflow**. Choose the API-format JSON file or paste the JSON and run detection.
-2. Choose image or video, select **Bind nodes**, and enter an endpoint name.
+1. In Settings → Call Endpoints (the **Advanced / Developer** group at the bottom of the settings sidebar), import the API workflow JSON.
+2. Give the endpoint a descriptive name and confirm whether its media type is image or video.
 3. Review the detected node bindings (see section 3).
 4. Confirm the positive prompt and output node. Both require a target, and two semantic bindings cannot occupy the same field.
-5. Save the workflow. On a new connection, check the model ID in the prefilled row and save the provider. On an existing connection, check the values in the dialog and choose **Add model**.
+5. Save the endpoint, then go to Providers and select it for your ComfyUI provider model.
 
-If the workflow was saved but the list failed to load, select **Retry** to reload just the list. If you’ve left the Providers page, retry from the notification. Once the list loads, select **Open endpoint** to see the saved workflow.
-
-To review the bindings again, select the model, expand **Advanced · Catalog, bindings and endpoints** and select **Open in Endpoints**. You can also manage saved workflows under Settings → Providers → Advanced → Endpoints.
-
-Each provider model selects one workflow. The workflow holds fixed values such as checkpoints, LoRAs, and samplers. To change them, edit the workflow in ComfyUI, export it again, and update the endpoint with Re-import. When you open an endpoint or re-import a workflow, check nodes marked **Rematched** and choose new targets for any lost bindings. Save to use the new bindings for generation. **Discard changes** restores the saved bindings.
+Each provider model selects one workflow. The workflow holds fixed values such as checkpoints, LoRAs, and samplers. To change them, edit the workflow in ComfyUI, export it again, and update the endpoint with Re-import. Re-import attempts to rematch existing bindings by node identity; manually review every item marked for confirmation.
 
 ## 3. Node Bindings {#bindings}
 
-ComfyUI has no shared convention for parameters: each node in an export carries only `inputs`, a `class_type`, and a title, so which node takes the prompt and which one emits the final media can only be inferred. ArcReel suggests **candidates** during review: a single highest-scoring candidate is marked as detected, tied candidates are left for you to choose between, and when there is no candidate at all you can pick any node input by hand. Mark capabilities this workflow genuinely lacks as unsupported — ArcReel then stops inferring them and never writes them into the graph.
+ComfyUI has no shared convention for parameters: each node in an export carries only `inputs`, a `class_type`, and a title, so which node takes the prompt and which one emits the final media can only be inferred. ArcReel confines that inference to the import step and produces **candidates** only: a single highest-scoring candidate is marked as detected, tied candidates are left for you to choose between, and when there is no candidate at all you can pick any node input by hand. Mark capabilities this workflow genuinely lacks as unsupported — ArcReel then stops inferring them and never writes them into the graph.
 
 ### 3.1 Common Bindings {#binding-table}
 
@@ -154,7 +150,7 @@ Test runs appear in the ComfyUI queue as `endpoint-test-…`, with a random suff
 
 - Uploaded assets are stored under ComfyUI's `input/arcreel/`, separate from images you upload yourself. ArcReel **does not clean them up automatically** and they accumulate with use; monitor disk space according to your own retention policy and delete the directory's contents when needed.
 - Default concurrency is 1. On a single-GPU ComfyUI instance, raising it usually only creates a longer remote queue; increase it only when the machine has capacity.
-- **The video poll timeout is configurable** under Settings → Providers → Default models → Video poll timeout (seconds), minimum 60, applying to tasks that start processing after the change. ComfyUI runs on your own GPU and queues work, so the default may be too short for large graphs — set it from your real generation times. Image tasks have no such setting and use a fixed, generous limit.
+- **The video poll timeout is configurable** under Settings → Video poll timeout (seconds), minimum 60, applying to tasks that start processing after the change. ComfyUI runs on your own GPU and queues work, so the default may be too short for large graphs — set it from your real generation times. Image tasks have no such setting and use a fixed, generous limit.
 - After submitting a video task, ArcReel stores its ComfyUI `prompt_id`. Following an ArcReel restart, it resumes polling that task without uploading assets or submitting the workflow again.
 - Image tasks cannot resume after a restart: there is nowhere to persist the `prompt_id`, so a restart mid-generation marks the task lost rather than making your GPU render the same image twice.
 - When a run emits several files, both channels take the first artifact whose extension matches the endpoint's media type; video tasks additionally attach a warning to the result, while image tasks only log it.
@@ -184,4 +180,4 @@ If a task reports multiple outputs but keeps only one, that is the current chann
 
 The ComfyUI provider multiplier defaults to 0, so metered generation and trial runs record a reference cost of 0. Usage Records still show the number of calls and execution time.
 
-To track an estimated cost for metered calls, set a nonzero provider multiplier (ensuring the product of the provider and model multipliers is nonzero) and review the catalog entry and price in [Model Settings](./providers.md#model-settings). When the product of the provider and model multipliers is 0, a metered call records 0 even without a matching unit price; when the product is nonzero and no unit price matches, it shows as Unpriced. Subscription calls ignore provider and model multipliers (including 0), show "Included in subscription" without a converted amount, and are never marked Unpriced. Account for electricity, GPU time, and queueing separately when running ComfyUI yourself.
+To track an estimated cost for metered calls, set a nonzero provider multiplier (ensuring the product of the provider and model multipliers is nonzero) and review the catalog entry and price in [Model Settings](./providers.md#model-settings). When the product of the provider and model multipliers is 0, a metered call records 0 even without a matching unit price; when the product is nonzero and no unit price matches, it shows as Unpriced. Subscription calls always calculate API-equivalent estimates from catalog list prices at fixed multiplier 1 regardless of provider or model multipliers (including 0), showing "Included in plan" and never marked Unpriced. Account for electricity, GPU time, and queueing separately when running ComfyUI yourself.

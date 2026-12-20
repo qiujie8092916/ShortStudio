@@ -97,7 +97,7 @@ export function AssetPickerModal({ type, existingNames, onClose, onImport }: Pro
             </p>
           ) : (
             <div className="flex flex-col gap-3">
-              <ul className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3">
+              <ul className="grid auto-rows-fr grid-cols-[repeat(auto-fill,minmax(min(100%,160px),1fr))] gap-3">
                 {pages.items.map((asset) => {
                   const inProject = existingNames.has(asset.name);
                   const isSelected = selected.has(asset.id);

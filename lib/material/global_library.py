@@ -1,4 +1,4 @@
-"""全局资产库里的图片：与项目内容版本共用素材存储契约（见 ADR 0021）。
+"""全局资产库里的图片：与项目内容版本共用素材存储契约（见 ``docs/adr/0120``）。
 
 库里的每张图片（资产图与衍生图）在条目上记三项事实（列见 ``lib.db.models.asset.GlobalImageColumns``）：
 
@@ -10,7 +10,7 @@
 不是项目，没有版本历史；每个库条目以引用方键 :func:`library_holder`（``asset-library:<条目 ID>``）持有两类以
 内容身份为键的记录：
 
-- 正式对象引用：按 ADR 0021 的保留契约，使用前 ``add_reference``，换图或覆盖后对旧图
+- 正式对象引用：按 ``docs/adr/0118`` 的保留契约，使用前 ``add_reference``，换图或覆盖后对旧图
   ``remove_reference``，条目删除时 ``release_holder``；零引用对象的回收由契约统一完成。
 - 供应商素材关联的副本：保存时从来源内容版本复制，应用到项目时再复制给目标的新内容版本。
 
@@ -115,7 +115,7 @@ class _EntryLock:
 
 
 def library_entry_lock(asset_id: str) -> _EntryLock:
-    """同一库条目的换图、覆盖与删除串行进行（仅支持单进程部署）。
+    """同一库条目的换图、覆盖与删除串行进行（单进程部署，见 ADR 0007）。
 
     每次写入在锁内读取条目当前的图片、提交新图，再撤下被它换下的那张；并发的两次换图因此各自撤下真正被换下的图片，
     不会两次都撤同一张旧图、留下一张已不在条目上却仍持有引用的图片。无持有者或等待者时自动从注册表释放。
@@ -202,7 +202,7 @@ class GlobalImageWriter:
                 handle.write(content)
             return self.save(tmp, asset_type, ext)
         finally:
-            tmp.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)  # hard-delete: temp -- 上传字节的暂存文件，内容已保存为库存储文件
 
     async def hold(self) -> None:
         """为本次保存到远端的图片登记条目的对象引用。在提交条目之前调用：引用在，对象才不会被结算或回收删除。"""
@@ -276,7 +276,7 @@ async def release_library_entry(holder: str, *, session_factory: AsyncSessionFac
 def _delete_files(data_root: Path, rel_paths: Iterable[str]) -> None:
     for rel_path in rel_paths:
         try:
-            (data_root / rel_path).unlink()
+            (data_root / rel_path).unlink()  # hard-delete: out-of-scope -- 全局资产库文件，不属于项目
         except FileNotFoundError:
             continue
         except OSError:
@@ -325,7 +325,7 @@ def _install(target: Path, digest: str | None, data: bytes) -> None:
             os.replace(tmp, target)
     finally:
         with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)  # hard-delete: temp -- 取回工作文件的临时文件
 
 
 async def ensure_global_image(

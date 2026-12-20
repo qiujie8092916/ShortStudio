@@ -1,6 +1,4 @@
 import type {
-  ActiveAgentSession,
-  ActiveAgentSessionsResponse,
   SessionMeta,
   AgentSessionConfigPatch,
   AgentSessionConfigSwitchResponse,
@@ -9,8 +7,10 @@ import type {
   ImagePayload,
   EntriesResponse,
   AcceptedMessageResponse,
-  QueuedMessage,
-  QueuedMessageAction,
+  QueuedMessageWithdrawal,
+  QueuedMessageResendResponse,
+  QueuedMessageWithdrawalResponse,
+  QueuedMessageSendNowResponse,
   SkillInfo,
   CliEngineStatus,
   CliJobStatus,
@@ -49,7 +49,6 @@ import type {
   ApprovalDecision,
   EngineCapabilities,
 } from "@/types/agent/assistant";
-import { isSessionAttention, isSessionStatus } from "@/types/agent/assistant";
 import i18n from "@/i18n";
 import {
   openSseStream,
@@ -79,18 +78,6 @@ function assistantBase(projectName: string): string {
   return `/projects/${encodeURIComponent(projectName)}/assistant`;
 }
 
-function isActiveAgentSession(value: unknown): value is ActiveAgentSession {
-  if (!value || typeof value !== "object") return false;
-  return "id" in value && typeof value.id === "string" && !!value.id.trim()
-    && "project_name" in value && typeof value.project_name === "string" && !!value.project_name.trim()
-    && "title" in value && typeof value.title === "string"
-    && "updated_at" in value && typeof value.updated_at === "string"
-    && "status" in value && isSessionStatus(value.status)
-    && "attention" in value && isSessionAttention(value.attention)
-    && "episode_id" in value && (value.episode_id === null
-      || (typeof value.episode_id === "number" && Number.isSafeInteger(value.episode_id) && value.episode_id > 0));
-}
-
 export const agentApi = {
   async getAgentMemory(
     scope: AgentMemoryScope,
@@ -105,7 +92,7 @@ export const agentApi = {
     options: { signal?: AbortSignal } = {}
   ): Promise<string> {
     const url = `${agentMemoryBase(scope)}/files/${encodeURIComponent(filename)}`;
-    const response = await fetch(`${API_BASE}${url}`, withAuth({ signal: options.signal }));
+    const response = await fetch(`${API_BASE}${url}`, withAuth(url, { signal: options.signal }));
     await throwIfNotOk(response, i18n.t("errors:memory_file_load_failed"));
     return response.text();
   },
@@ -118,7 +105,7 @@ export const agentApi = {
     const url = `${agentMemoryBase(scope)}/files/${encodeURIComponent(filename)}`;
     const response = await fetch(
       `${API_BASE}${url}`,
-      withAuth({
+      withAuth(url, {
         method: "PUT",
         headers: { "Content-Type": "text/plain" },
         body: content,
@@ -158,16 +145,6 @@ export const agentApi = {
     scope: AgentMemoryScope
   ): Promise<{ rebuilt: boolean; indexed_files: number }> {
     return apiTransport.request(`${agentMemoryBase(scope)}/rebuild-index`, { method: "POST" });
-  },
-
-  /** 跨项目运行中或等你确认的会话，供大厅顶栏胶囊直达。 */
-  async listActiveAgentSessions(options: { signal?: AbortSignal } = {}): Promise<ActiveAgentSessionsResponse> {
-    const data = await apiTransport.request<unknown>("/agent/sessions/active", { signal: options.signal });
-    if (!data || typeof data !== "object" || !("sessions" in data)
-      || !Array.isArray(data.sessions) || !data.sessions.every(isActiveAgentSession)) {
-      throw new TypeError("Invalid active agent sessions response");
-    }
-    return { sessions: data.sessions };
   },
 
   async listAssistantSessions(
@@ -214,12 +191,10 @@ export const agentApi = {
     sessionId?: string | null,
     images?: ImagePayload[],
     clientKey?: string,
-    sessionConfig?: AgentSessionConfigPatch,
-    episodeId?: number,
+    sessionConfig?: AgentSessionConfigPatch
   ): Promise<AcceptedMessageResponse> {
     const body: Record<string, unknown> = {
       content,
-      episode_id: episodeId,
       session_id: sessionId || undefined,
       images: images || [],
       client_key: clientKey || undefined,
@@ -298,16 +273,38 @@ export const agentApi = {
     );
   },
 
-  async updateQueuedMessage(
+  async withdrawQueuedMessage(
     projectName: string,
     sessionId: string,
-    { id, revision }: QueuedMessage,
-    action: QueuedMessageAction,
-  ): Promise<{ id: string; outcome?: "next" | "sent" | "queued" | "unknown" }> {
-    const path = `${assistantBase(projectName)}/sessions/${encodeURIComponent(sessionId)}/queued-messages/${encodeURIComponent(id)}`;
-    if (action === "send") return apiTransport.request(`${path}/send-now?revision=${revision}`, { method: "POST" });
-    if (action === "delete") return apiTransport.request(`${path}?revision=${revision}`, { method: "DELETE" });
-    return apiTransport.request(path, { method: "PATCH", body: JSON.stringify({ ...action, revision }) });
+    messageId: string,
+    intent: QueuedMessageWithdrawal
+  ): Promise<QueuedMessageWithdrawalResponse> {
+    const path = `${assistantBase(projectName)}/sessions/${encodeURIComponent(sessionId)}/queued-messages/${encodeURIComponent(messageId)}`;
+    return intent === "edit"
+      ? apiTransport.request(`${path}/edit`, { method: "POST" })
+      : apiTransport.request(path, { method: "DELETE" });
+  },
+
+  async resendQueuedMessage(
+    projectName: string,
+    sessionId: string,
+    messageId: string
+  ): Promise<QueuedMessageResendResponse> {
+    return apiTransport.request(
+      `${assistantBase(projectName)}/sessions/${encodeURIComponent(sessionId)}/queued-messages/${encodeURIComponent(messageId)}/resend`,
+      { method: "POST" }
+    );
+  },
+
+  async sendQueuedMessageNow(
+    projectName: string,
+    sessionId: string,
+    messageId: string
+  ): Promise<QueuedMessageSendNowResponse> {
+    return apiTransport.request(
+      `${assistantBase(projectName)}/sessions/${encodeURIComponent(sessionId)}/queued-messages/${encodeURIComponent(messageId)}/send-now`,
+      { method: "POST" }
+    );
   },
 
   async interruptAssistantSession(
@@ -343,7 +340,7 @@ export const agentApi = {
     approvalId: string,
     decision: ApprovalDecision,
     feedback?: string | null
-  ): Promise<SuccessResponse & { status?: "accepted" }> {
+  ): Promise<SuccessResponse & { status?: "accepted" | "rule_saved" }> {
     return apiTransport.request(
       `${assistantBase(projectName)}/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}/respond`,
       {
@@ -399,11 +396,6 @@ export const agentApi = {
 
   async getAgentModelOptions(options: { signal?: AbortSignal } = {}): Promise<AgentModelOptionsResponse> {
     return apiTransport.request("/agent/model-options", { signal: options.signal });
-  },
-
-  /** 覆盖模型收藏，按传入顺序保存。 */
-  async updateAgentModelFavorites(favorites: string[]): Promise<{ favorites: string[] }> {
-    return apiTransport.request("/agent/model-favorites", { method: "PUT", body: JSON.stringify({ favorites }) });
   },
 
   async listAgentProtocols(options: { signal?: AbortSignal } = {}): Promise<ProtocolsResponse> {

@@ -1,0 +1,182 @@
+.st-settings {
+  --settings-pad: clamp(16px, 2.2vw, 36px);
+  min-height: 0;
+  background: var(--background);
+}
+.st-settings-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  padding: 20px var(--settings-pad);
+  border-bottom: 1px solid var(--studio-rule);
+}
+.st-settings-heading h1 {
+  font-size: clamp(20px, 1.7vw, 27px);
+  letter-spacing: -0.025em;
+  font-weight: 650;
+  line-height: 1.3;
+  flex: none;
+}
+.st-settings-compact {
+  display: none;
+}
+.st-settings-menu {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  width: clamp(216px, 17vw, 256px);
+  background: color-mix(in oklab, var(--card) 58%, var(--background));
+  border-inline-end: 1px solid var(--studio-rule);
+  padding: 18px 0 0;
+}
+.st-settings-menu nav {
+  width: 100%;
+  border: 0;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  padding: 0 12px 14px;
+}
+.st-settings-menu nav > div {
+  margin: 0;
+  gap: 6px;
+}
+.st-settings-menu nav a {
+  border-radius: 9px;
+  gap: 10px;
+  min-height: 37px;
+  padding: 7px 10px;
+  color: var(--muted-foreground);
+}
+.st-settings-menu nav a:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.st-settings-menu nav a[aria-current="page"] {
+  background: var(--muted);
+  color: var(--foreground);
+  font-weight: 600;
+}
+.st-settings-menu nav a[aria-current="page"] > svg {
+  color: var(--primary);
+}
+.st-settings main {
+  min-width: 0;
+}
+.st-settings main > div.p-6 {
+  padding: var(--settings-pad);
+}
+.st-settings main h2 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.st-settings main .rounded-lg.border.bg-card {
+  border-radius: 13px;
+  border-color: var(--studio-rule);
+}
+.st-settings main .st-switch label {
+  font-size: 13px;
+}
+.st-settings main .st-detail {
+  background: var(--card);
+}
+.st-settings .st-detail > .shrink-0 {
+  border-color: var(--studio-rule);
+}
+.st-settings .st-detail [data-slot="tabs-trigger"] {
+  white-space: nowrap;
+}
+.st-settings main button[data-slot="tabs-trigger"] {
+  white-space: nowrap;
+}
+@container studio-tool (max-width: 1280px) {
+  .st-settings div:has(> .st-secondary-picker) {
+    flex-direction: column;
+  }
+  .st-settings .st-secondary-picker {
+    display: block;
+    min-height: 38px;
+    padding: 6px 12px;
+    margin: 12px var(--settings-pad);
+    background: var(--card);
+    border: 1px solid var(--input);
+    border-radius: 9px;
+    font-size: 14px;
+    max-width: calc(100% - 2 * var(--settings-pad));
+  }
+  .st-settings .st-secondary-picker + nav {
+    display: none;
+  }
+}
+@container studio-tool (max-width:815px) {
+  .st-settings-menu {
+    display: none;
+  }
+  .st-settings-compact {
+    margin-inline-start: auto;
+    display: flex;
+    min-width: 0;
+    max-width: 65%;
+  }
+  .st-settings-heading {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+  .st-settings-heading h1 {
+    font-size: 18px;
+  }
+  .st-settings-heading > span {
+    display: none;
+  }
+  .st-settings .st-settings-picker {
+    height: 38px;
+  }
+  .st-settings main > div.p-6 {
+    padding: 14px;
+  }
+  .st-settings main + div:not(:empty) {
+    padding: 8px 12px;
+  }
+}
+@media (max-height: 550px) {
+  .st-settings-heading {
+    padding-block: 8px;
+  }
+}
+@container studio-tool (max-width:480px) {
+  .st-settings main .st-switch label {
+    font-size: 12px;
+    padding-inline: 7px;
+  }
+  .st-settings-heading {
+    padding-inline: 10px;
+  }
+  .st-settings .st-secondary-picker {
+    margin: 8px 12px;
+    max-width: calc(100% - 24px);
+  }
+}
+
+@container studio-tool (max-width: 520px) {
+  .st-settings .st-preference {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+  }
+  .st-preference [data-slot="select-trigger"],
+  .st-preference .st-switch {
+    width: 100%;
+  }
+  .st-preference .st-switch label {
+    flex: 1 1 auto;
+  }
+  .st-settings main button:not([data-size^="icon"]) {
+    min-height: 36px;
+  }
+  .st-settings .st-preference > div:first-child {
+    min-width: 0;
+  }
+}

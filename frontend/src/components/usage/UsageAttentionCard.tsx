@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import type { UsageAttention, UsageSummary } from "@/types";
 import type { UsageRecordsFilters } from "@/stores/usage-records-store";
-import { formatShortDateTime } from "@/utils/date-format";
+import { formatTableDateTime } from "@/utils/date-format";
 import { episodeItemRefLabel } from "@/utils/episode-display";
 import {
   MEDIA_META,
@@ -85,7 +85,7 @@ function AttentionItem({
     : t("usage_attention_consecutive_detail", {
         count: item.count,
         media: t(MEDIA_META[item.media_type].labelKey),
-        time: formatShortDateTime(item.last_failed_at) ?? "—",
+        time: formatTableDateTime(item.last_failed_at) ?? "—",
       });
 
   const patch: Partial<UsageRecordsFilters> = isRate

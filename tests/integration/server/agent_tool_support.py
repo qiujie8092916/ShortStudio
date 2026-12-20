@@ -22,8 +22,6 @@ from lib.generation.generation_result import (
 )
 from lib.project.project_manager import ProjectManager
 from lib.project.project_schema import CURRENT_PROJECT_SCHEMA_VERSION
-from server.agent_runtime.authorization import SessionPermissions
-from server.agent_runtime.driver import ApprovalRequest, ApprovalResolution
 from server.agent_toolset.declaration import AgentToolDeclaration, ToolDeclaration, invoke_declaration
 from server.agent_toolset.envelope import json_value
 from server.agent_toolset.toolset import AGENT_TOOLSET
@@ -33,6 +31,7 @@ from server.mcp.session_mcp import (
     SessionMCPTokenGrant,
     SessionMCPTokenRegistry,
 )
+from server.services.project import workflow_planner
 from server.services.runtime import (
     BatchWaiter,
     CallerContext,
@@ -41,8 +40,9 @@ from server.services.runtime import (
     ToolOutcome,
     ToolProblem,
 )
+from server.text_generation import TextGenerationResult
 from tests.factories import make_video_request_facts
-from tests.fakes import FakeConfigResolver
+from tests.fakes import FakeConfigResolver, use_text_generator
 
 
 def read_generation_result(out: dict[str, Any] | ToolOutcome[Any]) -> GenerationBatchResult:
@@ -93,6 +93,7 @@ class ToolHarness:
     def services(self) -> Services:
         return Services(
             projects=self.pm,
+            workflow_planner=workflow_planner.get_workflow_planner(self.pm),
             capabilities=self.config_resolver or ConfigResolver(async_session_factory),
             queue=self.queue,
         )
@@ -149,6 +150,8 @@ def said(outcome: ToolOutcome[Any]) -> str:
 
     if outcome.problem is not None:
         return outcome.problem.detail
+    if isinstance(outcome.value, TextGenerationResult):
+        return outcome.value.message
     return json.dumps(json_value(outcome.value), ensure_ascii=False)
 
 
@@ -162,14 +165,13 @@ async def run_generate_videos(
     target: dict[str, Any],
     *,
     script: str = "episode_1.json",
-    preview: bool = False,
     batch_waiter: BatchWaiter | None = None,
     **arguments: Any,
 ) -> ToolOutcome[Any]:
-    """经工具声明预检或提交视频批次。"""
+    """经 ``generate_videos`` 声明入口生成视频，拿到 handler 的 ``ToolOutcome``。"""
 
     return await run_declared_tool(
-        "preview_video_generation" if preview else "submit_video_generation",
+        "generate_videos",
         ctx,
         {"script": script, "target": target, **arguments},
         batch_waiter=batch_waiter,
@@ -289,8 +291,138 @@ def use_reference_route(fake_ctx: ToolHarness) -> None:
     fake_ctx.pm.project_payload["generation_mode"] = "reference_video"
 
 
-async def allow_once(_request: ApprovalRequest) -> ApprovalResolution:
-    return ApprovalResolution(decision="allow_once")
+def rv_generator_returning(
+    units: list[dict], captured: dict[str, Any] | None = None, *, new_assets: list[dict] | None = None
+):
+    """构造返回指定扁平 units JSON 的假 TextGenerator.create（可选捕获 task_type / project_name）。"""
+
+    class _FakeGenerator:
+        async def generate(self, _request, project_name=None):
+            if captured is not None:
+                captured["generate_project_name"] = project_name
+
+            class _R:
+                text = json.dumps({"units": units, "new_assets": new_assets or []}, ensure_ascii=False)
+
+            return _R()
+
+    async def fake_create(task_type, project_name=None, **kwargs):
+        if captured is not None:
+            captured["task_type"] = task_type
+            captured["create_project_name"] = project_name
+            captured["purpose"] = kwargs.get("purpose")
+        return _FakeGenerator()
+
+    return fake_create
+
+
+_RV_NOVEL = "张三在村口等人"
+
+
+def _rv_project(fake_ctx: ToolHarness, generation_mode: str = "reference_video") -> None:
+    """把项目声明成参考生视频路径。
+
+    盘上的 project.json 与 pm 的内存视图同步。
+    """
+    fake_ctx.pm.project_payload["content_mode"] = "narration"
+    fake_ctx.pm.project_payload["generation_mode"] = generation_mode
+    (fake_ctx.project_path / "project.json").write_text(
+        json.dumps(fake_ctx.pm.project_payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def rv_source(fake_ctx: ToolHarness) -> None:
+    _rv_project(fake_ctx)
+    src = fake_ctx.project_path / "source"
+    src.mkdir(parents=True)
+    (src / "episode_1.txt").write_text(_RV_NOVEL, encoding="utf-8")
+
+
+def rv_unit(text: str, *, duration: int = 8, source_text: str = _RV_NOVEL) -> dict:
+    """script_plan 的 LLM 产出形状：一层扁平（时长 + 原文锚 + 引用语法正文）。"""
+    return {"duration_seconds": duration, "source_text": source_text, "text": text}
+
+
+def rv_script_plan_path(fake_ctx: ToolHarness):
+    return fake_ctx.project_path / "drafts" / "episode_1" / "script_plan_reference_units.json"
+
+
+async def run_rv_split(
+    fake_ctx: ToolHarness, monkeypatch, units: list[dict], *, new_assets: list[dict] | None = None, **caps_kwargs
+) -> ToolOutcome[Any]:
+
+    use_fake_caps(fake_ctx, **caps_kwargs)
+    use_text_generator(monkeypatch, rv_generator_returning(units, new_assets=new_assets))
+    return await run_declared_tool("generate_script_plan", fake_ctx, {"episode_id": 1})
+
+
+def nr_source(fake_ctx: ToolHarness) -> None:
+    _rv_project(fake_ctx, generation_mode="storyboard")
+    src = fake_ctx.project_path / "source"
+    src.mkdir(parents=True)
+    (src / "episode_1.txt").write_text(_RV_NOVEL, encoding="utf-8")
+
+
+def nr_generator_returning(
+    segments: list[dict], captured: dict[str, Any] | None = None, *, new_assets: list[dict] | None = None
+):
+    """构造返回指定 segments JSON 的假 TextGenerator.create（可选捕获 task_type / project_name）。"""
+
+    class _FakeGenerator:
+        async def generate(self, _request, project_name=None):
+            if captured is not None:
+                captured["generate_project_name"] = project_name
+                captured["response_schema"] = _request.response_schema
+
+            class _R:
+                text = json.dumps(
+                    {"episode": 1, "segments": segments, "new_assets": new_assets or []}, ensure_ascii=False
+                )
+
+            return _R()
+
+    async def fake_create(task_type, project_name=None, **kwargs):
+        if captured is not None:
+            captured["task_type"] = task_type
+            captured["create_project_name"] = project_name
+            captured["purpose"] = kwargs.get("purpose")
+        return _FakeGenerator()
+
+    return fake_create
+
+
+def nr_segment(segment_id="E1S01", duration=4, novel_text="张三走向村口。", **extra):
+    seg = {
+        "segment_id": segment_id,
+        "novel_text": novel_text,
+        "duration_seconds": duration,
+        "segment_break": False,
+        "characters_in_segment": [],
+        "scenes": [],
+        "props": [],
+    }
+    seg.update(extra)
+    return seg
+
+
+_DRAMA_NOVEL = "三年后，阿离回到山门。"
+
+
+def drama_scene(**overrides) -> dict:
+    scene = {
+        "scene_id": "E1S01",
+        "duration_seconds": 4,
+        "segment_break": False,
+        "characters_in_scene": ["阿离"],
+        "scenes": [],
+        "props": [],
+        "scene_description": "阿离站在山门前。",
+        "utterances": [{"kind": "dialogue", "speaker": "阿离", "text": "我回来了。"}],
+        "source_text": _DRAMA_NOVEL,
+    }
+    scene.update(overrides)
+    return scene
 
 
 @asynccontextmanager
@@ -300,7 +432,6 @@ async def session_mcp_client(
     data_root: Path,
     user_id: str = DEFAULT_USER_ID,
     role: Literal["main", "review"] = "main",
-    permissions: SessionPermissions | None = None,
     declarations: Iterable[AgentToolDeclaration] | None = None,
     services_factory: Callable[[SessionMCPTokenGrant], Services] | None = None,
 ) -> AsyncGenerator[Client]:
@@ -316,7 +447,6 @@ async def session_mcp_client(
         data_root=data_root,
         user_id=user_id,
         role=role,
-        permissions=permissions,
     )
     async with (
         host.run(),

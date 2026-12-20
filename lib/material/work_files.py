@@ -1,4 +1,4 @@
-"""远端内容版本的本地工作文件：按需取回、内容校验、并发协调、使用保护与未使用缓存清理（见 ADR 0021）。
+"""远端内容版本的本地工作文件：按需取回、内容校验、并发协调、使用保护与未使用缓存清理（见 ``docs/adr/0116``）。
 
 远端内容版本在本地有两类工作文件，位置与本地版本一致，既有读取方因此不用区分存储位置：
 
@@ -545,7 +545,7 @@ def evict_idle_work_file(
             return 0, 0, 0
         if _in_use_or_recent(path, stat_result, idle_before):
             return 0, 0, 1
-        path.unlink()
+        path.unlink()  # hard-delete: derived -- 远端已确认保存的图片工作文件，可从对象存储取回
     return 1, stat_result.st_size, 0
 
 
@@ -588,7 +588,7 @@ def _install(project_path: Path, project_stat: os.stat_result, work_file: _WorkF
                 os.replace(tmp, target)
     finally:
         with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)  # hard-delete: temp -- 取回工作文件的临时文件
 
 
 async def _fetch(
@@ -667,27 +667,16 @@ async def ensure_content_version_file(
     content_version: ContentVersion,
     *,
     session_factory: AsyncSessionFactory | None = None,
-    missing_media: bool = False,
 ) -> Path:
     """返回内容版本校验过的本地文件（版本快照位置）；远端内容版本的工作文件不在时先取回。
-
-    已知版本缺实测值时传入 ``missing_media``，即使此前已通过普通文件接口取回快照也能补测。
 
     Raises:
         MaterialConnectionUnavailableError, MaterialFetchFailedError: 远端取回失败。
         FileNotFoundError, VersionSnapshotCorruptedError: 同 :meth:`LocalMaterialStorage.open`。
     """
-    from lib.artifacts.version_manager import VersionManager
-    from lib.artifacts.version_media import MEDIA_KINDS
-
     project_path = Path(project_path)
     if content_version.stored is not None:
-        fetched = await ensure_work_file(project_path, content_version.locator.path, session_factory=session_factory)
-        if (fetched or missing_media) and content_version.material.resource_type in MEDIA_KINDS:
-            path = project_path / content_version.locator.path
-            async with _fetch_lock(path):
-                with hold_work_file(path):
-                    await run_sync_transaction(VersionManager(project_path).backfill_remote_media, content_version)
+        await ensure_work_file(project_path, content_version.locator.path, session_factory=session_factory)
     return await asyncio.to_thread(LocalMaterialStorage(project_path).open, content_version)
 
 

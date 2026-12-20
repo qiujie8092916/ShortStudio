@@ -1,7 +1,7 @@
 """项目创作配置写入的共享校验与事务落盘入口。
 
 Web ``PATCH /api/v1/projects/{name}`` 与 Agent ``patch_project(settings=...)`` 共用同一套
-字段校验、跨字段约束（如广告项目禁止 ``default_duration``）、后端与
+字段校验、跨字段约束（如广告项目禁止 ``default_duration`` / ``grid_storyboard``）、后端与
 文本推理强度校验、TTS 整组覆盖、风格模板解析与旧风格参考图回收逻辑，并在
 ``update_project_reconciling_episode_bindings`` 事务锁内原子提交。
 """
@@ -86,11 +86,13 @@ AGENT_PROJECT_SETTINGS = (
     "aspect_ratio",
     "default_duration",
     "target_duration",
+    "grid_storyboard",
     "video_generate_audio",
     "speech_rate_units_per_second",
     EPISODE_TARGET_UNITS_FIELD,
     EPISODE_TARGET_DURATION_FIELD,
     "source_language",
+    "brief",
     "audio_backend",
     "narration_delivery",
     "narration_voice",
@@ -107,6 +109,7 @@ _NULLABLE_STRING_FIELDS = frozenset(
         *PROJECT_BACKEND_FIELDS,
         *PROJECT_TEXT_REASONING_FIELDS,
         "style_template_id",
+        "brief",
         "audio_backend",
         "narration_voice",
     }
@@ -138,7 +141,7 @@ def coerce_project_setting_value(key: str, value: Any) -> Any:
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"aspect_ratio 必须是非空字符串,收到 {value!r}")
         return value.strip()
-    if key == "clear_style_image":
+    if key in ("grid_storyboard", "clear_style_image"):
         if not isinstance(value, bool):
             raise ValueError(f"{key} 必须是布尔值,收到 {value!r}")
         return value
@@ -279,6 +282,7 @@ def apply_project_settings_patch_sync(
     capabilities: ConfigResolver | None = None,
     episodes_patch: Sequence[Any] | None = None,
     change_source: ProjectChangeSource | None = None,
+    brief_null_as_empty: bool = False,
 ) -> ProjectSettingsPatchResult:
     """在项目写锁内校验并应用一组项目设置变更，同时处理风格参考图清理与分集绑定同步。"""
     project_dir = manager.get_project_path(project_name)
@@ -370,8 +374,16 @@ def apply_project_settings_patch_sync(
                     )
                 project[SPEECH_RATE_FIELD] = rate_val
 
+        for output_field in ("cut_short_edge", "cut_fps"):
+            if output_field in fields and patch[output_field] is not None:
+                project[output_field] = patch[output_field]
         if "aspect_ratio" in fields and patch["aspect_ratio"] is not None:
             project["aspect_ratio"] = patch["aspect_ratio"]
+
+        if "grid_storyboard" in fields:
+            if is_ad and patch["grid_storyboard"]:
+                raise BadRequestError("ad_grid_not_supported")
+            project["grid_storyboard"] = bool(patch["grid_storyboard"])
 
         if "default_duration" in fields:
             if is_ad:
@@ -402,6 +414,14 @@ def apply_project_settings_patch_sync(
             if patch["target_duration"] is None:
                 raise BadRequestError("ad_target_duration_required")
             project["target_duration"] = _require_positive_int("target_duration", patch["target_duration"])
+
+        if "brief" in fields:
+            if not is_ad:
+                raise BadRequestError("ad_only_field", field="brief")
+            if patch["brief"] is None and not brief_null_as_empty:
+                project.pop("brief", None)
+            else:
+                project["brief"] = patch["brief"] if patch["brief"] is not None else ""
 
         if EPISODE_TARGET_UNITS_FIELD in fields:
             if patch[EPISODE_TARGET_UNITS_FIELD] is None:
@@ -503,6 +523,7 @@ async def patch_project_settings(
     capabilities: ConfigResolver | None = None,
     episodes_patch: Sequence[Any] | None = None,
     change_source: ProjectChangeSource | None = None,
+    brief_null_as_empty: bool = False,
 ) -> ProjectSettingsPatchResult:
     """异步执行共享项目设置事务写入，并在移除旧远端风格参考图后回收零引用对象。"""
     bridge = EventLoopBridge.capture()
@@ -515,6 +536,7 @@ async def patch_project_settings(
             capabilities=capabilities,
             episodes_patch=episodes_patch,
             change_source=change_source,
+            brief_null_as_empty=brief_null_as_empty,
         )
     )
     if result.removed_remote_style:

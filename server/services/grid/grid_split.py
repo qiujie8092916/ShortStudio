@@ -35,7 +35,6 @@ from lib.artifacts.visual_artifact_provenance import (
     visual_references_match_snapshot,
 )
 from lib.infra.async_thread import run_noninterruptible_sync
-from lib.infra.content_digest import digest_stream
 from lib.infra.path_safety import safe_join
 from lib.material.formal_objects import formal_commit
 from lib.material.work_files import local_work_files
@@ -61,22 +60,6 @@ class GridImageNotReadyError(Exception):
     """宫格尚无联合图（未生成完成且未上传），无法切分。"""
 
 
-class GridImageChangedError(Exception):
-    """调用方确认的联合图内容与切分时冻结的快照不一致（审阅后被上传、还原或重新生成替换）。"""
-
-
-class GridReviewConflictError(Exception):
-    """审阅的联合图已切分，或已没有可写入的镜头。"""
-
-
-def read_grid_composite(path: Path) -> tuple[bytes, str]:
-    """预览与切分都从同一份字节获取图片和摘要，避免两次打开文件之间被换图。"""
-    with path.open("rb") as handle:
-        digest, _, content = digest_stream(handle.read, collect_content=True)
-    assert content is not None
-    return content, digest
-
-
 @dataclass
 class GridSplitResult:
     updated_scene_ids: list[str]
@@ -89,11 +72,8 @@ async def apply_grid_split(
     grid: GridGeneration,
     *,
     register_entries: Callable[..., None] | None = None,
-    expected_sha256: str | None = None,
 ) -> GridSplitResult:
     """按 ``grid`` 当前联合图切割并覆写各分镜格。
-
-    - 传 ``expected_sha256`` 时只切调用方确认过的那份字节。已切分或全部成员已删除时拒绝写入；
 
     - 每格覆写前旧文件先补登版本、覆写后登记新版本（source="grid_split"）；
     - frame_chain 中已不在剧本内的 scene id 跳过并告警；
@@ -101,18 +81,13 @@ async def apply_grid_split(
     - 联合图与生成时的参考资产图是缓存已清理的远端内容版本时先取回，参考依据照常记进切出的分镜图；
       切出的分镜图按新内容版本的全局保存位置写入。
     """
-    # 同号重新生成、上传或还原都会重置 split_at，即使新旧图片的字节完全相同。
-    if expected_sha256 is not None and grid.split_at is not None:
-        raise GridReviewConflictError
     grid_image_path = grid.grid_image_path
     if not grid_image_path:
         raise GridImageNotReadyError(f"grid {grid.id} has no grid image to split")
     project_path = await asyncio.to_thread(get_project_manager().get_project_path, project_name)
     reads = [grid_image_path, *(ref.path for ref in grid.reference_images or [])]
     async with local_work_files(project_path, reads), formal_commit(project_name):
-        return await _apply_grid_split(
-            project_name, grid, grid_image_path, register_entries=register_entries, expected_sha256=expected_sha256
-        )
+        return await _apply_grid_split(project_name, grid, grid_image_path, register_entries=register_entries)
 
 
 async def _apply_grid_split(
@@ -121,7 +96,6 @@ async def _apply_grid_split(
     grid_image_path: str,
     *,
     register_entries: Callable[..., None] | None,
-    expected_sha256: str | None = None,
 ) -> GridSplitResult:
     from PIL import Image
 
@@ -169,11 +143,7 @@ async def _apply_grid_split(
 
         video_aspect_ratio = grid.video_aspect_ratio or get_aspect_ratio(project_snapshot, "videos")
 
-        def _snapshot_and_split() -> tuple[Path, str, list[Any]]:
-            frozen_bytes, digest = read_grid_composite(grid_image_file)
-            if expected_sha256 is not None and digest != expected_sha256:
-                raise GridImageChangedError(f"grid {grid.id} changed after review")
-
+        def _snapshot_and_split() -> tuple[Path, list[Any]]:
             fd, snapshot_name = tempfile.mkstemp(
                 prefix=f".{grid.id}.",
                 suffix=".split-source.png",
@@ -182,21 +152,22 @@ async def _apply_grid_split(
             snapshot = Path(snapshot_name)
             try:
                 with os.fdopen(fd, "wb") as handle:
-                    handle.write(frozen_bytes)
+                    handle.write(grid_image_file.read_bytes())
                 # Image.open 惰性读取并持有文件句柄。先复制联合图的完整字节，再从同一快照
                 # 切格与建 basis；上传/还原可在随后替换 canonical PNG，不会混入半新半旧证据。
                 with Image.open(snapshot) as src:
                     src.load()
-                    return snapshot, digest, split_grid_image(src, grid.rows, grid.cols, video_aspect_ratio)
+                    return snapshot, split_grid_image(src, grid.rows, grid.cols, video_aspect_ratio)
             except BaseException:
-                snapshot.unlink(missing_ok=True)
+                snapshot.unlink(missing_ok=True)  # hard-delete: temp -- 切分用的合成图快照
                 raise
 
-        composite_snapshot, composite_digest, cells = _snapshot_and_split()
+        composite_snapshot, cells = _snapshot_and_split()
         staged_commits: list[StagedVersionCommit] = []
         staged_paths: list[Path] = []
         version_metadata_by_resource: dict[str, dict[str, Any]] = {}
         try:
+            composite_digest = visual_file_digest(composite_snapshot)
             storyboards_dir = project_path / "storyboards"
             storyboards_dir.mkdir(parents=True, exist_ok=True)
 
@@ -231,7 +202,7 @@ async def _apply_grid_split(
                 staged_path = Path(staged_name)
                 staged_paths.append(staged_path)
                 os.close(fd)
-                staged_path.unlink()
+                staged_path.unlink()  # hard-delete: temp -- mkstemp 占位文件
                 cell.save(staged_path, format="PNG")
                 version_metadata = {"source": "grid_split", "grid_id": grid.id}
                 version_metadata_by_resource[resource_id] = version_metadata
@@ -258,8 +229,6 @@ async def _apply_grid_split(
                     script_file,
                     sorted(set(missing_ids)),
                 )
-            if expected_sha256 is not None and not updated_ids:
-                raise GridReviewConflictError
 
             manifest_entries: dict[ArtifactKey, ArtifactManifestEntry | None] = {}
             references: tuple[VisualReference, ...] | None = ()
@@ -379,8 +348,6 @@ async def _apply_grid_split(
                         source_unchanged = visual_file_digest(grid_image_file) == composite_digest
                     except OSError:
                         source_unchanged = False
-                    if expected_sha256 is not None and not source_unchanged:
-                        raise GridImageChangedError(f"grid {grid.id} changed while being split")
                     references_unchanged = (
                         source_status is not ArtifactStatus.CURRENT
                         or references is None
@@ -452,8 +419,8 @@ async def _apply_grid_split(
             return updated_ids, missing_ids
         finally:
             for staged_path in staged_paths:
-                staged_path.unlink(missing_ok=True)
-            composite_snapshot.unlink(missing_ok=True)
+                staged_path.unlink(missing_ok=True)  # hard-delete: temp -- 切分的暂存格
+            composite_snapshot.unlink(missing_ok=True)  # hard-delete: temp -- 切分用的合成图快照
 
     updated_ids, missing_ids = await run_noninterruptible_sync(_split_and_assign)
 

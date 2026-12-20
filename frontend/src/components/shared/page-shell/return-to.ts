@@ -1,43 +1,80 @@
 import { useCallback, useEffect } from "react";
-import { useLocation, useRouter } from "wouter";
-import { ROUTE_APP_STUDIO } from "@/app-routes";
-import { parseStudioLocation } from "@/components/studio/studio-location";
-import { parseAppLink } from "@/utils/app-link";
-import { safeSessionStorageGet, safeSessionStorageRemove, safeSessionStorageSet } from "@/utils/storage";
+import { useLocation, useSearch } from "wouter";
+
+import {
+  ROUTE_APP,
+  ROUTE_APP_ASSETS,
+  ROUTE_APP_PROJECTS,
+  ROUTE_APP_SETTINGS,
+  WORKSPACE_ROUTE_FILES,
+  WORKSPACE_ROUTE_SETTINGS,
+  projectWorkspacePath,
+} from "@/app-routes";
+import { DEMO_PROJECT_NAME } from "@/onboarding/demo-project";
 
 const RETURN_TO_KEY = "arcreel:returnTo";
-let unsavedReturnTo: string | null = null;
+const WORKSPACE_RETURN_TO_KEY = "arcreel:workspaceReturnTo";
 
-/** 全局设置与资产库之间往返时，保留进入之前的工作台位置。 */
+const RETURN_TO_PAGES = [ROUTE_APP_SETTINGS, ROUTE_APP_ASSETS];
+
+const REDIRECT_ONLY_PATHS = [`${ROUTE_APP_PROJECTS}/${DEMO_PROJECT_NAME}/${WORKSPACE_ROUTE_SETTINGS}`];
+
+function isAppPath(path: string) {
+  return path.startsWith(`${ROUTE_APP}/`);
+}
+
+const PROJECT_PATH = new RegExp(`^${ROUTE_APP_PROJECTS}/([^/]+)(/[^/]+)?`, "i");
+
+function normalizePath(path: string) {
+  return path.toLowerCase().replace(/\/+$/, "");
+}
+
+function isLegacyRedirect(path: string) {
+  return PROJECT_PATH.exec(normalizePath(path))?.[2] === `/${WORKSPACE_ROUTE_FILES}`;
+}
+
+function isReturnTarget(path: string) {
+  const normalized = normalizePath(path);
+  if (REDIRECT_ONLY_PATHS.includes(normalized) || isLegacyRedirect(path)) return false;
+  return !RETURN_TO_PAGES.some((page) => normalized === page || normalized.startsWith(`${page}/`));
+}
+
+function workspaceProject(path: string): string | null {
+  const pathname = path.split("?", 1)[0].replace(/\/+$/, "");
+  const match = PROJECT_PATH.exec(pathname);
+  const section = match?.[2]?.toLowerCase();
+  if (!match || section === `/${WORKSPACE_ROUTE_SETTINGS}` || section === `/${WORKSPACE_ROUTE_FILES}`) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}
+
 export function useTrackReturnTo() {
   const [location] = useLocation();
-  const router = useRouter();
-  const useRawSearch = router.searchHook;
-  const search = useRawSearch(router);
+  const search = useSearch();
   useEffect(() => {
-    if (location !== ROUTE_APP_STUDIO && !parseStudioLocation(location, search)) return;
-    const target = window.location.pathname + window.location.search + window.location.hash;
-    unsavedReturnTo = safeSessionStorageSet(RETURN_TO_KEY, target) ? null : target;
-    if (unsavedReturnTo) safeSessionStorageRemove(RETURN_TO_KEY);
+    if (!isAppPath(location) || !isReturnTarget(location)) return;
+    const target = search ? `${location}?${search}` : location;
+    sessionStorage.setItem(RETURN_TO_KEY, target);
+    if (workspaceProject(location) !== null) sessionStorage.setItem(WORKSPACE_RETURN_TO_KEY, target);
   }, [location, search]);
 }
 
 export function useReturnTo() {
   const [, navigate] = useLocation();
-  return useCallback(() => navigate(readSettingsReturnSource().target), [navigate]);
+  return useCallback(() => {
+    const target = sessionStorage.getItem(RETURN_TO_KEY);
+    navigate(target && isAppPath(target) ? target : ROUTE_APP_PROJECTS);
+  }, [navigate]);
 }
 
-export type SettingsReturnSource =
-  | { kind: "project"; project: string; target: string; lobby: string }
-  | { kind: "lobby"; target: string };
-
-export function readSettingsReturnSource(): SettingsReturnSource {
-  const saved = unsavedReturnTo ?? safeSessionStorageGet(RETURN_TO_KEY);
-  const target = saved && parseAppLink(saved, window.location.origin);
-  if (target) {
-    const url = new URL(target, window.location.origin);
-    const location = parseStudioLocation(url.pathname, url.search);
-    if (location) return { kind: "project", project: location.project, target, lobby: ROUTE_APP_STUDIO };
-  }
-  return { kind: "lobby", target: ROUTE_APP_STUDIO };
+export function useProjectSettingsReturn(projectName: string) {
+  const [, navigate] = useLocation();
+  return useCallback(() => {
+    const target = sessionStorage.getItem(WORKSPACE_RETURN_TO_KEY);
+    const sameProject = target !== null && workspaceProject(target) === projectName;
+    navigate(sameProject ? target : projectWorkspacePath(projectName));
+  }, [navigate, projectName]);
 }

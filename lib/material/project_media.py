@@ -1,4 +1,4 @@
-"""项目媒体的统一存储定位查询、枚举与无版本媒体正式提交接缝（见 ADR 0021）。
+"""项目媒体的统一存储定位查询、枚举与无版本媒体正式提交接缝（见 ``docs/adr/0132``）。
 
 版本化媒体以项目 SQLite 的版本历史表为唯一权威，无版本项目媒体以独立 ``media_locator`` 表为唯一权威，
 两者互不重叠。本模块对外提供两类接口：
@@ -399,7 +399,7 @@ def remove_unversioned_media(
         with formal_write_transaction(target):
             removed = SQLiteHistory(root).delete_media_locator(normalized_rel)
             if remove_local_file and target.is_file():
-                target.unlink()
+                target.unlink()  # hard-delete: derived -- 显式清除无版本媒体记录及其本地文件
             _record_displaced_media(root, removed)
             return removed
 

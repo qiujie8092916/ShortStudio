@@ -1,3 +1,8 @@
+import { Search } from "lucide-react";
+import { tr } from "@/i18n/studioText";
+import { Input } from "@/components/ui/input";
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { Boxes } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ChevronRight, CloudDownload, Loader2, Play, Plus, Square } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -13,13 +18,11 @@ import { useEndpointCatalogStore } from "@/stores/endpoint-catalog-store";
 import type {
   AddProviderModelRequest,
   CatalogEntryHit,
-  CustomEndpointInfo,
   FetchedProviderModel,
   NewCatalogEntry,
   ProviderModelItem,
 } from "@/types";
 import { errMsg, voidCall } from "@/utils/async";
-import { ComfyuiModelDialog, ComfyuiWorkflowImport } from "./ComfyuiWorkflowImport";
 import { AddModelDialog } from "./AddModelDialog";
 import { FetchModelsDialog, type FetchSelection } from "./FetchModelsDialog";
 import { ManualEntryDialog } from "./ManualEntryDialog";
@@ -38,15 +41,17 @@ interface Props {
   providerId: string;
   providerName: string;
   custom?: CustomProviderContext;
+  needsCredential?: boolean;
   initialModelId?: string;
-  connectionVersion?: number;
   onModelsChanged?: () => void;
   providerMultiplier?: number;
-  subscription?: boolean;
   mediaTypes?: readonly string[];
 }
 
-function addRequestFor({ model, mediaType, endpoint, binding }: FetchSelection, custom: boolean): AddProviderModelRequest {
+function addRequestFor(
+  { model, mediaType, endpoint, binding }: FetchSelection,
+  custom: boolean,
+): AddProviderModelRequest {
   return {
     model_id: model.model_id,
     media_type: mediaType,
@@ -59,11 +64,10 @@ export function ProviderModelList({
   providerId,
   providerName,
   custom,
+  needsCredential,
   initialModelId,
-  connectionVersion = 0,
   onModelsChanged,
   providerMultiplier,
-  subscription,
   mediaTypes,
 }: Props) {
   const { t } = useTranslation(["dashboard", "common"]);
@@ -71,33 +75,31 @@ export function ProviderModelList({
   const endpoints = useEndpointCatalogStore((s) => s.endpoints);
   const [models, setModels] = useState<ProviderModelItem[] | null>(null);
   const [discoverable, setDiscoverable] = useState(false);
-  const comfyui = custom?.protocol === "comfyui";
-  const [workflow, setWorkflow] = useState<CustomEndpointInfo | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [fetchOpen, setFetchOpen] = useState(false);
   const [manual, setManual] = useState<{ query: string } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
-  const [connection, setConnection] = useState({ providerId, connectionVersion });
+  const [trackedProviderId, setTrackedProviderId] = useState(providerId);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmState, setConfirmState] = useState<{
     targets: readonly ProviderModelItem[];
     isBatch: boolean;
     hasUnsavedChanges?: boolean;
   } | null>(null);
-  if (connection.providerId !== providerId || connection.connectionVersion !== connectionVersion) {
-    setConnection({ providerId, connectionVersion });
-    if (connection.providerId !== providerId) {
-      setModels(null);
-      setLoadError(null);
-      setSelectedIds(new Set());
-    }
-    setFetchOpen(false);
+  if (trackedProviderId !== providerId) {
+    setTrackedProviderId(providerId);
+    setModels(null);
+    setSearch("");
+    setFilter("all");
+    setLoadError(null);
+    setSelectedIds(new Set());
     setConfirmState(null);
   }
-  const testRunner = useModelConnectionTests(providerId, { connectionVersion });
+  const testRunner = useModelConnectionTests(providerId);
   const headingId = useId();
   const sheetKeyRef = useRef(0);
   const [openModel, setOpenModel] = useState<OpenProviderModel | null>(() =>
@@ -128,7 +130,7 @@ export function ProviderModelList({
         }),
     );
     return () => controller.abort();
-  }, [providerId, connectionVersion, reloadKey, providerMultiplier, subscription]);
+  }, [providerId, reloadKey, providerMultiplier]);
 
   const hasEndpoints = models?.some((m) => m.endpoint) ?? false;
   useEffect(() => {
@@ -162,7 +164,9 @@ export function ProviderModelList({
   const handleSheetSaved = useCallback(
     (model: ProviderModelItem, previousModelId: string) => {
       setModels((prev) => prev?.map((m) => (m.model_id === previousModelId ? model : m)) ?? prev);
-      setOpenModel((prev) => (prev && prev.modelId === previousModelId ? { ...prev, modelId: model.model_id } : prev));
+      setOpenModel((prev) =>
+        prev && prev.modelId === previousModelId ? { ...prev, modelId: model.model_id } : prev,
+      );
       if (previousModelId !== model.model_id) {
         setSelectedIds((prev) => {
           if (!prev.has(previousModelId)) return prev;
@@ -191,7 +195,10 @@ export function ProviderModelList({
   }, []);
 
   const requestTest = useCallback(
-    (targets: readonly ProviderModelItem[], options: { isBatch?: boolean; hasUnsavedChanges?: boolean } = {}) => {
+    (
+      targets: readonly ProviderModelItem[],
+      options: { isBatch?: boolean; hasUnsavedChanges?: boolean } = {},
+    ) => {
       const snapshot = [...targets];
       if (testRunner.running || !needsBillingConfirmation(snapshot)) return;
       setConfirmState({
@@ -260,6 +267,7 @@ export function ProviderModelList({
       const errors: (string | null)[] = [];
       for (const selection of selections) {
         try {
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop -- 逐个添加：服务端让某媒体类型的第一个新模型成为默认，并发添加会争抢默认并交错写同一供应商
           await API.addProviderModel(providerId, addRequestFor(selection, !!custom));
           errors.push(null);
         } catch (err) {
@@ -278,7 +286,11 @@ export function ProviderModelList({
   );
 
   const addWithEntry = useCallback(
-    async (query: string, entry: Pick<NewCatalogEntry, "maker" | "name" | "media_type">, create?: NewCatalogEntry) => {
+    async (
+      query: string,
+      entry: Pick<NewCatalogEntry, "maker" | "name" | "media_type">,
+      create?: NewCatalogEntry,
+    ) => {
       try {
         if (create) await API.createCatalogEntry(create);
         const res = await API.addProviderModel(providerId, {
@@ -296,19 +308,8 @@ export function ProviderModelList({
 
   const sheet = (
     <>
-      {comfyui && addOpen && (
-        <ComfyuiModelDialog
-          providerId={providerId}
-          initial={workflow}
-          onAdded={handleAdded}
-          onClose={() => {
-            setAddOpen(false);
-            setWorkflow(null);
-          }}
-        />
-      )}
       <AddModelDialog
-        open={addOpen && !comfyui}
+        open={addOpen}
         onOpenChange={setAddOpen}
         providerId={providerId}
         providerName={providerName}
@@ -372,26 +373,26 @@ export function ProviderModelList({
   };
 
   const header = (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h3 id={headingId} className="text-base font-medium">
+    <div className="st-panel-caption flex flex-wrap items-center justify-between gap-3">
+      <FormLabel icon={Boxes} id={headingId} className="text-base font-medium">
         {t("pm_heading")}
-      </h3>
-      <div className="flex flex-wrap items-center gap-2">
-        {comfyui && (
-          <ComfyuiWorkflowImport onImported={(record) => {
-            setWorkflow(record);
-            setAddOpen(true);
-          }} />
-        )}
-        {discoverable && !comfyui && (
-          <Button size="sm" variant="outline" disabled={!models} onClick={() => setFetchOpen(true)}>
+      </FormLabel>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {discoverable && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!models || needsCredential}
+            aria-describedby={needsCredential ? headingId + "-credential" : undefined}
+            onClick={() => setFetchOpen(true)}
+          >
             <CloudDownload aria-hidden data-icon="inline-start" />
             {t("pm_fetch_models")}
           </Button>
         )}
-        <Button size="sm" variant="outline" disabled={!models || (comfyui && !endpoints.some((e) => e.kind === "comfyui"))} onClick={() => setAddOpen(true)}>
+        <Button size="sm" variant="outline" disabled={!models} onClick={() => setAddOpen(true)}>
           <Plus aria-hidden data-icon="inline-start" />
-          {t(comfyui ? "provider_choose_workflow" : "pm_add_model")}
+          {t("pm_add_model")}
         </Button>
       </div>
     </div>
@@ -423,7 +424,7 @@ export function ProviderModelList({
 
   if (loadError) {
     return withSheet(
-      <section aria-labelledby={headingId} className="flex flex-col gap-3">
+      <section aria-labelledby={headingId} className="st-panel flex flex-col gap-3">
         {header}
         {runningControls}
         <div role="alert" className="flex flex-col items-start gap-2">
@@ -439,32 +440,64 @@ export function ProviderModelList({
             {t("common:retry")}
           </Button>
         </div>
-      </section>
+      </section>,
     );
   }
 
   if (!models) {
     return withSheet(
-      <section aria-labelledby={headingId} className="flex flex-col gap-3">
+      <section aria-labelledby={headingId} className="st-panel flex flex-col gap-3">
         {header}
         {runningControls}
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 aria-hidden className="size-4 animate-spin text-primary" />
           {t("common:loading")}
         </p>
-      </section>
+      </section>,
     );
   }
 
   const enabledCount = models.filter((m) => m.enabled).length;
-  const visible = filter === "enabled" ? models.filter((m) => m.enabled) : models;
+  const query = search.trim().toLocaleLowerCase();
+  const visible = models.filter(
+    (m) =>
+      (filter === "all" || m.enabled) &&
+      (!query ||
+        [
+          m.display_name,
+          m.model_id,
+          m.api_model_name,
+          m.endpoint,
+          m.endpoint && endpointLabel(m.endpoint),
+        ].some((value) => value?.toLocaleLowerCase().includes(query))),
+  );
   const visibleIds = new Set(visible.map((m) => m.model_id));
   const hiddenSelectedCount = selectedModels.filter((m) => !visibleIds.has(m.model_id)).length;
 
   return withSheet(
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
+    <section aria-labelledby={headingId} className="st-panel flex flex-col gap-3">
       {header}
-      <p className="text-xs text-muted-foreground">{t(subscription ? "provider_included" : "provider_estimate")}</p>
+      {discoverable && needsCredential && (
+        <p className="text-sm text-muted-foreground" id={headingId + "-credential"}>
+          {tr("获取远端模型前，请先添加并启用密钥。也可以手动添加模型。")}
+        </p>
+      )}
+      {models.length > 0 && (
+        <div className="relative">
+          <Search
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            inset="start"
+            type="search"
+            aria-label={tr("搜索已添加的模型")}
+            placeholder={tr("搜索已添加的模型")}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
+      )}
       {models.length === 0 && runningControls}
       {models.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -511,11 +544,7 @@ export function ProviderModelList({
                   </span>
                 )}
                 {selectedModels.length > 0 && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setSelectedIds(new Set())}
-                  >
+                  <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
                     {t("pm_test_clear_selection")}
                   </Button>
                 )}
@@ -536,7 +565,11 @@ export function ProviderModelList({
 
       {visible.length === 0 && (
         <p className="rounded-lg border border-dashed border-input px-4 py-6 text-center text-sm text-muted-foreground">
-          {models.length === 0 ? t("pm_empty") : t("pm_empty_enabled")}
+          {query
+            ? tr("没有匹配的模型，请调整筛选或搜索内容")
+            : models.length === 0
+              ? t("pm_empty")
+              : t("pm_empty_enabled")}
         </p>
       )}
 
@@ -550,10 +583,13 @@ export function ProviderModelList({
               {t(MEDIA_LABEL_KEY[media])}
               <span className="ml-1.5 tabular-nums">{group.length}</span>
             </h4>
-            <ul aria-labelledby={groupHeadingId} className="flex flex-col divide-y divide-border/60 rounded-lg border border-border">
+            <ul
+              aria-labelledby={groupHeadingId}
+              className="flex flex-col divide-y divide-border/60 rounded-lg border border-border"
+            >
               {group.map((model) => {
                 const name = model.display_name ?? model.model_id;
-                const price = !subscription && model.price ? priceSummaryText(t, model.price) : "";
+                const price = model.price ? priceSummaryText(t, model.price) : "";
                 const versionUnmet = !model.min_app_version_satisfied;
                 const details = (
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -577,13 +613,9 @@ export function ProviderModelList({
                       <ProviderModelFlags flags={model.flags} shutdownDate={model.lifecycle.shutdown_date} />
                     </span>
                     <span className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
-                      {name !== model.model_id && (
-                        <TruncatedText text={model.model_id} focusable={versionUnmet} className="font-mono" />
-                      )}
+                      <TruncatedText text={model.model_id} focusable={versionUnmet} className="font-mono" />
                       {price && <span>{price}</span>}
-                      {model.endpoint && endpointLabel(model.endpoint) !== name && (
-                        <span className="wrap-anywhere">{endpointLabel(model.endpoint)}</span>
-                      )}
+                      {model.endpoint && <span>{endpointLabel(model.endpoint)}</span>}
                     </span>
                   </span>
                 );
@@ -645,6 +677,6 @@ export function ProviderModelList({
           </div>
         );
       })}
-    </section>
+    </section>,
   );
 }

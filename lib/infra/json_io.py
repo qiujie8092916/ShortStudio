@@ -56,7 +56,7 @@ def atomic_write_json(path: Path, data: Any) -> None:
     """同目录 tempfile + os.replace 原子写入 JSON。
 
     替换前 fsync 临时文件：否则断电时目标可能被换成尚未落盘的空文件或半截文件，
-    项目文件、剧本与版本记录读不出会拒绝整个项目。
+    项目文件、剧本与版本记录读不出会拒绝整个项目（``docs/adr/0098``）。
     """
     tmp_path: Path | None = None
     try:
@@ -78,7 +78,7 @@ def atomic_write_json(path: Path, data: Any) -> None:
     finally:
         if tmp_path is not None:
             with suppress(OSError):
-                tmp_path.unlink()
+                tmp_path.unlink()  # hard-delete: temp -- 原子写的临时文件
 
 
 def atomic_write_bytes(path: Path, data: bytes, *, journal: bool = True) -> None:
@@ -107,4 +107,4 @@ def atomic_write_bytes(path: Path, data: bytes, *, journal: bool = True) -> None
     finally:
         if tmp_path is not None:
             with suppress(OSError):
-                tmp_path.unlink()
+                tmp_path.unlink()  # hard-delete: temp -- 原子写的临时文件

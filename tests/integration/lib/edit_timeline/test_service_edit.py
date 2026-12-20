@@ -7,7 +7,6 @@ import pytest
 
 from lib.edit_timeline import EditTimelineError, EditTimelineService, RevisionAuthor
 from lib.edit_timeline.operations import TimelineOperationAdapter
-from lib.project.project_manager import ProjectManager
 
 type InstallMedia = Callable[[str, float], None]
 
@@ -36,13 +35,14 @@ async def test_batch_applies_as_one_revision_and_reports_only_affected_clips(ser
         operations=_ops(
             {"op": "set_volume", "clip": "c1", "volume": 0.5},
             {"op": "move", "clip": "c3", "after": None},
+            {"op": "set_reason", "clip": "c3", "reason": "先交代环境"},
         ),
         author=AGENT,
     )
 
-    assert (result.revision, result.base_revision) == (2, 1)
+    assert (result.revision, result.base_revision, result.concurrent_revisions) == (2, 1, ())
     assert [(clip.id, clip.start) for clip in result.clips] == [("c3", 0.0), ("c1", 0.5)]
-    assert result.clips[1].source_volume == 0.5
+    assert (result.clips[1].source_volume, result.clips[0].reason) == (0.5, "先交代环境")
     assert result.duration == 3.0
 
     readout = await service.read("demo", timeline_id)
@@ -68,7 +68,6 @@ async def _edit(service: EditTimelineService, timeline_id: str, base_revision: i
     ("operation", "clip_id", "field", "allowed"),
     [
         ({"op": "set_volume", "clip": "c2", "volume": 1.5}, "c2", "source_volume", "0–1"),
-        ({"op": "split", "clip": "c2", "source_at": 1.45}, "c2", "source_at", "0.1 ≤ source_at ≤ 1.4"),
         ({"op": "set_hold", "clip": "c2", "hold": 12}, "c2", "hold", "0–10.0"),
         ({"op": "set_hold", "clip": "c2", "hold": 1e308}, "c2", "hold", "0–10.0"),
         (
@@ -122,27 +121,71 @@ async def test_one_invalid_operation_rejects_the_whole_batch_and_locates_it(
     assert (readout.revision, readout.clips[0].source_volume) == (1, 1.0)
 
 
-async def test_missing_duration_uses_speech_or_requires_the_author_before_assembly(
-    pm: ProjectManager, service: EditTimelineService
+@pytest.mark.usefixtures("three_clips")
+async def test_stale_base_still_applies_when_its_clips_were_untouched(service: EditTimelineService) -> None:
+    timeline_id = await _create(service)
+    await _edit(service, timeline_id, 1, {"op": "set_volume", "clip": "c3", "volume": 0.4})
+
+    result = await _edit(service, timeline_id, 1, {"op": "set_hold", "clip": "c1", "hold": 0.5})
+
+    assert (result.revision, result.base_revision) == (3, 1)
+    assert [(item.number, item.author) for item in result.concurrent_revisions] == [(2, AGENT)]
+    assert "已有他人写入修订 2" in result.message
+    readout = await service.read("demo", timeline_id)
+    assert [(clip.source_volume, clip.hold) for clip in readout.clips] == [(1.0, 0.5), (0.3, 0.0), (0.4, 0.0)]
+
+
+@pytest.mark.usefixtures("three_clips")
+@pytest.mark.parametrize(
+    ("concurrent", "mine", "conflicting"),
+    [
+        ({"op": "set_volume", "clip": "c2", "volume": 0.4}, {"op": "set_hold", "clip": "c2", "hold": 1}, ["c2"]),
+        ({"op": "delete", "clip": "c2"}, {"op": "insert", "unit_id": "E1U3", "after": "c2"}, ["c2"]),
+        ({"op": "move", "clip": "c3", "after": None}, {"op": "set_reason", "clip": "c3", "reason": "收尾"}, ["c3"]),
+        (
+            {"op": "set_transition", "clip": "c1", "transition": {"type": "fade_black", "duration": 0.4}},
+            {"op": "insert", "unit_id": "E1U3", "after": "c1"},
+            ["c1"],
+        ),
+        (
+            {"op": "insert", "unit_id": "E1U1", "after": "c2"},
+            {"op": "set_transition", "clip": "c2", "transition": {"type": "dissolve", "duration": 0.2}},
+            ["c2"],
+        ),
+    ],
+)
+async def test_stale_base_is_rejected_with_the_conflicting_clips(
+    service: EditTimelineService, concurrent: dict[str, Any], mine: dict[str, Any], conflicting: list[str]
 ) -> None:
-    script = pm.load_script("demo", "episode_1.json")
-    for unit in script["video_units"]:
-        unit["duration_seconds"] = None
-    pm.save_script("demo", script, "episode_1.json")
-    with pytest.raises(EditTimelineError) as error:
-        await _create(service)
-    assert (error.value.code, error.value.params["unit_id"]) == ("duration_missing", "E1U3")
-    assert not await service.list_timelines("demo")
-    script["video_units"][2]["duration_seconds"] = 7
-    pm.save_script("demo", script, "episode_1.json")
-    timeline = await _create(service)
-    edited = await _edit(
-        service, timeline, 1, {"op": "set_trim", "clip": "c3", "trim": {"source_in": 2, "source_out": 6}}
+    timeline_id = await _create(service)
+    await _edit(
+        service,
+        timeline_id,
+        1,
+        {"op": "set_transition", "clip": "c1", "transition": {"type": "dissolve", "duration": 0.2}},
     )
-    assert (edited.clips[0].start, edited.duration) == (2, 6)
+    await _edit(service, timeline_id, 2, concurrent)
+
+    with pytest.raises(EditTimelineError) as excinfo:
+        await _edit(service, timeline_id, 2, mine)
+
+    assert excinfo.value.code == "revision_conflict"
+    assert excinfo.value.params["latest_revision"] == 3
+    assert excinfo.value.params["conflicting_clip_ids"] == conflicting
+    assert (await service.read("demo", timeline_id)).revision == 3
 
 
-async def test_replacement_preserves_cuts_and_reports_only_the_uncovered_range(
+@pytest.mark.usefixtures("three_clips")
+async def test_unknown_base_revision_is_rejected(service: EditTimelineService) -> None:
+    timeline_id = await _create(service)
+
+    with pytest.raises(EditTimelineError) as excinfo:
+        await _edit(service, timeline_id, 2, {"op": "set_volume", "clip": "c1", "volume": 0.5})
+
+    assert excinfo.value.code == "revision_not_found"
+
+
+async def test_trim_is_voided_after_the_current_video_version_changes(
     service: EditTimelineService, install_video: InstallMedia
 ) -> None:
     install_video("E1U1", 2.0)
@@ -163,13 +206,11 @@ async def test_replacement_preserves_cuts_and_reports_only_the_uncovered_range(
     install_video("E1U1", 3.0)
     readout = await service.read("demo", timeline_id)
 
-    assert readout.issues == ()
-    assert (readout.clips[0].trim, readout.duration) == (clip.trim, 3.25)
-    install_video("E1U1", 1.0)
-    short = await service.read("demo", timeline_id)
-    assert (short.revision, short.duration, short.clips[1].start) == (2, 3.25, 1.25)
-    [gap] = short.issues
-    assert (gap.code, gap.severity, gap.clip_ids, gap.params["missing"]) == ("video_short", "blocking", ("c1",), 0.5)
+    assert [(issue.code, issue.severity, issue.clip_ids) for issue in readout.issues] == [
+        ("trim_ignored", "info", ("c1",))
+    ]
+    assert readout.issues[0].params == {"basis_version": 1, "current_version": 2}
+    assert (readout.clips[0].duration, readout.duration) == (3.0, 5.0)
 
 
 async def test_clips_report_the_full_length_of_their_current_video(
@@ -223,6 +264,7 @@ async def test_transitions_must_fit_within_the_clips_they_straddle(service: Edit
             timeline_id,
             1,
             {"op": "set_transition", "clip": "c2", "transition": {"type": "dissolve", "duration": 1.2}},
+            {"op": "set_reason", "clip": "c1", "reason": "开场"},
         )
 
     assert excinfo.value.code == "operation_invalid"
@@ -243,7 +285,7 @@ async def test_inserted_clips_reuse_units_with_voice_defaults_and_keep_one_narra
         timeline_id,
         1,
         {"op": "insert", "unit_id": "E1U2", "after": "c3", "trim": {"source_in": 0.5, "source_out": 1.0}},
-        {"op": "insert", "unit_id": "E1U1", "after": None, "source_volume": 0.6},
+        {"op": "insert", "unit_id": "E1U1", "after": None, "source_volume": 0.6, "reason": "冷开场"},
         {"op": "delete", "clip": "c2"},
     )
 
@@ -279,6 +321,110 @@ async def test_cuts_whose_neighbours_change_fall_back_to_hard_cuts(service: Edit
     readout = await service.read("demo", timeline_id)
     assert [clip.id for clip in readout.clips] == ["c1", "c3", "c2"]
     assert all(clip.transition_to_next is None for clip in readout.clips)
+
+
+@pytest.mark.usefixtures("three_clips")
+async def test_stale_base_detects_changes_even_when_later_restored(service: EditTimelineService) -> None:
+    timeline_id = await _create(service)
+    await _edit(service, timeline_id, 1, {"op": "set_volume", "clip": "c1", "volume": 0.5})
+    await _edit(service, timeline_id, 2, {"op": "set_volume", "clip": "c1", "volume": 1.0})
+    with pytest.raises(EditTimelineError) as excinfo:
+        await _edit(service, timeline_id, 1, {"op": "set_hold", "clip": "c1", "hold": 0.5})
+    assert excinfo.value.params["latest_revision"] == 3
+    assert excinfo.value.params["conflicting_clip_ids"] == ["c1"]
+    assert (await service.read("demo", timeline_id)).revision == 3
+
+
+@pytest.mark.usefixtures("three_clips")
+@pytest.mark.parametrize("moved", ["c1", "c2"])
+async def test_adjacent_swap_conflicts_only_with_the_clip_actually_moved(
+    service: EditTimelineService, moved: str
+) -> None:
+    timeline_id = await _create(service)
+    await _edit(service, timeline_id, 1, {"op": "move", "clip": moved, "after": "c2" if moved == "c1" else None})
+    untouched = "c2" if moved == "c1" else "c1"
+    result = await _edit(service, timeline_id, 1, {"op": "set_hold", "clip": untouched, "hold": 0.5})
+    assert result.revision == 3
+    assert [revision.number for revision in result.concurrent_revisions] == [2]
+    with pytest.raises(EditTimelineError) as excinfo:
+        await _edit(service, timeline_id, 1, {"op": "set_reason", "clip": moved, "reason": "移过位置"})
+    assert excinfo.value.params["conflicting_clip_ids"] == [moved]
+    assert excinfo.value.params["latest_revision"] == 3
+
+
+@pytest.mark.usefixtures("three_clips")
+async def test_stale_move_cannot_erase_a_concurrently_added_transition(service: EditTimelineService) -> None:
+    timeline_id = await _create(service)
+    await _edit(
+        service,
+        timeline_id,
+        1,
+        {"op": "set_transition", "clip": "c1", "transition": {"type": "dissolve", "duration": 0.2}},
+    )
+    with pytest.raises(EditTimelineError) as excinfo:
+        await _edit(service, timeline_id, 1, {"op": "move", "clip": "c2", "after": "c3"})
+    assert excinfo.value.params["conflicting_clip_ids"] == ["c1"]
+    current = await service.read("demo", timeline_id)
+    assert current.revision == 2
+    assert current.clips[0].transition_to_next is not None
+
+
+@pytest.mark.usefixtures("three_clips")
+@pytest.mark.parametrize("moved", ["c1", "c2"])
+async def test_adjacent_swap_rejects_an_edit_of_the_actual_move_target(
+    service: EditTimelineService, moved: str
+) -> None:
+    timeline_id = await _create(service)
+    await _edit(service, timeline_id, 1, {"op": "move", "clip": moved, "after": "c2" if moved == "c1" else None})
+    with pytest.raises(EditTimelineError) as excinfo:
+        await _edit(service, timeline_id, 1, {"op": "set_hold", "clip": moved, "hold": 0.5})
+    assert excinfo.value.code == "revision_conflict"
+    assert excinfo.value.params["conflicting_clip_ids"] == [moved]
+    assert (await service.read("demo", timeline_id)).revision == 2
+
+
+@pytest.mark.usefixtures("three_clips")
+async def test_stale_delete_cannot_clear_a_new_clips_transition(service: EditTimelineService) -> None:
+    timeline_id = await _create(service)
+    await _edit(
+        service,
+        timeline_id,
+        1,
+        {"op": "insert", "unit_id": "E1U1", "after": "c1", "transition_to_next": {"type": "dissolve", "duration": 0.2}},
+    )
+    with pytest.raises(EditTimelineError) as excinfo:
+        await _edit(service, timeline_id, 1, {"op": "delete", "clip": "c2"})
+    assert excinfo.value.params["latest_revision"] == 2
+    assert excinfo.value.params["conflicting_clip_ids"] == ["c4"]
+    current = await service.read("demo", timeline_id)
+    assert current.revision == 2
+    assert current.clips[1].transition_to_next is not None
+
+
+@pytest.mark.usefixtures("three_clips")
+@pytest.mark.parametrize(
+    "concurrent",
+    [
+        {"op": "insert", "unit_id": "E1U3", "after": "c2"},
+        {"op": "delete", "clip": "c2"},
+        {"op": "move", "clip": "c3", "after": "c1"},
+    ],
+)
+async def test_stale_unrelated_edit_survives_multiple_structural_revisions(
+    service: EditTimelineService, concurrent: dict[str, Any]
+) -> None:
+    timeline_id = await _create(service)
+    await _edit(service, timeline_id, 1, concurrent)
+    await _edit(service, timeline_id, 2, {"op": "set_reason", "clip": "c3", "reason": "环境镜头"})
+    before = await service.read("demo", timeline_id)
+    result = await _edit(service, timeline_id, 1, {"op": "set_hold", "clip": "c1", "hold": 0.5})
+    assert result.revision == 4
+    assert [revision.number for revision in result.concurrent_revisions] == [2, 3]
+    assert "2, 3" in result.message
+    current = await service.read("demo", timeline_id)
+    assert [clip.id for clip in current.clips] == [clip.id for clip in before.clips]
+    assert current.duration == before.duration + 0.5
+    assert next(clip for clip in current.clips if clip.id == "c3").reason == "环境镜头"
 
 
 @pytest.mark.usefixtures("three_clips")
@@ -318,6 +464,42 @@ async def test_transition_resets_follow_each_operation_and_can_be_set_afterwards
 
 
 @pytest.mark.usefixtures("three_clips")
+@pytest.mark.parametrize(
+    "operation",
+    [
+        {"op": "move", "clip": "c1", "after": None},
+        {"op": "set_volume", "clip": "c1", "volume": 1.0},
+        {"op": "set_trim", "clip": "c1", "trim": None},
+    ],
+)
+async def test_idempotent_operations_do_not_create_false_conflicts(
+    service: EditTimelineService, operation: dict[str, Any]
+) -> None:
+    timeline_id = await _create(service)
+    await _edit(service, timeline_id, 1, operation)
+    result = await _edit(service, timeline_id, 1, {"op": "set_reason", "clip": "c1", "reason": "开场"})
+    assert result.revision == 3
+    assert result.clips[0].reason == "开场"
+    assert [revision.number for revision in result.concurrent_revisions] == [2]
+
+
+@pytest.mark.usefixtures("three_clips")
+async def test_changes_restored_within_a_single_batch_still_conflict(service: EditTimelineService) -> None:
+    timeline_id = await _create(service)
+    await _edit(
+        service,
+        timeline_id,
+        1,
+        {"op": "set_volume", "clip": "c1", "volume": 0.5},
+        {"op": "set_volume", "clip": "c1", "volume": 1.0},
+    )
+    with pytest.raises(EditTimelineError) as excinfo:
+        await _edit(service, timeline_id, 1, {"op": "set_hold", "clip": "c1", "hold": 0.5})
+    assert excinfo.value.params["conflicting_clip_ids"] == ["c1"]
+    assert (await service.read("demo", timeline_id)).revision == 2
+
+
+@pytest.mark.usefixtures("three_clips")
 async def test_trim_out_point_one_millisecond_past_the_end_snaps_to_the_video_end(
     service: EditTimelineService,
 ) -> None:
@@ -339,27 +521,68 @@ async def test_trim_out_point_one_millisecond_past_the_end_snaps_to_the_video_en
 
 
 @pytest.mark.usefixtures("three_clips")
-async def test_split_keeps_the_original_range_audio_and_outgoing_cut(service: EditTimelineService) -> None:
-    timeline = await _create(service)
+async def test_a_moved_cut_is_reported_as_a_conflict_before_the_new_neighbour_is_validated(
+    service: EditTimelineService,
+) -> None:
+    timeline_id = await _create(service)
+    await _edit(service, timeline_id, 1, {"op": "insert", "unit_id": "E1U3", "after": "c1"})
+
+    with pytest.raises(EditTimelineError) as excinfo:
+        await _edit(
+            service,
+            timeline_id,
+            1,
+            {"op": "set_transition", "clip": "c1", "transition": {"type": "dissolve", "duration": 1.2}},
+        )
+
+    assert excinfo.value.code == "revision_conflict"
+    assert excinfo.value.params["conflicting_clip_ids"] == ["c1"]
+
+
+@pytest.mark.usefixtures("three_clips")
+async def test_stale_transition_is_checked_against_the_latest_neighbour_lengths(service: EditTimelineService) -> None:
+    timeline_id = await _create(service)
+    await _edit(
+        service, timeline_id, 1, {"op": "set_trim", "clip": "c2", "trim": {"source_in": 0.5, "source_out": 0.75}}
+    )
+    await _edit(
+        service, timeline_id, 2, {"op": "set_trim", "clip": "c2", "trim": {"source_in": 0.0, "source_out": 1.5}}
+    )
+
     result = await _edit(
         service,
-        timeline,
-        1,
-        {"op": "set_trim", "clip": "c2", "trim": {"source_in": 0.2, "source_out": 1.2}},
-        {"op": "set_volume", "clip": "c2", "volume": 0.4},
-        {"op": "set_hold", "clip": "c2", "hold": 0.5},
-        {"op": "set_transition", "clip": "c2", "transition": {"type": "dissolve", "duration": 0.2}},
-        {"op": "split", "clip": "c2", "source_at": 0.6},
+        timeline_id,
+        2,
+        {"op": "set_transition", "clip": "c1", "transition": {"type": "dissolve", "duration": 0.8}},
     )
-    assert result.duration == 3
-    left, right = result.clips
-    assert left.trim
-    assert right.trim
-    assert (left.id, left.trim.source_in, left.trim.source_out, left.hold) == ("c2", 0.2, 0.6, 0)
-    assert (right.id, right.trim.source_in, right.trim.source_out, right.hold) == ("c4", 0.6, 1.2, 0.5)
-    assert left.transition_to_next is None
-    assert right.transition_to_next
-    assert right.transition_to_next.type == "dissolve"
-    assert left.carries_narration
-    assert not right.carries_narration
-    assert left.source_volume == right.source_volume == 0.4
+    assert result.revision == 4
+    current = await service.read("demo", timeline_id)
+    assert current.clips[0].transition_to_next is not None
+
+
+async def test_only_current_videos_and_restore_omitted_clip(
+    service: EditTimelineService, install_video: InstallMedia
+) -> None:
+    with pytest.raises(EditTimelineError) as failure:
+        await service.create_from_script("demo", episode=1, name="test", author=CREATOR, available_only=True)
+    assert failure.value.code == "no_current_video"
+    install_video("E1U2", 1.5)
+    current = await service.create_from_script("demo", episode=1, name="test", author=CREATOR, available_only=True)
+    assert [c.unit_id for c in current.clips] == ["E1U2"]
+    original = await service.create_from_script("demo", episode=1, name="original", author=CREATOR)
+    assert len(original.clips) == 3
+
+
+async def test_create_independent_cut_from_selection(service: EditTimelineService, install_video: InstallMedia) -> None:
+    install_video("E1U1", 1)
+    install_video("E1U3", 2)
+    original = await service.create_from_script("demo", episode=1, name="A", author=CREATOR, available_only=True)
+    for unavailable in [(), ("E1U1", "E1U2"), ("E1U1", "other"), ("E1U3", "E1U3")]:
+        with pytest.raises(EditTimelineError, match="尚无可用视频"):
+            await service.create_from_script("demo", episode=1, name="B", author=CREATOR, unit_ids=unavailable)
+    solo = await service.create_from_script("demo", episode=1, name="B", author=CREATOR, unit_ids=("E1U3",))
+    assert solo.timeline.id != original.timeline.id
+    assert [c.unit_id for c in solo.clips] == ["E1U3"]
+    assert [c.unit_id for c in original.clips] == ["E1U1", "E1U3"]
+    paired = await service.create_from_script("demo", episode=1, name="C", author=CREATOR, unit_ids=("E1U3", "E1U1"))
+    assert [c.unit_id for c in paired.clips] == ["E1U1", "E1U3"]

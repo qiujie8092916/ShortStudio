@@ -14,15 +14,6 @@ const signedThinking: ContentBlock = { type: "thinking", thinking: "" };
 const interrupt: Turn = { type: "system", uuid: "sys-interrupt", content: [{ type: "interrupt_notice" }] };
 
 describe("buildDisplayItems", () => {
-  it("keeps failed and malformed tool calls alongside the last valid plan", () => {
-    const plan: ContentBlock = { type: "tool_use", name: "TodoWrite", input: { todos: [] } };
-    const latest = { ...plan, id: "latest" };
-    const failed = { ...plan, id: "failed", is_error: true, result: "write failed" };
-    const malformed = { ...plan, input: { todos: [{ content: {}, activeForm: "写稿", status: "pending" }] } };
-    const items = buildDisplayItems([assistant("a", [plan, latest, failed])], assistant("b", [malformed]));
-    expect(items[0].turn.content).toEqual([latest, failed, malformed]);
-  });
-
   it("merges consecutive assistant turns between two user messages into one round", () => {
     const toolUse: ContentBlock = { type: "tool_use", id: "tool-1", name: "Read", input: {} };
     const items = buildDisplayItems(

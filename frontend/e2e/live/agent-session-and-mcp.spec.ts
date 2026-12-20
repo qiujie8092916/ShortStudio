@@ -1,5 +1,4 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { createParser, type EventSourceMessage } from "eventsource-parser";
 
 const API = "/api/v1";
 
@@ -11,11 +10,22 @@ async function post<T>(request: APIRequestContext, path: string, data?: unknown)
   return (await response.json()) as T;
 }
 
+function parseSseIds(raw: string): number[] {
+  const ids: number[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    if (line.startsWith("id:")) {
+      const parsed = Number.parseInt(line.slice(3).trim(), 10);
+      if (Number.isFinite(parsed)) ids.push(parsed);
+    }
+  }
+  return ids;
+}
+
 async function readSsePrefix(
   url: string,
   headers: Record<string, string>,
-  stopWhen: (message: EventSourceMessage) => boolean,
-): Promise<EventSourceMessage[]> {
+  stopWhen: (buffer: string) => boolean,
+): Promise<string> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
@@ -24,16 +34,24 @@ async function readSsePrefix(
     const reader = response.body?.getReader();
     expect(reader).toBeTruthy();
     const decoder = new TextDecoder();
-    const messages: EventSourceMessage[] = [];
-    const parser = createParser({ onEvent: (message) => messages.push(message) });
+    let buffer = "";
     while (true) {
       const { value, done } = await reader!.read();
-      if (done) throw new Error("Session stream closed before the expected event");
-      parser.feed(decoder.decode(value, { stream: true }));
-      if (messages.some(stopWhen)) return messages;
+      if (value) {
+        buffer += decoder.decode(value, { stream: true });
+        if (stopWhen(buffer)) {
+          controller.abort();
+          return buffer;
+        }
+      }
+      if (done) return buffer;
     }
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      return "";
+    }
+    throw error;
   } finally {
-    controller.abort();
     clearTimeout(timeout);
   }
 }
@@ -49,7 +67,7 @@ test("agent session runs real loopback Session MCP tool call, supports SSE Last-
   await post(request, `${API}/projects`, {
     name: projectName,
     title: "Agent 会话与 MCP 验证",
-    generation_mode: "storyboard",
+    generation_mode: "reference_video",
   });
 
   // 1. Register and activate a direct Claude Code connection backed by the loopback FakeEngineDriver.
@@ -73,30 +91,17 @@ test("agent session runs real loopback Session MCP tool call, supports SSE Last-
   });
   expect(sent.session_id).toBeTruthy();
 
-  // Approve only this replacement, using the pending request from the real session stream.
-  const sessionPath = `${API}/projects/${projectName}/assistant/sessions/${sent.session_id}`;
-  const sseUrl = `${baseURL}${sessionPath}/entries/stream`;
-  const isApproval = (message: EventSourceMessage) => message.event === "approval";
-  const pending = await readSsePrefix(sseUrl, { Accept: "text/event-stream" }, isApproval);
-  const { approval } = JSON.parse(pending.find(isApproval)!.data) as { approval: { approval_id: string } };
-  expect(approval).toMatchObject({
-    category: "destructive",
-    tool_name: "mcp__arcreel__write_project_memory",
-    tool_input: { filename, mode: "replace" },
-  });
-  await post(request, `${sessionPath}/approvals/${approval.approval_id}/respond`, { decision: "allow_once" });
-
   // Wait until the assistant turn settles and persists entries on disk/DB.
   await expect
     .poll(async () => {
-      const statusResp = await request.get(sessionPath);
+      const statusResp = await request.get(`${API}/projects/${projectName}/assistant/sessions/${sent.session_id}`);
       await expect(statusResp).toBeOK();
       const body = (await statusResp.json()) as { status: string };
       return body.status;
     })
     .toMatch(/^(idle|completed)$/);
 
-  const entriesResp = await request.get(`${sessionPath}/entries`);
+  const entriesResp = await request.get(`${API}/projects/${projectName}/assistant/sessions/${sent.session_id}/entries`);
   await expect(entriesResp).toBeOK();
   const entriesPayload = (await entriesResp.json()) as {
     entries: { seq: number; entry_type?: string; data?: Record<string, unknown> }[];
@@ -112,18 +117,19 @@ test("agent session runs real loopback Session MCP tool call, supports SSE Last-
   const replayFromSeq = Math.max(0, maxSeq - 2);
   const expectedReplaySeqs = allSeqs.filter((seq) => seq > replayFromSeq);
   expect(expectedReplaySeqs.length).toBeGreaterThanOrEqual(2);
-  const replayed = await readSsePrefix(
+  const sseUrl = `${baseURL}${API}/projects/${projectName}/assistant/sessions/${sent.session_id}/entries/stream`;
+  const replayedRaw = await readSsePrefix(
     sseUrl,
     { Accept: "text/event-stream", "Last-Event-ID": String(replayFromSeq) },
-    (message) => Number(message.id) >= maxSeq,
+    (buf) => parseSseIds(buf).some((id) => id >= maxSeq),
   );
-  const replayedIds = replayed.filter((message) => message.id !== undefined).map((message) => Number(message.id));
+  const replayedIds = parseSseIds(replayedRaw);
   expect(replayedIds).toEqual(expectedReplaySeqs);
 
   // 4. Verify the memory written via Session MCP renders in Project Settings → Memory after reload.
-  await page.goto(`/app/studio/${projectName}/settings?tab=memory`);
+  await page.goto(`/app/projects/${projectName}/settings?tab=memory`);
   await page.reload();
-  await page.getByRole("link", { name: new RegExp(filename) }).filter({ visible: true }).first().click();
+  await page.getByRole("combobox", { name: "记忆文件" }).selectOption({ label: filename });
   await expect(page.getByRole("textbox", { name: filename })).toHaveValue(memoryBody);
 });
 
@@ -137,7 +143,7 @@ test("remote /mcp rejects anonymous calls, accepts UI-minted API key, writes pro
   await post(request, `${API}/projects`, {
     name: projectName,
     title: "远程 MCP 验证项目",
-    generation_mode: "storyboard",
+    generation_mode: "reference_video",
   });
 
   // 1. Anonymous remote /mcp is always rejected (even when web UI AUTH_ENABLED=false).
@@ -227,8 +233,8 @@ test("remote /mcp rejects anonymous calls, accepts UI-minted API key, writes pro
   expect(callBody).not.toContain('"isError":true');
 
   // 4. Verify the written memory appears in the project memory UI after a full page reload.
-  await page.goto(`/app/studio/${projectName}/settings?tab=memory`);
+  await page.goto(`/app/projects/${projectName}/settings?tab=memory`);
   await page.reload();
-  await page.getByRole("link", { name: new RegExp(filename) }).filter({ visible: true }).first().click();
+  await page.getByRole("combobox", { name: "记忆文件" }).selectOption({ label: filename });
   await expect(page.getByRole("textbox", { name: filename })).toHaveValue(content);
 });

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TFunction } from "i18next";
 import i18n from "@/i18n";
 import type { ProjectData, TaskItem } from "@/types";
-import { buildTaskTarget, describeTaskFailure } from "@/utils/tasks/task-target";
+import { buildTaskFailureTarget, describeTaskFailure } from "@/utils/tasks/task-target";
 
 function makeTask(overrides: Partial<TaskItem>): TaskItem {
   return {
@@ -47,24 +47,92 @@ const SCRIPTS = {
 const describeFailure = (tf: TFunction, task: TaskItem, data: ProjectData | null = null) =>
   describeTaskFailure(tf, task, data, SCRIPTS);
 
-describe("buildTaskTarget", () => {
-  it.each(["character", "scene", "prop", "product"])("keeps the %s identity for generation and edits", (type) => {
-    for (const task_type of [type, "image_edit"]) {
-      const task = makeTask({ task_type, resource_type: type, resource_id: "Hero" });
-      expect(buildTaskTarget(task, null)).toEqual({ kind: "asset", asset_type: type, asset_id: "Hero" });
-    }
+describe("buildTaskFailureTarget", () => {
+  it("maps character/scene/prop to asset routes", () => {
+    expect(buildTaskFailureTarget(makeTask({ task_type: "character", resource_id: "Hero" }), null)).toEqual({
+      type: "character",
+      id: "Hero",
+      route: "/characters",
+      highlight_style: "flash",
+    });
+    expect(buildTaskFailureTarget(makeTask({ task_type: "scene", resource_id: "Hall" }), null)?.route).toBe("/scenes");
+    expect(buildTaskFailureTarget(makeTask({ task_type: "prop", resource_id: "Sword" }), null)?.route).toBe("/props");
   });
 
-  it("prefers the task's original episode and shot even when the file binding has changed", () => {
-    const task = makeTask({ task_type: "reference_video", episode: 3, item_id: "E3U7", position: 2 });
-    expect(buildTaskTarget(task, projectData)).toEqual({ kind: "shot", episode_id: 3, shot_id: "E3U7" });
+  it("maps storyboard/video to the episode segment via script_file", () => {
+    const target = buildTaskFailureTarget(
+      makeTask({ task_type: "video", resource_id: "E2S03", script_file: "ep2.json" }),
+      projectData,
+    );
+    expect(target).toEqual({ type: "segment", id: "E2S03", route: "/episodes/2", highlight_style: "flash" });
   });
 
-  it("resolves legacy file bindings without guessing a missing episode", () => {
-    const task = makeTask({ task_type: "image_edit", resource_type: "storyboard", script_file: "scripts/ep1.json" });
-    expect(buildTaskTarget(task, projectData)).toEqual({ kind: "shot", episode_id: 1, shot_id: "E1S01" });
-    expect(buildTaskTarget(task, null)).toBeNull();
-    expect(buildTaskTarget(makeTask({ task_type: "grid" }), projectData)).toEqual({ kind: "episode", episode_id: 1 });
+  it("normalizes scripts/ prefix on either side when matching episode", () => {
+    const target = buildTaskFailureTarget(
+      makeTask({ task_type: "storyboard", script_file: "scripts/ep1.json" }),
+      projectData,
+    );
+    expect(target?.route).toBe("/episodes/1");
+  });
+
+  it("maps grid to the episode (navigate-only, no highlight)", () => {
+    const target = buildTaskFailureTarget(
+      makeTask({ task_type: "grid", resource_id: "grid-abc", script_file: "ep1.json" }),
+      projectData,
+    );
+    expect(target).toEqual({ type: "grid", id: "grid-abc", route: "/episodes/1" });
+  });
+
+  it("maps reference_video to the episode reference unit", () => {
+    const target = buildTaskFailureTarget(
+      makeTask({ task_type: "reference_video", resource_id: "E1U1", script_file: "ep1.json" }),
+      projectData,
+    );
+    expect(target).toEqual({ type: "reference_unit", id: "E1U1", route: "/episodes/1" });
+  });
+
+  it("returns null when the episode cannot be resolved from script_file", () => {
+    expect(buildTaskFailureTarget(makeTask({ script_file: "unknown.json" }), projectData)).toBeNull();
+    expect(buildTaskFailureTarget(makeTask({ script_file: null }), projectData)).toBeNull();
+    expect(buildTaskFailureTarget(makeTask({ task_type: "storyboard" }), null)).toBeNull();
+  });
+
+  it("dispatches image_edit to the resource_type's own route", () => {
+    expect(
+      buildTaskFailureTarget(
+        makeTask({ task_type: "image_edit", resource_type: "character", resource_id: "Hero" }),
+        null,
+      ),
+    ).toEqual({ type: "character", id: "Hero", route: "/characters", highlight_style: "flash" });
+
+    const storyboardTarget = buildTaskFailureTarget(
+      makeTask({
+        task_type: "image_edit",
+        resource_type: "storyboard",
+        resource_id: "E1S01",
+        script_file: "ep1.json",
+      }),
+      projectData,
+    );
+    expect(storyboardTarget).toEqual({
+      type: "segment",
+      id: "E1S01",
+      route: "/episodes/1",
+      highlight_style: "flash",
+    });
+  });
+
+  it("routes product tasks and product image edits to the products page", () => {
+    const expected = { type: "product", id: "Bag", route: "/products", highlight_style: "flash" };
+    expect(buildTaskFailureTarget(makeTask({ task_type: "product", resource_id: "Bag" }), null)).toEqual(
+      expected,
+    );
+    expect(
+      buildTaskFailureTarget(
+        makeTask({ task_type: "image_edit", resource_type: "product", resource_id: "Bag" }),
+        null,
+      ),
+    ).toEqual(expected);
   });
 });
 

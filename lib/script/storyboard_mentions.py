@@ -1,7 +1,7 @@
 """分镜画面描述里 ``@[登记名]`` 的绑定检查。
 
 分镜条目的参考图由引用字段（``characters_in_*`` / ``scenes`` / ``props`` / ``products_in_shot``）
-决定，正文 ``image_prompt`` 里的 ``@[名称]`` 只指认、不派生参考图：一个 mention 要换成
+决定，正文 ``image_prompt.scene`` 里的 ``@[名称]`` 只指认、不派生参考图：一个 mention 要换成
 「图N」，它既须登记为资产，又须写进该条目的引用字段。两者缺一时，渲染层按裸名发送，本模块
 把这类 mention 收成 locale-neutral 的 ``{"key", "params"}`` 警告，供写剧本的工具随回执返回。
 """
@@ -23,6 +23,8 @@ _REFERENCE_LIST_FIELDS: tuple[str, ...] = tuple(
 
 def _scene_text(item: dict[str, Any]) -> str | None:
     image_prompt = item.get("image_prompt")
+    if isinstance(image_prompt, dict):
+        image_prompt = image_prompt.get("scene")
     return image_prompt if isinstance(image_prompt, str) else None
 
 
@@ -72,7 +74,7 @@ def render_storyboard_mention_warnings(
 ) -> list[str]:
     """把 :func:`storyboard_mention_warnings` 的条目按 ``translate`` 逐条渲染成回执文本行。
 
-    正式脚本更新工具 ``patch_episode_script`` 使用这一份
+    写剧本的两个工具边界（``generate_episode_script`` / ``patch_episode_script``）共用这一份
     渲染，文案只登记在 i18n key 表里。
     """
     return [translate(str(warning["key"]), **warning["params"]) for warning in warnings]

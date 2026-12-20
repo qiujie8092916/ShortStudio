@@ -2,26 +2,30 @@ import { useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { LucideIcon } from "lucide-react";
-import { FileText, Images, Scissors, SlidersHorizontal, Users, Zap } from "lucide-react";
+import { AudioLines, Clapperboard, Film, Grid2x2, Images, Scissors, Users, Zap } from "lucide-react";
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent } from "@/components/ui/popover";
 import { useAssistantStore } from "@/stores/assistant-store";
 import type { SkillInfo } from "@/types";
 
 const ICON_MAP: Record<string, LucideIcon> = {
-  "file-text": FileText,
-  users: Users,
+  clapperboard: Clapperboard,
   images: Images,
+  "grid-2x2": Grid2x2,
+  film: Film,
+  users: Users,
   scissors: Scissors,
-  "sliders-horizontal": SlidersHorizontal,
+  "audio-lines": AudioLines,
 };
 
 const CREATOR_SKILL_ORDER: readonly string[] = [
-  "generate-script",
+  "video-workflow",
   "generate-assets",
   "generate-storyboard",
+  "generate-grid",
+  "generate-video",
+  "generate-narration-audio",
   "edit-video",
-  "manage-project",
 ];
 
 const DEVELOPER_LAST_SKILLS = new Set(["adapt-custom-endpoint"]);
@@ -106,6 +110,7 @@ export function SlashCommandMenu({
   const [list, setList] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (!open || !list) {
+      // react-doctor-disable-next-line react-doctor/no-prop-callback-in-effect -- 回传的是 cmdk 自己生成的 DOM id（外部系统），本组件没有可提升的 state，只能在 DOM 落定后读出并通知输入框
       onIdsChange(undefined, undefined);
       return;
     }

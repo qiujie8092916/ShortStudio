@@ -6,8 +6,6 @@ from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
 
-from lib.project.project_change_hints import project_change_source
-from lib.project.project_manager import ProjectManager
 from lib.script.source_loader import (
     CorruptFileError,
     FileSizeExceededError,
@@ -15,8 +13,7 @@ from lib.script.source_loader import (
     SourceLoader,
     UnsupportedFormatError,
 )
-from server.http.i18n import DisplayNamesCatalog, Translator
-from server.services.project.source_import import generate_initial_overview
+from server.http.i18n import Translator
 
 SourceLoaderError = UnsupportedFormatError | FileSizeExceededError | SourceDecodeError | CorruptFileError
 
@@ -57,12 +54,7 @@ def extract_uploaded_source_text(file: UploadFile, _t: Translator) -> str:
     except (UnsupportedFormatError, FileSizeExceededError, SourceDecodeError, CorruptFileError) as exc:
         raise source_loader_http_error(exc, _t) from exc
     finally:
-        tmp_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)  # hard-delete: temp -- 上传临时文件
 
 
 __all__ = ["extract_uploaded_source_text", "source_loader_http_error"]
-
-
-async def initial_overview(manager: ProjectManager, name: str, _t: Translator, names: DisplayNamesCatalog) -> dict:
-    with project_change_source("webui"):
-        return await generate_initial_overview(manager, name, _t, names)

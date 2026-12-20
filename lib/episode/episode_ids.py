@@ -1,4 +1,4 @@
-"""集 ID 与播出顺序（ADR 0004）。
+"""集 ID 与播出顺序（ADR 0096）。
 
 整数集号是一集的内部集 ID：贯穿路径、条目 ID（``E3S01``）、产物清单与任务记录，只分配、不复用。
 分集账本 ``episodes[]`` 的数组顺序就是播出顺序；创作者以标题与播出位置认集。
@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from lib.episode.source_text import parse_positive_episode_num
+from lib.episode.episode_ledger import parse_positive_episode_num
 from lib.project.asset_types import ASSET_SPECS
 from lib.project.resource_paths import CHARACTER_DERIVATIVE_RESOURCE_TYPE
 

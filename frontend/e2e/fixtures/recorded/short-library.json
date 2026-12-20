@@ -1,0 +1,90 @@
+{
+  "method": "GET",
+  "path": "/api/v1/shorts/library/index?project=",
+  "status": 200,
+  "body": {
+    "items": [
+      {
+        "id": "favorite-00000000-0000-4000-8000-000000000005",
+        "kind": "prop",
+        "details": {
+          "name": "青铜罗盘",
+          "description": "巴掌大的罗盘，指针总是指向茶馆。",
+          "photos": [],
+          "profile": {
+            "voice": ""
+          },
+          "file": ""
+        },
+        "scope": "",
+        "origin": "@favorite",
+        "members": {},
+        "revision": 0,
+        "archived": false,
+        "version": "0000000000000000000000000000000000000000000000000000000000000001",
+        "works": []
+      },
+      {
+        "id": "favorite-00000000-0000-4000-8000-000000000006",
+        "kind": "scene",
+        "details": {
+          "name": "旧城茶馆",
+          "description": "临街的两层木楼，一楼摆着八张方桌。",
+          "photos": [],
+          "profile": {
+            "voice": ""
+          },
+          "file": ""
+        },
+        "scope": "",
+        "origin": "@favorite",
+        "members": {},
+        "revision": 0,
+        "archived": false,
+        "version": "0000000000000000000000000000000000000000000000000000000000000002",
+        "works": []
+      },
+      {
+        "id": "favorite-00000000-0000-4000-8000-000000000001",
+        "kind": "character",
+        "details": {
+          "name": "陈默",
+          "description": "沉默寡言的修表匠，左手腕上有一道旧疤。",
+          "photos": [],
+          "profile": {
+            "voice": ""
+          },
+          "file": ""
+        },
+        "scope": "",
+        "origin": "@favorite",
+        "members": {},
+        "revision": 0,
+        "archived": false,
+        "version": "0000000000000000000000000000000000000000000000000000000000000003",
+        "works": []
+      },
+      {
+        "id": "favorite-00000000-0000-4000-8000-000000000002",
+        "kind": "character",
+        "details": {
+          "name": "林夕",
+          "description": "二十出头的旧城茶馆老板娘，短发，常穿靛蓝布衫。",
+          "photos": [],
+          "profile": {
+            "voice": ""
+          },
+          "file": ""
+        },
+        "scope": "",
+        "origin": "@favorite",
+        "members": {},
+        "revision": 0,
+        "archived": false,
+        "version": "0000000000000000000000000000000000000000000000000000000000000004",
+        "works": []
+      }
+    ],
+    "unavailable": []
+  }
+}

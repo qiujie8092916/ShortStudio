@@ -53,3 +53,9 @@ def test_fades_longer_than_an_uncut_clip_shrink_in_proportion() -> None:
 
 def test_a_clip_starting_at_or_after_the_end_is_silent() -> None:
     assert _rows(10, _clip("b1", 10, 0, 3)) == []
+
+
+def test_millisecond_rounding_preserves_selected_fades():
+    clip = _clip("b1", 0, 0, 1.042, fade_in_us=200_000, fade_out_us=300_000)
+    assert _rows(1.041667, clip) == [("b1", 0, 0, 1_041_667, 200_000, 300_000, False)]
+    assert _rows(1.04, clip)[0][-1] is True

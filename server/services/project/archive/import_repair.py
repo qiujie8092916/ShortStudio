@@ -17,7 +17,7 @@ from lib.agent.profile_manifest import refresh_relocated_skill_projections
 from lib.artifacts.rendered_artifact import RENDERS_DIRNAME
 from lib.artifacts.sqlite_history import ResourceBatch, SQLiteHistory
 from lib.artifacts.version_manager import VersionManager
-from lib.episode.source_text import parse_positive_episode_num
+from lib.episode.episode_ledger import parse_positive_episode_num
 from lib.infra.content_digest import sha256_file
 from lib.infra.json_io import load_json
 from lib.infra.path_safety import PathTraversalError, safe_join, try_safe_join
@@ -60,8 +60,8 @@ from lib.project.resource_paths import (
     resource_of_path,
     resource_relative_path,
 )
+from lib.script.reference_video.draft_validation import dialogue_speakers
 from lib.script.reference_video.duration_migration import migrate_unit_durations
-from lib.script.reference_video.script_text import dialogue_speakers
 from lib.script.reference_video.text_parser import extract_mentions
 from lib.script.script_skeleton import SKELETONS, resolve_declared_kind, resolve_kind_items
 from server.services.project.archive.models import (
@@ -1833,7 +1833,7 @@ class ProjectArchiveImportRepairer:
             yield prepared_dir
         finally:
             if prepared_dir.exists():
-                shutil.rmtree(prepared_dir, ignore_errors=True)
+                shutil.rmtree(prepared_dir, ignore_errors=True)  # hard-delete: temp -- 导入暂存目录
 
     @staticmethod
     def _install_prepared_project(prepared_dir: Path, target_dir: Path) -> None:
@@ -1863,6 +1863,7 @@ class ProjectArchiveImportRepairer:
                 if target_dir.exists():
                     discarded_dir = target_dir.with_name(f".import-discard-{target_dir.name}-{secrets.token_hex(4)}")
                     target_dir.rename(discarded_dir)
+                    # hard-delete: rollback -- 交换失败时移除新装的导入
                     shutil.rmtree(discarded_dir, ignore_errors=True)
                 deleted_dir.rename(target_dir)
             raise

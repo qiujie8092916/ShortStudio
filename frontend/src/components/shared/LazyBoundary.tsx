@@ -7,11 +7,11 @@ import { LoadingState } from "@/components/shared/LoadingState";
 
 type LazyBoundaryVariant = "screen" | "pane" | "none";
 
-export function LazyBoundary({ variant, children, fallback }: { variant: LazyBoundaryVariant; children: ReactNode; fallback?: ReactNode }) {
+export function LazyBoundary({ variant, children }: { variant: LazyBoundaryVariant; children: ReactNode }) {
   const [location] = useLocation();
   return (
     <LoadErrorBoundary variant={variant} resetKey={location}>
-      <Suspense fallback={fallback ?? (variant === "none" ? null : <LoadingState variant={variant} />)}>{children}</Suspense>
+      <Suspense fallback={variant === "none" ? null : <LoadingState variant={variant} />}>{children}</Suspense>
     </LoadErrorBoundary>
   );
 }

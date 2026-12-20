@@ -146,7 +146,7 @@ def _write_acp_stub(path: Path) -> Path:
                         },
                     }
                 )
-            elif method == "session/set_mode" and (mode, params["modeId"]) in (("reject_approval_mode", "approval-required"), ("reject_auto", "auto")):
+            elif method == "session/set_mode" and mode == "reject_approval_mode" and params["modeId"] == "approval-required":
                 send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "Mode unavailable"}})
             elif method == "session/set_mode" or method == "session/set_model":
                 send({"jsonrpc": "2.0", "id": req_id, "result": {}})
@@ -410,7 +410,7 @@ async def test_acp_full_lifecycle_streaming_approval_question_interrupt_and_resu
         assert handle.capabilities.supports_native_fork is False
 
         receipt = await handle.send_message("TRIGGER_APPROVAL TRIGGER_QUESTION hello", message_uuid="u-1")
-        assert receipt.accepted_by_engine is False
+        assert receipt.accepted_by_engine is True
         frames = await _collect_until_idle(handle)
 
         assert any(f.get("type") == "stream_event" for f in frames)
@@ -524,7 +524,7 @@ async def test_review_permission_requests_allow_only_read_operations_once(tmp_pa
 
     async def on_approval(req: ApprovalRequest) -> ApprovalResolution:
         approvals.append(req)
-        return ApprovalResolution(decision="allow_session")
+        return ApprovalResolution(decision="allow_always")
 
     spec = _make_spec(
         tmp_path,
@@ -663,7 +663,7 @@ async def test_required_acp_mode_failure_refuses_hot_switch(tmp_path: Path, fail
     finally:
         await handle.close()
     state = json.loads(state_file.read_text(encoding="utf-8"))
-    assert state["permission_outcomes"] == [{"outcome": "selected", "optionId": "opt-allow_once"}]
+    assert state["permission_outcomes"] == [{"outcome": "selected", "optionId": "opt-allow_always"}]
 
 
 async def test_acp_tightening_to_an_unexposed_mode_fails_and_keeps_previous_mode(tmp_path: Path) -> None:
@@ -753,6 +753,8 @@ async def test_acp_launch_strips_reserved_arguments(
     expected.extend(["--literal", "two words"])
     if state_dir:
         expected.extend(["--gemini-dir", state_dir])
+    if role != "review" and permission_mode == "full-access":
+        expected.append("--dangerously-skip-permissions")
     assert argv == [*expected, "--", "positional"]
 
 
@@ -934,24 +936,3 @@ async def test_antigravity_shared_acp_oauth_managed_lease_and_process_per_sessio
     assert leases.active_count("acp") == 0
     assert not v1_path.exists()
     assert v2_path.is_file()
-
-
-@pytest.mark.parametrize("reject_auto", [False, True])
-async def test_acp_uses_nearest_stricter_available_mode(tmp_path, reject_auto):
-    stub = _write_acp_stub(tmp_path / "bin" / "acp_stub.py")
-    state = tmp_path / "state.json"
-    spec = _make_spec(
-        tmp_path, stub, state_file=state, permission_mode="auto", stub_mode="reject_auto" if reject_auto else "full"
-    )
-    spec.env_overrides["ACP_STUB_MODES"] = json.dumps(
-        ["default", "acceptEdits", "yolo"] + (["auto"] if reject_auto else [])
-    )
-    handle = await AcpEngineDriver().open_session(spec)
-    try:
-        await handle.start()
-        assert handle.capabilities.resolve_permission_mode("auto") == "auto-accept-edits"
-        assert [
-            m["params"]["modeId"] for m in json.loads(state.read_text())["methods"] if m["method"] == "session/set_mode"
-        ][-1] == "acceptEdits"
-    finally:
-        await handle.close()

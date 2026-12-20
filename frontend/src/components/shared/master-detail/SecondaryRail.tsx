@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { cn } from "cn";
 
 import { TruncatedText } from "@/components/shared/TruncatedText";
@@ -37,48 +37,51 @@ export function SecondaryRail({ label, groups, activeId, replace }: SecondaryRai
   const tab = chosenTab ?? selectedGroup?.id ?? groups[0]?.id;
 
   return (
-    <nav
-      aria-label={label}
-      className="relative w-14 shrink-0 overflow-y-auto border-r border-border @5xl/page:w-66"
-    >
-      <div className="hidden px-3 py-4 @5xl/page:block">
-        {groups.length > 1 ? (
-          <Tabs value={tab} onValueChange={(value: string) => setChosenTab(value)}>
-            <TabsList className="w-full">
+    <>
+      <SecondaryPicker label={label} groups={groups} activeId={activeId} replace={replace} />
+      <nav
+        aria-label={label}
+        className="relative w-14 shrink-0 overflow-y-auto border-r border-border @5xl/page:w-66"
+      >
+        <div className="hidden px-3 py-4 @5xl/page:block">
+          {groups.length > 1 ? (
+            <Tabs value={tab} onValueChange={(value: string) => setChosenTab(value)}>
+              <TabsList className="w-full">
+                {groups.map((group) => (
+                  <TabsTrigger key={group.id} value={group.id}>
+                    {group.label}
+                    <span className="tabular-nums">{group.items.length}</span>
+                  </TabsTrigger>
+                ))}
+              </TabsList>
               {groups.map((group) => (
-                <TabsTrigger key={group.id} value={group.id}>
-                  {group.label}
-                  <span className="tabular-nums">{group.items.length}</span>
-                </TabsTrigger>
+                <TabsContent key={group.id} value={group.id}>
+                  <SecondaryRailList group={group} activeId={activeId} replace={replace} />
+                </TabsContent>
               ))}
-            </TabsList>
-            {groups.map((group) => (
-              <TabsContent key={group.id} value={group.id}>
-                <SecondaryRailList group={group} activeId={activeId} replace={replace} />
-              </TabsContent>
-            ))}
-          </Tabs>
-        ) : (
-          groups[0] && <SecondaryRailList group={groups[0]} activeId={activeId} replace={replace} />
-        )}
-      </div>
+            </Tabs>
+          ) : (
+            groups[0] && <SecondaryRailList group={groups[0]} activeId={activeId} replace={replace} />
+          )}
+        </div>
 
-      <div className="flex flex-col gap-3 px-2 py-3 @5xl/page:hidden">
-        {groups.map((group, index) => (
-          <ul
-            key={group.id}
-            aria-label={group.label}
-            className={cn("flex flex-col items-center gap-1", index > 0 && "border-t border-border pt-3")}
-          >
-            {[...group.items, ...(group.action ? [group.action] : [])].map((item) => (
-              <li key={item.id}>
-                <CompactItem item={item} active={item.id === activeId} replace={replace} />
-              </li>
-            ))}
-          </ul>
-        ))}
-      </div>
-    </nav>
+        <div className="flex flex-col gap-3 px-2 py-3 @5xl/page:hidden">
+          {groups.map((group, index) => (
+            <ul
+              key={group.id}
+              aria-label={group.label}
+              className={cn("flex flex-col items-center gap-1", index > 0 && "border-t border-border pt-3")}
+            >
+              {[...group.items, ...(group.action ? [group.action] : [])].map((item) => (
+                <li key={item.id}>
+                  <CompactItem item={item} active={item.id === activeId} replace={replace} />
+                </li>
+              ))}
+            </ul>
+          ))}
+        </div>
+      </nav>
+    </>
   );
 }
 
@@ -128,7 +131,15 @@ export function SecondaryRailList({
   );
 }
 
-function CompactItem({ item, active, replace }: { item: SecondaryRailItem; active: boolean; replace?: boolean }) {
+function CompactItem({
+  item,
+  active,
+  replace,
+}: {
+  item: SecondaryRailItem;
+  active: boolean;
+  replace?: boolean;
+}) {
   return (
     <Tooltip>
       <TooltipTrigger
@@ -139,7 +150,9 @@ function CompactItem({ item, active, replace }: { item: SecondaryRailItem; activ
             aria-current={active ? "page" : undefined}
             className={cn(
               "flex size-10 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-              active ? "bg-primary/15 text-foreground" : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+              active
+                ? "bg-primary/15 text-foreground"
+                : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
             )}
           />
         }
@@ -157,5 +170,33 @@ function CompactItem({ item, active, replace }: { item: SecondaryRailItem; activ
         </span>
       </TooltipContent>
     </Tooltip>
+  );
+}
+
+export function SecondaryPicker({ label, groups, activeId, replace }: SecondaryRailProps) {
+  const [, navigate] = useLocation();
+  return (
+    <select
+      aria-label={label}
+      className="st-secondary-picker"
+      value={activeId ?? ""}
+      onChange={(e) => {
+        const item = groups
+          .flatMap((group) => (group.action ? [...group.items, group.action] : group.items))
+          .find((entry) => entry.id === e.target.value);
+        if (item) navigate(item.href, { replace });
+      }}
+    >
+      {!activeId && <option value="">{label}</option>}
+      {groups.map((group) => (
+        <optgroup key={group.id} label={group.label}>
+          {[...group.items, ...(group.action ? [group.action] : [])].map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.label}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
   );
 }

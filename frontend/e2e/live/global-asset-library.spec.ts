@@ -22,7 +22,7 @@ test("global asset library CRUD persists across reload, applies to a project, an
   await post(request, `${API}/projects`, {
     name: targetProject,
     title: targetTitle,
-    generation_mode: "storyboard",
+    generation_mode: "reference_video",
   });
 
   // 1. Create a global character asset with a real PNG sheet.
@@ -39,46 +39,44 @@ test("global asset library CRUD persists across reload, applies to a project, an
   await expect(createdResp).toBeOK();
   const { asset } = (await createdResp.json()) as { asset: { id: string } };
 
-  // 2. Open /app/assets, edit description via detail sheet, save, and verify reload readback.
+  // Global catalog entries can be linked to works and archived without removing local assets.
   await page.goto("/app/assets");
-  await page.getByRole("button", { name: assetName, exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: assetName });
-  await expect(sheet).toBeVisible();
-  await sheet.getByRole("button", { name: "编辑" }).click();
-
+  const shared = "共享书店掌柜";
+  await page.getByRole("button", { name: "添加角色" }).click();
+  const sheet = page.getByRole("dialog");
+  await sheet.getByLabel("名称").fill(shared);
+  await sheet.getByLabel("导入多张图片").setInputFiles({ name: "portrait.png", mimeType: "image/png", buffer: readFileSync(PNG) });
+  await expect(sheet.getByLabel("图片 1 部位")).toBeVisible();
+  await sheet.getByRole("button", { name: "保存档案" }).click();
+  const entry = page.getByRole("button", { name: "查看档案 " + shared });
+  await entry.click();
   const updatedDescription = "更新后的角色设定：旧书店掌柜，戴圆框眼镜，随身带着青铜书签。";
   await sheet.getByLabel("描述").fill(updatedDescription);
-  const saveReply = page.waitForResponse(
-    (resp) => resp.request().method() === "PATCH" && new URL(resp.url()).pathname === `${API}/assets/${asset.id}`,
-  );
-  await sheet.getByRole("button", { name: "保存" }).click();
-  expect((await saveReply).ok()).toBe(true);
-
+  await sheet.getByRole("button", { name: "保存档案" }).click();
+  await expect(sheet).toBeHidden();
   await page.reload();
-  await page.getByRole("button", { name: assetName, exact: true }).click();
-  await expect(page.getByRole("dialog", { name: assetName }).getByText(updatedDescription)).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: assetName })).toBeHidden();
-
-  // 3. Apply the updated global asset to the real target project via UI dialog.
-  await page.getByRole("button", { name: `「${assetName}」的更多操作` }).click();
-  await page.getByRole("menuitem", { name: "应用到项目…" }).click();
-  const applyDialog = page.getByRole("dialog", { name: `把「${assetName}」应用到项目` });
-  await applyDialog.getByRole("combobox", { name: "目标项目" }).click();
-  await page.getByRole("option", { name: targetTitle }).click();
-  const applyReply = page.waitForResponse(
-    (resp) => resp.request().method() === "POST" && new URL(resp.url()).pathname === `${API}/assets/apply-to-project`,
-  );
-  await applyDialog.getByRole("button", { name: "应用", exact: true }).click();
-  expect((await applyReply).ok()).toBe(true);
-  await expect(applyDialog).toBeHidden();
-
-  // Verify applied character and sheet persisted in the target project across reload.
-  await page.goto(`/app/studio/${targetProject}/assets`);
-  await expect(page.getByRole("button", { name: assetName, exact: true })).toBeVisible();
+  await expect(page.getByText(updatedDescription, { exact: true })).toBeVisible();
+  await page.goto(`/app/shorts/${targetProject}/characters`);
+  const card = entry.locator("..");
+  await card.getByRole("button", { name: /关联并使用|关联到作品/ }).click();
+  await expect(card.getByText(targetTitle, { exact: true })).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("button", { name: assetName, exact: true })).toBeVisible();
+  await expect(card.getByText(targetTitle, { exact: true })).toBeVisible();
+  await page.goto("/app/assets");
+  page.once("dialog", d => d.accept());
+  await page.getByRole("button", { name: "归档 " + shared }).click();
+  await expect(entry).toHaveCount(0);
+  await page.reload();
+  await page.getByRole("radio", { name: "归档", exact: true }).locator("..").click();
+  await expect(entry).toBeVisible();
 
+  // Independent library copies retain their bytes even after the source is deleted.
+  await expect(await request.patch(`${API}/assets/${asset.id}`, { data: { description: updatedDescription } })).toBeOK();
+  expect(await post(request, `${API}/assets/apply-to-project`, { asset_ids: [asset.id], target_project: targetProject, conflict_policy: "overwrite" })).toMatchObject({ succeeded: [{ id: asset.id, name: assetName }], failed: [] });
+  await page.goto(`/app/shorts/${targetProject}/characters`);
+  await page.reload();
+  await page.getByRole("button", { name: "作品高级工具" }).click();
+  for (const name of [shared, assetName]) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
   const projectResp = await request.get(`${API}/projects/${targetProject}`);
   await expect(projectResp).toBeOK();
   expect(await projectResp.json()).toMatchObject({
@@ -92,19 +90,8 @@ test("global asset library CRUD persists across reload, applies to a project, an
     },
   });
 
-  // 4. Delete the global asset from /app/assets and confirm reload removes it while project copy stays intact.
-  await page.goto("/app/assets");
-  await page.getByRole("button", { name: `「${assetName}」的更多操作` }).click();
-  await page.getByRole("menuitem", { name: "删除" }).click();
-  const deleteDialog = page.getByRole("alertdialog", { name: `删除角色「${assetName}」？` });
-  const deleteReply = page.waitForResponse(
-    (resp) => resp.request().method() === "DELETE" && new URL(resp.url()).pathname === `${API}/assets/${asset.id}`,
-  );
-  await deleteDialog.getByRole("button", { name: "删除", exact: true }).click();
-  expect((await deleteReply).ok()).toBe(true);
-
-  await page.reload();
-  await expect(page.getByRole("button", { name: assetName, exact: true })).toHaveCount(0);
+  await expect(await request.delete(`${API}/assets/${asset.id}`)).toBeOK();
+  expect((await request.get(`${API}/assets/${asset.id}`)).status()).toBe(404);
 
   const projectAfterDelete = await request.get(`${API}/projects/${targetProject}`);
   await expect(projectAfterDelete).toBeOK();

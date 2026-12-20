@@ -10,7 +10,7 @@ from httpx2 import ASGITransport, AsyncClient
 
 from lib.artifacts.version_manager import VersionManager
 from lib.edit_timeline import EditTimelineService, RevisionAuthor
-from lib.edit_timeline.operations import SetVolume
+from lib.edit_timeline.operations import SetReason
 from lib.generation.generation_queue import GenerationQueue, get_generation_queue
 from lib.project.project_manager import ProjectManager
 from server.http.auth import create_download_token
@@ -73,8 +73,8 @@ async def test_submit_queues_an_export_and_the_registered_draft_downloads_for_th
         "demo",
         timeline_id,
         base_revision=1,
-        summary="降低原声音量",
-        operations=[SetVolume(op="set_volume", clip="c1", volume=0.6)],
+        summary="补充理由",
+        operations=[SetReason(op="set_reason", clip="c1", reason="保留开场")],
         author=RevisionAuthor(kind="arcreel_agent"),
     )
     conflicting = await draft_client.post(url)
@@ -83,13 +83,9 @@ async def test_submit_queues_an_export_and_the_registered_draft_downloads_for_th
 
     assert submitted.status_code == 202
     assert submitted.json()["artifact_path"] == f"renders/episode_1/{timeline_id}/jianying_draft.without_narration.zip"
-    assert submitted.json()["generation_batch"]["members"][0]["receipt"] == "submitted"
-    for repeated in (again,):
-        assert repeated.json()["task_id"] == submitted.json()["task_id"]
-        assert repeated.json()["generation_batch"]["members"][0]["receipt"] == "existing"
-    conflict = conflicting.json()["generation_batch"]["members"][0]
-    assert conflict["receipt"] == "conflict"
-    assert conflict["problem"]["params"]["task_id"] == submitted.json()["task_id"]
+    assert again.json() == {**submitted.json(), "deduped": True}
+    assert conflicting.status_code == 409
+    assert submitted.json()["task_id"] in conflicting.json()["detail"]
     assert (before.json()["status"], before.json()["version"]) == ("missing", None)
     assert not_exported.status_code == 404
 
@@ -104,20 +100,6 @@ async def test_submit_queues_an_export_and_the_registered_draft_downloads_for_th
     with zipfile.ZipFile(BytesIO(downloaded.content)) as archive:
         assert "01_第一集_完整版/draft_info.json" in archive.namelist()
     assert other_project.status_code == 403
-
-    await TimelineJianyingDraftService(timeline_project).render(
-        "demo", timeline_id, narration="without_narration", revision=1
-    )
-    options = {"draft_path": "/Drafts", "narration": "without_narration", "jianying_version": "5"}
-    for version, expected in ((1, 404), (2, 200)):
-        grant = await draft_client.post(
-            f"/api/v1/projects/demo/edit-timelines/{timeline_id}/download/token",
-            json={"kind": "jianying_draft", **options, "version": version},
-        )
-        params = {**options, "version": version, "download_token": grant.json()["download_token"]}
-        for changed in ({"draft_path": "/Other"}, {"jianying_version": "6"}, {"narration": "with_narration"}):
-            assert (await draft_client.get(download, params={**params, **changed})).status_code == 403
-        assert (await draft_client.get(download, params=params)).status_code == expected
 
 
 async def test_submit_refusals_answer_before_anything_is_queued(

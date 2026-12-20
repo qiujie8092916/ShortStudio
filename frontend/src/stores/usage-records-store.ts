@@ -13,12 +13,7 @@ import type {
 
 export type UsageTimeRange = "7d" | "30d" | "90d" | "all";
 
-export type UsageStatusFilter =
-  | "all"
-  | "pending"
-  | "success"
-  | "failed"
-  | "cancelled";
+export type UsageStatusFilter = "all" | "pending" | "success" | "failed" | "cancelled";
 
 export interface UsageRecordsFilters {
   view: UsageView;
@@ -56,13 +51,7 @@ const RANGE_DAYS: Record<Exclude<UsageTimeRange, "all">, number> = {
 
 const MEDIA_TYPES: readonly CallType[] = ["image", "video", "text", "audio"];
 
-const STATUS_FILTERS: readonly UsageStatusFilter[] = [
-  "all",
-  "pending",
-  "success",
-  "failed",
-  "cancelled",
-];
+const STATUS_FILTERS: readonly UsageStatusFilter[] = ["all", "pending", "success", "failed", "cancelled"];
 
 const QUERY_PREFIX = "u_";
 
@@ -85,16 +74,11 @@ export function parseUsageFilters(search: string): UsageRecordsFilters {
     model: get("model"),
     mediaType: MEDIA_TYPES.find((type) => type === mediaType) ?? null,
     segment: get("segment"),
-    status:
-      STATUS_FILTERS.find((value) => value === status) ??
-      DEFAULT_USAGE_FILTERS.status,
+    status: STATUS_FILTERS.find((value) => value === status) ?? DEFAULT_USAGE_FILTERS.status,
   };
 }
 
-export function writeUsageFilters(
-  params: URLSearchParams,
-  filters: UsageRecordsFilters,
-): URLSearchParams {
+export function writeUsageFilters(params: URLSearchParams, filters: UsageRecordsFilters): URLSearchParams {
   const set = (key: string, value: string | null) => {
     if (value === null) params.delete(`${QUERY_PREFIX}${key}`);
     else params.set(`${QUERY_PREFIX}${key}`, value);
@@ -106,10 +90,7 @@ export function writeUsageFilters(
   set("model", filters.model);
   set("media", filters.mediaType);
   set("segment", filters.segment);
-  set(
-    "status",
-    filters.status === DEFAULT_USAGE_FILTERS.status ? null : filters.status,
-  );
+  set("status", filters.status === DEFAULT_USAGE_FILTERS.status ? null : filters.status);
   return params;
 }
 
@@ -153,7 +134,12 @@ function sharedDimensions(filters: UsageRecordsFilters): string {
   ].join("|");
 }
 
+type UsageMode = "combined" | "stats" | "records";
+
 interface UsageRecordsState {
+  mode: UsageMode;
+  usdCny?: number;
+  sort?: string;
   filters: UsageRecordsFilters;
 
   summary: UsageSummary | null;
@@ -178,7 +164,7 @@ interface UsageRecordsState {
 
   applyFilters: (
     filters: UsageRecordsFilters,
-    options?: { refetchSummary?: boolean },
+    options?: { refetchSummary?: boolean; mode?: UsageMode; usdCny?: number; sort?: string },
   ) => Promise<void>;
   refresh: () => Promise<void>;
   refreshSummary: () => Promise<void>;
@@ -189,6 +175,7 @@ interface UsageRecordsState {
 }
 
 const INITIAL = {
+  mode: "combined" as const,
   filters: DEFAULT_USAGE_FILTERS,
   summary: null,
   summaryLoading: false,
@@ -271,20 +258,36 @@ type PageTarget =
   | (PageSlot & { view: "agent"; query: UsageSessionsQuery });
 
 export const useUsageRecordsStore = create<UsageRecordsState>((set, get) => {
-  const recordQuery = (filters: UsageRecordsFilters, cursor: string | null, since: string | undefined): UsageRecordsQuery => ({
+  const recordQuery = (
+    filters: UsageRecordsFilters,
+    cursor: string | null,
+    since: string | undefined,
+  ): UsageRecordsQuery => ({
     projectName: filters.project ?? undefined,
     providers: filters.provider ? [filters.provider] : undefined,
     models: filters.model ? [filters.model] : undefined,
     mediaTypes: filters.mediaType ? [filters.mediaType] : undefined,
     segmentIds: filters.segment ? [filters.segment] : undefined,
-    statuses: statusesFor(filters.status),
+    sort: get().sort,
+    usdCny: get().usdCny,
+    includeTaskPending: get().mode === "records" || undefined,
+    statuses:
+      get().mode === "records" && filters.status === "all"
+        ? ["success", "failed", "cancelled", "pending"]
+        : statusesFor(filters.status),
     since,
     limit: USAGE_PAGE_SIZE,
     cursor: cursor ?? undefined,
     view: viewParam(filters),
   });
 
-  const sessionQuery = (filters: UsageRecordsFilters, cursor: string | null, since: string | undefined): UsageSessionsQuery => ({
+  const sessionQuery = (
+    filters: UsageRecordsFilters,
+    cursor: string | null,
+    since: string | undefined,
+  ): UsageSessionsQuery => ({
+    sort: get().sort,
+    usdCny: get().usdCny,
     projectName: filters.project ?? undefined,
     providers: filters.provider ? [filters.provider] : undefined,
     models: filters.model ? [filters.model] : undefined,
@@ -307,6 +310,7 @@ export const useUsageRecordsStore = create<UsageRecordsState>((set, get) => {
   const scheduleSummary = createRefreshCoordinator(runSummary);
   const fetchSummary = (filters: UsageRecordsFilters, since = rangeSince(filters.range, new Date())) => {
     const query: UsageSummaryQuery = {
+      usdCny: get().usdCny,
       projectName: filters.project ?? undefined,
       provider: filters.provider ?? undefined,
       model: filters.model ?? undefined,
@@ -400,34 +404,43 @@ export const useUsageRecordsStore = create<UsageRecordsState>((set, get) => {
 
     applyFilters: async (filters, options = {}) => {
       const previous = get().filters;
-      const summaryStale = sharedDimensions(previous) !== sharedDimensions(filters);
+      const mode = options.mode ?? "combined";
+      const changed = get().mode !== mode || previous.view !== filters.view;
+      const summaryStale =
+        get().usdCny !== options.usdCny || sharedDimensions(previous) !== sharedDimensions(filters);
       const first = get().summary === null && !get().summaryLoading;
       set({
-        filters, pageIndex: 0, cursors: [null], nextCursor: null,
-        ...(previous.view !== filters.view ? { records: [], sessions: [], total: 0, pendingRecords: [] } : {}),
+        mode,
+        usdCny: options.usdCny,
+        sort: options.sort || undefined,
+        filters,
+        pageIndex: 0,
+        cursors: [null],
+        nextCursor: null,
+        ...(changed ? { records: [], sessions: [], total: 0, pendingRecords: [] } : {}),
       });
       await Promise.all([
-        summaryStale || first || options.refetchSummary
-          ? fetchSummary(filters)
-          : Promise.resolve(),
-        fetchPage(filters, null, 0, [null]),
-        filters.view === "agent" ? Promise.resolve() : fetchPending(filters),
+        summaryStale || first || options.refetchSummary ? fetchSummary(filters) : Promise.resolve(),
+        mode !== "stats" && fetchPage(filters, null, 0, [null]),
+        mode === "combined" && filters.view !== "agent" && fetchPending(filters),
       ]);
     },
 
     refresh: async () => {
-      const { filters, cursors, pageIndex } = get();
+      const { filters, cursors, pageIndex, mode } = get();
+      if (mode === "stats") return fetchSummary(filters);
       const since = rangeSince(filters.range, new Date());
       const target = pendingPage?.target;
-      const refreshPage = target === undefined
-        ? fetchPage(filters, cursors[pageIndex] ?? null, pageIndex, cursors, since)
-        : target.query.since === since
-          ? requestPage(target)
-          : fetchPage(filters, null, 0, [null], since);
+      const refreshPage =
+        target === undefined
+          ? fetchPage(filters, cursors[pageIndex] ?? null, pageIndex, cursors, since)
+          : target.query.since === since
+            ? requestPage(target)
+            : fetchPage(filters, null, 0, [null], since);
       await Promise.all([
         fetchSummary(filters, since),
         refreshPage,
-        filters.view === "agent" ? Promise.resolve() : fetchPending(filters),
+        mode === "combined" && filters.view !== "agent" && fetchPending(filters),
       ]);
     },
 
@@ -436,7 +449,7 @@ export const useUsageRecordsStore = create<UsageRecordsState>((set, get) => {
     },
 
     refreshPending: async () => {
-      if (get().filters.view === "agent") return;
+      if (get().mode !== "combined" || get().filters.view === "agent") return;
       await fetchPending(get().filters);
     },
 

@@ -56,7 +56,10 @@ def _seed_shot_project(tmp_path) -> ProjectManager:
                     "characters_in_segment": [],
                     "scenes": [],
                     "props": [],
-                    "image_prompt": "A quiet room",
+                    "image_prompt": {
+                        "scene": "A quiet room",
+                        "composition": {"shot_type": "Medium Shot", "lighting": "soft", "ambiance": "calm"},
+                    },
                     "generated_assets": {
                         "storyboard_image": None,
                         "video_clip": None,

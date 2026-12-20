@@ -23,9 +23,9 @@ from lib.edit_timeline import EditTimelineService, RevisionAuthor
 from lib.edit_timeline.model import EditTimelineContent, TimelineRevision
 from lib.edit_timeline.operations import (
     InsertBgm,
+    SetReason,
     SetTransition,
     SetTrim,
-    SetVolume,
     TransitionSpec,
     TrimSpec,
 )
@@ -33,11 +33,10 @@ from lib.edit_timeline.store import EditTimelineStore
 from lib.final_cut.basis import FinalCutVariant, final_cut_key
 from lib.final_cut.errors import FinalCutError
 from lib.final_cut.ffmpeg_render import render_plan_to_file
-from lib.final_cut.render_plan import OutputProfile, plan_render
+from lib.final_cut.render_plan import OutputProfile, RenderClip, plan_render
 from lib.final_cut.service import FinalCutService
 from lib.infra.ffmpeg import ffmpeg_executable
 from lib.infra.media_probe import probe_media
-from lib.jianying_draft.placement import PlacedClip
 from lib.project.project_manager import ProjectManager
 from lib.project.resource_paths import resource_relative_path
 from tests.factories import install_current_video, make_test_clip
@@ -109,7 +108,7 @@ def _append_revision(render_project: ProjectManager, timeline_id: str, edit: dic
         content=EditTimelineContent.model_validate({"clips": clips, "bgm": ()}),
     )
     with store.locked_episode(document.episode):
-        store.write(document.model_copy(update={"latest": revision}))
+        store.write(document.model_copy(update={"revisions": (*document.revisions, revision)}))
     return revision.number
 
 
@@ -129,15 +128,15 @@ def _status(render_project: ProjectManager, timeline_id: str, artifact_path: str
 async def test_ffmpeg_reports_an_overlong_output_name_as_a_render_path_error(tmp_path: Path) -> None:
     source = tmp_path / "input.mp4"
     make_test_clip(source, size="32x32", fps=5, seconds=1, tone=False)
-    clip = PlacedClip(
+    clip = RenderClip(
         clip_id="c1",
         unit_id="E1U1",
-        video_path=str(source),
-        start_us=0,
+        video_path=source,
         source_in_us=0,
         source_duration_us=1_000_000,
         hold_us=0,
-        volume=0,
+        source_volume=1,
+        has_audio=False,
         transition_to_next=None,
         media_duration_us=1_000_000,
     )
@@ -229,8 +228,8 @@ async def test_an_edit_while_rendering_makes_the_final_cut_stale_on_arrival(rend
                 "demo",
                 timeline_id,
                 base_revision=1,
-                summary="降低原声音量",
-                operations=[SetVolume(op="set_volume", clip="c1", volume=0.6)],
+                summary="补充理由",
+                operations=[SetReason(op="set_reason", clip="c1", reason="保留开场")],
                 author=CREATOR,
             )
             edited.set()

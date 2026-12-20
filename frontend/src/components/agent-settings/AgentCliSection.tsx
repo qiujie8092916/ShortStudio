@@ -1,3 +1,5 @@
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { TerminalSquare } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
@@ -5,6 +7,7 @@ import {
   FolderCog,
   Loader2,
   RefreshCw,
+  RotateCw,
   Terminal,
   XCircle,
 } from "lucide-react";
@@ -45,6 +48,8 @@ function sourceBadgeKey(source: CliResolutionSource): string {
 
 function channelBadgeKey(channel: CliInstallChannel): string {
   switch (channel) {
+    case "managed":
+      return "agent_cli_channel_managed";
     case "native_updater":
       return "agent_cli_channel_native";
     case "homebrew":
@@ -67,7 +72,7 @@ function CliJobProgress({
 }: {
   job: CliJobStatus;
   onJob: (latest: CliJobStatus) => void;
-  reload: () => Promise<boolean | undefined>;
+  reload: () => Promise<void>;
 }) {
   const { t } = useTranslation(["dashboard", "common"]);
   const jobActive = job.status === "queued" || job.status === "running";
@@ -85,11 +90,14 @@ function CliJobProgress({
         if (signal.aborted) return;
         onJob(latest);
         if (latest.status === "completed" || latest.status === "failed") {
-          if (await reload() && latest.status === "completed") {
+          if (latest.status === "completed") {
             useAppStore.getState().pushToast(
               t("dashboard:agent_cli_job_completed", { name: latest.engine_kind }), "success",
             );
+          } else if (latest.error) {
+            useAppStore.getState().pushToast(latest.error, "error");
           }
+          await reload();
           return;
         }
       } catch (err) {
@@ -112,7 +120,7 @@ function CliJobProgress({
       <div className="flex items-center justify-between text-xs">
         <span className="text-muted-foreground">
           {jobActive
-            ? t(`dashboard:agent_stage_${job.stage}`, { defaultValue: t("common:loading") })
+            ? t("dashboard:agent_cli_job_running", { stage: job.stage })
             : t("dashboard:agent_cli_job_failed")}
         </span>
         <span className="tabular-nums text-muted-foreground">{job.progress_percent}%</span>
@@ -133,58 +141,67 @@ function CliJobProgress({
   );
 }
 
-export function AgentCliSection({ engineKind }: { engineKind: string }) {
+export function AgentCliSection() {
   const { t } = useTranslation(["dashboard", "common"]);
-  const [engine, setEngine] = useState<CliEngineStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [engines, setEngines] = useState<CliEngineStatus[]>([]);
+  const [loadingToken, setLoadingToken] = useState<number | null>(0);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyEngines, setBusyEngines] = useState<Set<string>>(new Set());
   const [pathTarget, setPathTarget] = useState<CliEngineStatus | null>(null);
   const [pathDraft, setPathDraft] = useState("");
   const [savingPath, setSavingPath] = useState(false);
 
+  const loadTokenRef = useRef(0);
   const loadController = useRef<AbortController | null>(null);
-  const reload = useCallback(async () => {
+  const loading = loadingToken !== null;
+
+  const loadStatuses = useCallback(async (showSpinner = false) => {
     loadController.current?.abort();
     const controller = new AbortController();
     loadController.current = controller;
-    const { signal } = controller;
-    return API.listAgentCliStatuses({ signal }).then(
-      ({ engines }) => {
-        if (signal.aborted) return;
-        setEngine(engines.find((item) => item.engine_kind === engineKind) ?? null);
-        setLoadError(null);
-        setLoading(false);
-        return true;
-      },
-      (err: unknown) => {
-        if (signal.aborted) return;
-        setLoadError(errMsg(err));
-        setLoading(false);
-        return false;
-      },
-    );
-  }, [engineKind]);
-
-  useEffect(() => {
-    void reload();
-    return () => loadController.current?.abort();
-  }, [reload]);
-
-  const applyJob = useCallback((job: CliJobStatus) => {
-    setEngine((prev) => prev?.engine_kind === job.engine_kind ? { ...prev, active_job: job } : prev);
+    const token = ++loadTokenRef.current;
+    setLoadingToken((current) => (showSpinner || current !== null ? token : null));
+    try {
+      const res = await API.listAgentCliStatuses({ signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setEngines(res.engines ?? []);
+      setLoadError(null);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setLoadError(errMsg(err));
+    } finally {
+      if (loadTokenRef.current === token) {
+        setLoadingToken((current) => (current === token || current === 0 ? null : current));
+      }
+    }
   }, []);
 
-  const runAction = async (action: "install" | "update") => {
-    setBusy(true);
+  useEffect(() => {
+    void loadStatuses(false);
+    return () => {
+      loadController.current?.abort();
+    };
+  }, [loadStatuses]);
+
+  const applyJob = useCallback((job: CliJobStatus) => {
+    setEngines((prev) => prev.map((item) =>
+      item.engine_kind === job.engine_kind ? { ...item, active_job: job } : item,
+    ));
+  }, []);
+
+  const runAction = async (engine: string, action: "install" | "update") => {
+    setBusyEngines((previous) => new Set(previous).add(engine));
     try {
-      const job = action === "install" ? await API.installAgentCli(engineKind) : await API.updateAgentCli(engineKind);
+      const job = action === "install" ? await API.installAgentCli(engine) : await API.updateAgentCli(engine);
       applyJob(job);
-      if (job.status === "completed" || job.status === "failed") await reload();
     } catch (err) {
       useAppStore.getState().pushToast(errMsg(err), "error");
     } finally {
-      setBusy(false);
+      setBusyEngines((previous) => {
+        const next = new Set(previous);
+        next.delete(engine);
+        return next;
+      });
     }
   };
 
@@ -198,7 +215,7 @@ export function AgentCliSection({ engineKind }: { engineKind: string }) {
     setSavingPath(true);
     try {
       const updated = await API.setAgentCliPath(pathTarget.engine_kind, pathDraft.trim() || null);
-      setEngine(updated);
+      setEngines((prev) => prev.map((item) => (item.engine_kind === updated.engine_kind ? updated : item)));
       setPathTarget(null);
       useAppStore.getState().pushToast(t("dashboard:agent_cli_path_saved"), "success");
       return true;
@@ -213,120 +230,152 @@ export function AgentCliSection({ engineKind }: { engineKind: string }) {
   const confirmLeave = useConfirmLeave();
   const closePath = () => setPathTarget(null);
   useLeaveGuard({
-    scope: "engine-path",
     dirty: pathTarget !== null && pathDraft.trim() !== (pathTarget.explicit_path ?? ""),
     saving: savingPath,
     save: handleSavePath,
     discard: closePath,
   });
 
-  const job = engine?.active_job;
-  const jobActive = job?.status === "queued" || job?.status === "running";
-  const actionBusy = loading || busy || jobActive;
-  const canControlledUpdate = engine?.installed &&
-    (engine.update_policy === "managed_verified" || engine.update_policy === "controlled_channel");
-
   return (
-    <section aria-labelledby="agent-cli-section-title" className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id="agent-cli-section-title" className="text-base font-medium">{t("dashboard:agent_cli_section_title")}</h3>
-        <Button variant="outline" size="sm" onClick={() => { setLoading(true); void reload(); }} disabled={actionBusy}>
+    <section aria-labelledby="agent-cli-section-title" className="st-panel flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <FormLabel icon={TerminalSquare} id="agent-cli-section-title" className="text-base font-medium">
+            {t("dashboard:agent_cli_section_title")}
+          </FormLabel>
+          <p className="text-sm text-muted-foreground">{t("dashboard:agent_cli_section_desc")}</p>
+        </div>
+        <Button variant="outline" size="sm" className="shrink-0" onClick={() => void loadStatuses(true)} disabled={loading}>
           <RefreshCw aria-hidden data-icon="inline-start" className={loading ? "animate-spin" : undefined} />
-          {t(loadError ? "common:retry" : "dashboard:agent_cli_refresh")}
+          {t("dashboard:agent_cli_refresh")}
         </Button>
       </div>
-      {loadError && <p role="alert" className="text-sm text-destructive">{t("dashboard:load_failed", { message: loadError })}</p>}
-      {engine && (
-        <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex min-w-0 flex-1 basis-60 flex-col gap-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <Terminal aria-hidden className="size-4 text-muted-foreground" />
-                <span className="font-medium">{engine.display_name}</span>
-                {engine.installed ? (
-                  <Badge variant="secondary">
-                    <CheckCircle2 aria-hidden />
-                    {t("dashboard:agent_cli_installed")}
-                  </Badge>
-                ) : (
-                  <Badge variant="outline">
-                    <XCircle aria-hidden />
-                    {t("dashboard:agent_cli_not_installed")}
-                  </Badge>
-                )}
-                {engine.installed && (
-                  <Badge variant="outline">{t(`dashboard:${sourceBadgeKey(engine.resolved_source)}`)}</Badge>
-                )}
-                {engine.installed && engine.install_channel !== "none" && engine.install_channel !== "managed" && (
-                  <Badge variant="outline">{t(`dashboard:${channelBadgeKey(engine.install_channel)}`)}</Badge>
-                )}
-                {engine.active_lease_count > 0 && (
-                  <Badge variant="outline">
-                    {t("dashboard:agent_cli_active_leases", { count: engine.active_lease_count })}
-                  </Badge>
-                )}
-              </div>
 
-              {engine.version && (
-                <p className="text-xs text-muted-foreground">
-                  {t("dashboard:agent_cli_version_label", { version: engine.version })}
-                </p>
-              )}
-
-              {engine.resolved_path ? (
-                <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                  <span className="shrink-0">{t("dashboard:agent_cli_path_label")}</span>
-                  <TruncatedText text={engine.resolved_path} className="min-w-0" />
-                </div>
-              ) : null}
-              {engine.node_available === false && <p className="text-xs text-warn">{t("dashboard:agent_node_missing")}</p>}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => openPathDialog(engine)} disabled={actionBusy}>
-                <FolderCog aria-hidden data-icon="inline-start" />
-                {t("dashboard:agent_cli_configure_path")}
-              </Button>
-              {engine.supports_managed_distribution && engine.resolved_source !== "managed" && (
-                <Button
-                  variant={engine.installed ? "outline" : "default"}
-                  size="sm"
-                  onClick={() => void runAction("install")}
-                  disabled={actionBusy}
-                >
-                  {actionBusy ? (
-                    <Loader2 aria-hidden data-icon="inline-start" className="animate-spin" />
-                  ) : (
-                    <Download aria-hidden data-icon="inline-start" />
-                  )}
-                  {t("dashboard:agent_cli_install_managed")}
-                </Button>
-              )}
-              {canControlledUpdate && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void runAction("update")}
-                  disabled={actionBusy}
-                >
-                  {actionBusy ? (
-                    <Loader2 aria-hidden data-icon="inline-start" className="animate-spin" />
-                  ) : (
-                    <RefreshCw aria-hidden data-icon="inline-start" />
-                  )}
-                  {t("dashboard:agent_cli_update")}
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {job && (jobActive || job.status === "failed") && (
-            <CliJobProgress job={job} onJob={applyJob} reload={reload} />
-          )}
+      {loadError && (
+        <div className="flex flex-col items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
+          <p role="alert" className="text-sm text-destructive">
+            {t("dashboard:load_failed", { message: loadError })}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void loadStatuses(true)}>
+            <RotateCw aria-hidden data-icon="inline-start" />
+            {t("common:retry")}
+          </Button>
         </div>
       )}
 
-      <Dialog open={pathTarget !== null} onOpenChange={(open) => !open && !savingPath && confirmLeave(closePath, { scope: "engine-path" })}>
+      {loading && engines.length === 0 ? (
+        <div className="flex items-center gap-2 rounded-lg border border-border p-4 text-sm text-muted-foreground">
+          <Loader2 aria-hidden className="size-4 animate-spin" />
+          {t("common:loading")}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {engines.map((engine) => {
+            const job = engine.active_job;
+            const jobActive = job?.status === "queued" || job?.status === "running";
+            const actionBusy = busyEngines.has(engine.engine_kind) || jobActive;
+            const canControlledUpdate =
+              engine.installed &&
+              (engine.update_policy === "managed_verified" || engine.update_policy === "controlled_channel");
+
+            return (
+              <div
+                key={engine.engine_kind}
+                className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Terminal aria-hidden className="size-4 text-muted-foreground" />
+                      <span className="font-medium">{engine.display_name}</span>
+                      {engine.installed ? (
+                        <Badge variant="secondary">
+                          <CheckCircle2 aria-hidden />
+                          {t("dashboard:agent_cli_installed")}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline">
+                          <XCircle aria-hidden />
+                          {t("dashboard:agent_cli_not_installed")}
+                        </Badge>
+                      )}
+                      {engine.installed && (
+                        <Badge variant="outline">{t(`dashboard:${sourceBadgeKey(engine.resolved_source)}`)}</Badge>
+                      )}
+                      {engine.installed && engine.install_channel !== "none" && (
+                        <Badge variant="outline">{t(`dashboard:${channelBadgeKey(engine.install_channel)}`)}</Badge>
+                      )}
+                      {engine.active_lease_count > 0 && (
+                        <Badge variant="outline">
+                          {t("dashboard:agent_cli_active_leases", { count: engine.active_lease_count })}
+                        </Badge>
+                      )}
+                    </div>
+
+                    {engine.version && (
+                      <p className="text-xs text-muted-foreground">
+                        {t("dashboard:agent_cli_version_label", { version: engine.version })}
+                      </p>
+                    )}
+
+                    {engine.resolved_path ? (
+                      <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        <span className="shrink-0">{t("dashboard:agent_cli_path_label")}</span>
+                        <TruncatedText text={engine.resolved_path} className="min-w-0" />
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground wrap-break-word">{engine.manual_install_hint}</p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button variant="outline" size="sm" onClick={() => openPathDialog(engine)} disabled={actionBusy}>
+                      <FolderCog aria-hidden data-icon="inline-start" />
+                      {t("dashboard:agent_cli_configure_path")}
+                    </Button>
+                    {engine.supports_managed_distribution && engine.resolved_source !== "managed" && (
+                      <Button
+                        variant={engine.installed ? "outline" : "default"}
+                        size="sm"
+                        onClick={() => void runAction(engine.engine_kind, "install")}
+                        disabled={actionBusy}
+                      >
+                        {actionBusy ? (
+                          <Loader2 aria-hidden data-icon="inline-start" className="animate-spin" />
+                        ) : (
+                          <Download aria-hidden data-icon="inline-start" />
+                        )}
+                        {t("dashboard:agent_cli_install_managed")}
+                      </Button>
+                    )}
+                    {canControlledUpdate && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void runAction(engine.engine_kind, "update")}
+                        disabled={actionBusy}
+                      >
+                        {actionBusy ? (
+                          <Loader2 aria-hidden data-icon="inline-start" className="animate-spin" />
+                        ) : (
+                          <RefreshCw aria-hidden data-icon="inline-start" />
+                        )}
+                        {t("dashboard:agent_cli_update")}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {job && (jobActive || job.status === "failed") && (
+                  <CliJobProgress job={job} onJob={applyJob} reload={loadStatuses} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <Dialog open={pathTarget !== null} onOpenChange={(open) => !open && !savingPath && confirmLeave(closePath)}>
         <DialogContent size="default">
           <DialogHeader>
             <DialogTitle>
@@ -352,7 +401,7 @@ export function AgentCliSection({ engineKind }: { engineKind: string }) {
             </div>
           </DialogBody>
           <DialogFooter>
-            <Button variant="outline" onClick={() => confirmLeave(closePath, { scope: "engine-path" })} disabled={savingPath}>
+            <Button variant="outline" onClick={() => confirmLeave(closePath)} disabled={savingPath}>
               {t("common:cancel")}
             </Button>
             {pathTarget?.explicit_path && (

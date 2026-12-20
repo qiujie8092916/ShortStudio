@@ -84,6 +84,9 @@ export default {
     },
   ],
   options: {
+    baseline: {
+      staleEntriesSeverity: 'error',
+    },
     doNotFollow: {
       path: ['node_modules'],
     },

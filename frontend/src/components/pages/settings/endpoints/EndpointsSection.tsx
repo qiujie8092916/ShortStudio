@@ -1,11 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearch } from "wouter";
 import { FileJson2, Loader2, Lock, Plus, Workflow } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { API, ApiRequestError } from "@/api";
+import { API } from "@/api";
 import { errMsg, voidCall } from "@/utils/async";
-import { isoTimestampMicros } from "@/utils/date-format";
-import { useAuthStore } from "@/stores/auth-store";
 import { useAppStore } from "@/stores/app-store";
 import { useEndpointCatalogStore } from "@/stores/endpoint-catalog-store";
 import { endpointSettingsPath, providerSettingsPath } from "@/app-routes";
@@ -14,56 +12,32 @@ import { DetailPane } from "@/components/shared/master-detail/DetailPane";
 import { Button } from "@/components/ui/button";
 import type {
   AnyEndpointDefinition,
+  ComfyuiEndpointDefinition,
+  ComfyuiMediaType,
   CustomEndpointInfo,
   CustomProviderInfo,
   EndpointDefinition,
   EndpointDescriptor,
   EndpointInstallation,
   EndpointReference,
+  EndpointValidateResponse,
   MarketEntry,
   MarketSubmission,
 } from "@/types";
 import { MarketInstallDialog } from "../market/MarketInstallDialog";
 import { isDeclarativeDefinition, newEndpointDefinition } from "./endpoint-definition-draft";
-import type { ComfyuiImportDraft } from "./comfyui-import";
+import { isComfyuiDefinition, reimportedDefinition, type ComfyuiImportDraft } from "./comfyui-import";
 import { EndpointDetail, type EndpointSelection } from "./EndpointDetail";
 import type { EndpointBackTarget } from "./EndpointHeader";
-import { EndpointImport, type Reimport } from "./EndpointImport";
-import { notifySavedEndpoint } from "./notify-saved-endpoint";
+import { EndpointImportDialog } from "./EndpointImportDialog";
 import { groupUsagesByEndpoint } from "./endpoint-usages";
+
+function hasKind(value: unknown): value is AnyEndpointDefinition {
+  return typeof value === "object" && value !== null && "kind" in value;
+}
 
 const COMFYUI_DRAFT_KEY = "comfyui-new";
 const NEW_KEY = "new";
-
-// 用户可能在写入完成前重新进入设置。只向当前端点页交付导入的记录，不保留上次挂载的页面。
-let activeList: {
-  receive: (record: CustomEndpointInfo, order: number) => void;
-  reload: () => Promise<void>;
-} | undefined;
-
-// 读取可能跨端点页重挂载。按键比较服务端写入时间，时间相同或缺失时按读取发起顺序。
-let readSequence = 0;
-type EndpointList = Map<string, { record: CustomEndpointInfo; order: number }>;
-
-function compareWrites(a: CustomEndpointInfo, b: CustomEndpointInfo) {
-  const left = isoTimestampMicros(a.updated_at);
-  const right = isoTimestampMicros(b.updated_at);
-  return left === undefined || right === undefined ? 0 : left - right;
-}
-
-function mergeEndpoints(current: EndpointList, incoming: CustomEndpointInfo[] | CustomEndpointInfo, order: number) {
-  const full = Array.isArray(incoming);
-  const records = full ? incoming : [incoming];
-  const next: EndpointList = new Map(records.map((record) => [record.key, { record, order }]));
-  for (const [key, previous] of current) {
-    const item = next.get(key);
-    const keep = item
-      ? (compareWrites(previous.record, item.record) || previous.order - order) > 0
-      : !full || previous.order > order;
-    if (keep) next.set(key, previous);
-  }
-  return next;
-}
 
 function detailInstanceKey(selectedKey: string | null, selection: EndpointSelection, resetEpoch: number): string {
   const key = `${selectedKey ?? ""}:${resetEpoch}`;
@@ -89,14 +63,25 @@ export function EndpointsSection() {
   const catalog = useEndpointCatalogStore((s) => s.endpoints);
   const refreshCatalog = useEndpointCatalogStore((s) => s.refresh);
 
-  const [customEndpoints, setCustomEndpoints] = useState<EndpointList>(() => new Map());
+  const [customEndpoints, setCustomEndpoints] = useState<CustomEndpointInfo[]>([]);
   const [providers, setProviders] = useState<CustomProviderInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [resetEpoch, setResetEpoch] = useState(0);
 
-  const [importing, setImporting] = useState<"new" | Reimport | null>(null);
+  const [importFileName, setImportFileName] = useState("");
+  const [importDefinition, setImportDefinition] = useState<AnyEndpointDefinition | null>(null);
+  const [importValidation, setImportValidation] = useState<EndpointValidateResponse | null>(null);
+  const [importBusy, setImportBusy] = useState<"infer" | "save" | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importPending, setImportPending] = useState(false);
+  const importPayload = useRef<unknown>(null);
+  const [importMediaType, setImportMediaType] = useState<ComfyuiMediaType>("video");
+  const reimportBase = useRef<{
+    record: CustomEndpointInfo | null;
+    definition: ComfyuiEndpointDefinition;
+  } | null>(null);
   const [comfyuiDraft, setComfyuiDraft] = useState<ComfyuiImportDraft | null>(null);
   const draftSeq = useRef(0);
 
@@ -138,28 +123,16 @@ export function EndpointsSection() {
     [navigate, hrefOf],
   );
 
-  const latestReload = useRef(0);
   const reload = useCallback(async (signal?: AbortSignal) => {
-    const order = ++readSequence;
-    latestReload.current = order;
-    const { sessionVersion } = useAuthStore.getState();
     const [endpointsRes, providersRes] = await Promise.all([
       API.listCustomEndpoints({ signal }),
       API.listCustomProviders({ signal }),
     ]);
-    if (signal?.aborted || latestReload.current !== order || sessionVersion !== useAuthStore.getState().sessionVersion) return;
-    setCustomEndpoints((items) => mergeEndpoints(items, endpointsRes.endpoints, order));
+    if (signal?.aborted) return;
+    setCustomEndpoints(endpointsRes.endpoints);
     setProviders(providersRes.providers);
     await refreshCatalog();
   }, [refreshCatalog]);
-
-  useLayoutEffect(() => {
-    const receive = (record: CustomEndpointInfo, order: number) => {
-      setCustomEndpoints((items) => mergeEndpoints(items, record, order));
-    };
-    activeList = { receive, reload };
-    return () => { if (activeList?.receive === receive) activeList = undefined; };
-  }, [reload]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -179,68 +152,6 @@ export function EndpointsSection() {
       controller.abort();
     };
   }, [reload, reloadKey]);
-
-  // 写入可跨页完成。离开后即使回到同一个地址，也不能再替用户选择端点。
-  const importSeq = useRef(0);
-  useLayoutEffect(() => () => { importSeq.current++; }, [search]);
-
-  const importDefinition = async (definition: EndpointDefinition, overwrite?: number) => {
-    const attempt = ++importSeq.current;
-    const { sessionVersion } = useAuthStore.getState();
-    const sameSession = () => sessionVersion === useAuthStore.getState().sessionVersion;
-    let saved: CustomEndpointInfo;
-    try {
-      saved = overwrite === undefined
-        ? await API.createCustomEndpoint(definition)
-        : await API.updateCustomEndpoint(overwrite, definition);
-      if (!saved?.key || !saved.definition || (overwrite !== undefined && saved.id !== overwrite)) {
-        throw new Error("Invalid endpoint receipt");
-      }
-    } catch (error) {
-      if (!sameSession()) return;
-      const rejected = (error instanceof ApiRequestError && error.status !== undefined && error.status >= 400 && error.status < 500);
-      if (rejected && attempt === importSeq.current) {
-        pushToast(errMsg(error, t("ce_import_failed")), "error");
-        return;
-      }
-      if (!rejected) {
-        if (attempt === importSeq.current) setImporting(null);
-        voidCall(activeList?.reload() ?? refreshCatalog());
-      }
-      const message = rejected ? "ce_import_rejected" : "ce_import_unknown";
-      useAppStore.getState().pushNotification(t(message, { name: definition.meta.name }), rejected ? "error" : "warning", {
-        scope: "global",
-        action: {
-          label: t(rejected ? "ce_new_endpoint" : "ce_rail_label"),
-          onClick: () => { if (sameSession()) navigate(hrefOf(rejected ? NEW_KEY : null)); },
-        },
-      });
-      return;
-    }
-    if (!sameSession()) return;
-    if (attempt === importSeq.current) setImporting(null);
-
-    const refresh = async () => {
-      const order = ++readSequence;
-      const [list, available] = await Promise.all([
-        API.listCustomEndpoints().catch(() => null),
-        useEndpointCatalogStore.getState().refreshAfterWrite(saved.key),
-      ]);
-      const record = list?.endpoints.find((item) => item.key === saved.key);
-      if (!sameSession() || !record) return false;
-      // 迟到的回执或重试可能已读到下一次保存。只有无法区分先后时才核对整份定义。
-      const change = compareWrites(record, saved);
-      if (change < 0 || (change === 0 && JSON.stringify(record.definition) !== JSON.stringify(saved.definition))) return false;
-      activeList?.receive(record, order);
-      return available && useEndpointCatalogStore.getState().endpoints.some((item) =>
-        item.key === record.key && item.display_name === record.display_name && item.media_type === record.media_type,
-      );
-    };
-    const available = await refresh();
-    if (!sameSession()) return;
-    if (available && attempt === importSeq.current) select(saved.key);
-    else notifySavedEndpoint(saved, available, () => navigate(hrefOf(saved.key)), sessionVersion, refresh);
-  };
 
   const usagesByEndpoint = useMemo(() => groupUsagesByEndpoint(providers), [providers]);
 
@@ -297,7 +208,6 @@ export function EndpointsSection() {
     ];
   }, [sectionCatalog, usagesByEndpoint, comfyuiDraft, selectedKey, hrefOf, t]);
 
-  const selectedRecord = selectedKey ? customEndpoints.get(selectedKey)?.record ?? null : null;
   const selection = useMemo((): EndpointSelection | null => {
     if (comfyuiDraft && (comfyuiDraft.record?.key ?? COMFYUI_DRAFT_KEY) === selectedKey) {
       return { mode: "comfyui-draft", draft: comfyuiDraft };
@@ -305,7 +215,7 @@ export function EndpointsSection() {
     if (selectedKey === NEW_KEY) {
       return { mode: "new", definition: newEndpointDefinition("") };
     }
-    const record = selectedRecord;
+    const record = customEndpoints.find((e) => e.key === selectedKey);
     if (record) {
       return isDeclarativeDefinition(record.definition)
         ? { mode: "custom", record, definition: record.definition }
@@ -316,7 +226,7 @@ export function EndpointsSection() {
     return descriptor.kind === "python"
       ? { mode: "python", descriptor }
       : { mode: "builtin", descriptor };
-  }, [selectedKey, selectedRecord, sectionCatalog, comfyuiDraft]);
+  }, [selectedKey, customEndpoints, sectionCatalog, comfyuiDraft]);
 
   const firstKey = railGroups.find((group) => group.items.length > 0)?.items[0]?.id ?? null;
   const needsFallback = selectedKey === null || (selectedKey === COMFYUI_DRAFT_KEY && selection === null);
@@ -330,6 +240,176 @@ export function EndpointsSection() {
     const provider = providers.find((p) => p.id === fromProviderId);
     return provider ? { providerId: provider.id, providerName: provider.display_name } : null;
   }, [fromProviderId, providers]);
+
+
+  const importRunRef = useRef(0);
+
+  const validatePayload = useCallback(
+    async (payload: unknown, mediaType: ComfyuiMediaType, run: number) => {
+      const picked = hasKind(payload) ? payload : null;
+      setImportDefinition(picked);
+      setImportPending(true);
+      try {
+        const result = await API.validateCustomEndpoint(payload, {
+          mediaType,
+          excludeId: reimportBase.current?.record?.id,
+        });
+        if (importRunRef.current !== run) return;
+        setImportDefinition(result.wrapped_definition ?? picked);
+        setImportValidation(result);
+      } finally {
+        // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally -- 已在 finally 中；被后一次接管时由接管方负责复位，不动它的状态
+        if (importRunRef.current === run) setImportPending(false);
+      }
+    },
+    [],
+  );
+
+  const resetImportSource = useCallback(() => {
+    importRunRef.current += 1;
+    setImportFileName("");
+    setImportDefinition(null);
+    setImportValidation(null);
+    importPayload.current = null;
+    setImportPending(false);
+  }, []);
+
+  const takeImportSource = useCallback(
+    async (text: string, fileName: string) => {
+      const run = ++importRunRef.current;
+      setImportFileName(fileName);
+      setImportValidation(null);
+      setImportDefinition(null);
+      importPayload.current = null;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        setImportPending(false);
+        pushToast(t("ce_import_read_failed"), "error");
+        return;
+      }
+      importPayload.current = parsed;
+      try {
+        await validatePayload(parsed, importMediaType, run);
+      } catch (e) {
+        if (importRunRef.current !== run) return;
+        pushToast(errMsg(e, t("ce_import_read_failed")), "error");
+      }
+    },
+    [importMediaType, validatePayload, pushToast, t],
+  );
+
+  const handleImportMediaTypeChange = useCallback(
+    (mediaType: ComfyuiMediaType) => {
+      setImportMediaType(mediaType);
+      const payload = importPayload.current;
+      if (payload === null) return;
+      const run = ++importRunRef.current;
+      setImportValidation(null);
+      voidCall(
+        validatePayload(payload, mediaType, run).catch((e) => {
+          if (importRunRef.current === run) pushToast(errMsg(e), "error");
+        }),
+      );
+    },
+    [validatePayload, pushToast],
+  );
+
+  const finishImport = useCallback(
+    async (saved: CustomEndpointInfo) => {
+      setImportOpen(false);
+      await reload();
+      select(saved.key);
+    },
+    [reload, select],
+  );
+
+  const handleImportBindings = useCallback(async () => {
+    if (!importDefinition || !isComfyuiDefinition(importDefinition) || !importValidation) return;
+    const run = importRunRef.current;
+    setImportBusy("infer");
+    try {
+      const reimport = reimportBase.current;
+      const base = reimport
+        ? reimportedDefinition(
+            reimport.definition,
+            importDefinition,
+            importValidation.import_shape === "endpoint_definition",
+          )
+        : importDefinition;
+      const inference = await API.inferComfyuiBindings(base, { mediaType: base.media_type });
+      if (importRunRef.current !== run) return;
+      const record = reimport?.record ?? null;
+      draftSeq.current += 1;
+      setComfyuiDraft({
+        token: String(draftSeq.current),
+        record,
+        definition: base,
+        fileName: importFileName,
+        inference,
+      });
+      setImportOpen(false);
+      select(record ? record.key : COMFYUI_DRAFT_KEY);
+    } catch (e) {
+      if (importRunRef.current === run) pushToast(errMsg(e, t("ce_import_failed")), "error");
+    } finally {
+      if (importRunRef.current === run) setImportBusy(null);
+    }
+  }, [importDefinition, importValidation, importFileName, select, pushToast, t]);
+
+  const closeImport = useCallback(() => {
+    importRunRef.current += 1;
+    setImportBusy(null);
+    setImportPending(false);
+    setImportOpen(false);
+  }, []);
+
+  const openImport = useCallback(() => {
+    reimportBase.current = null;
+    setImportMediaType("video");
+    resetImportSource();
+    setImportOpen(true);
+  }, [resetImportSource]);
+
+  const startComfyuiReimport = useCallback(
+    (current: ComfyuiEndpointDefinition) => {
+      const draftRecord = comfyuiDraft?.record?.key === selectedKey ? comfyuiDraft.record : null;
+      const record = draftRecord ?? customEndpoints.find((endpoint) => endpoint.key === selectedKey) ?? null;
+      reimportBase.current = { record, definition: current };
+      setImportMediaType(current.media_type);
+      resetImportSource();
+      setImportOpen(true);
+    },
+    [comfyuiDraft, customEndpoints, selectedKey, resetImportSource],
+  );
+
+  const handleImportCreate = useCallback(async () => {
+    if (!importDefinition) return;
+    setImportBusy("save");
+    try {
+      await finishImport(await API.createCustomEndpoint(importDefinition));
+    } catch (e) {
+      pushToast(errMsg(e, t("ce_import_failed")), "error");
+    } finally {
+      setImportBusy(null);
+    }
+  }, [importDefinition, finishImport, pushToast, t]);
+
+  const handleImportOverwrite = useCallback(
+    async (id: number) => {
+      if (!importDefinition) return;
+      setImportBusy("save");
+      try {
+        await finishImport(await API.updateCustomEndpoint(id, importDefinition));
+      } catch (e) {
+        pushToast(errMsg(e, t("ce_import_failed")), "error");
+      } finally {
+        setImportBusy(null);
+      }
+    },
+    [importDefinition, finishImport, pushToast, t],
+  );
 
 
   useEffect(() => {
@@ -367,6 +447,7 @@ export function EndpointsSection() {
       } finally {
         if (marketUpdateRef.current === controller) {
           marketUpdateRef.current = null;
+          // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally -- 已在 finally 中；被后一次接管时由接管方负责复位，不动它的状态
           setMarketUpdatePending(false);
         }
       }
@@ -440,18 +521,12 @@ export function EndpointsSection() {
           }}
           onCreateProvider={handleCreateProvider}
           onNavigateToModel={handleNavigateToModel}
-          onImport={() => {
-            importSeq.current++;
-            setImporting("new");
-          }}
+          onImport={openImport}
           onUpdateFromMarket={(installation, currentDefinition, hasUnsavedChanges) =>
             void handleUpdateFromMarket(installation, currentDefinition, hasUnsavedChanges)
           }
           marketUpdatePending={marketUpdatePending}
-          onReimportComfyui={(definition) => setImporting({
-            record: selectedRecord,
-            definition,
-          })}
+          onReimportComfyui={startComfyuiReimport}
           onDiscardComfyui={handleDiscardComfyui}
           share={
             submissions
@@ -472,18 +547,22 @@ export function EndpointsSection() {
         </DetailPane>
       )}
 
-      {importing && (
-        <EndpointImport
-          reimport={importing === "new" ? undefined : importing}
-          onCancel={() => setImporting(null)}
-          onImport={importDefinition}
-          onReview={(draft) => {
-            setImporting(null);
-            setComfyuiDraft({ ...draft, token: String(++draftSeq.current) });
-            select(draft.record?.key ?? COMFYUI_DRAFT_KEY);
-          }}
-        />
-      )}
+      <EndpointImportDialog
+        open={importOpen}
+        fileName={importFileName}
+        definition={importDefinition}
+        validation={importValidation}
+        busy={importBusy !== null}
+        saving={importBusy === "save"}
+        pending={importPending}
+        mediaType={importMediaType}
+        onSource={(text, name) => void takeImportSource(text, name)}
+        onMediaTypeChange={handleImportMediaTypeChange}
+        onCreateCopy={() => void handleImportCreate()}
+        onOverwrite={(id) => void handleImportOverwrite(id)}
+        onBindNodes={() => void handleImportBindings()}
+        onCancel={closeImport}
+      />
 
       {marketUpdateTarget && (
         <MarketInstallDialog

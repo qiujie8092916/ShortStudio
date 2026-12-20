@@ -17,6 +17,7 @@ import pytest
 
 from lib.agent.profile_manifest import ContentMode
 from lib.artifacts.version_manager import VersionManager
+from lib.infra.content_digest import canonical_json_digest
 from lib.project import project_manager as project_manager_module
 from lib.project import project_trash
 from lib.project.project_manager import ProjectManager, ScriptWriteConflict
@@ -52,8 +53,15 @@ def _make_script(episode: int, payload_size: int) -> dict:
                 "duration_seconds": 4,
                 "novel_text": filler,
                 "characters_in_segment": ["角色A"],
-                "image_prompt": filler,
-                "video_prompt": "转身",
+                "image_prompt": {
+                    "scene": filler,
+                    "composition": {"shot_type": "Medium Shot", "lighting": "暖光", "ambiance": "薄雾"},
+                },
+                "video_prompt": {
+                    "action": "转身",
+                    "camera_motion": "Static",
+                    "ambiance_audio": "风声",
+                },
             }
             for i in range(payload_size)
         ],
@@ -61,20 +69,6 @@ def _make_script(episode: int, payload_size: int) -> dict:
 
 
 class TestSaveScriptConcurrency:
-    def test_model_rename_protects_unreferenced_project_until_commit(self, tmp_path: Path) -> None:
-        pm = ProjectManager(tmp_path)
-        _seed_project(pm, "demo")
-        pm.save_script("demo", _make_script(1, 1), "episode_1.json")
-        root = pm.get_project_path("demo")
-        # 另一写者可以拿到分集锁，但镜头与项目设置落盘共用的项目锁仍由改名事务持有。
-        with (
-            pm.rename_model_references("ark/old", "ark/new"),
-            portalocker.Lock(root / "scripts" / ".episode_1.json.lock", timeout=0),
-            pytest.raises(portalocker.AlreadyLocked),
-            portalocker.Lock(root / ".project.json.lock", timeout=0),
-        ):
-            pytest.fail("模型提交前仍可写入旧引用")
-
     def test_removed_entry_media_cleanup_keeps_script_writers_locked_out(self, tmp_path: Path, monkeypatch) -> None:
         pm = ProjectManager(tmp_path)
         _seed_project(pm, "demo")
@@ -221,12 +215,12 @@ class TestSaveScriptConcurrency:
             async with pm.async_file_lock(tmp_path / "draft.json"):
                 pass
 
-    def test_save_script_rejects_stale_expected_revision(self, tmp_path: Path) -> None:
+    def test_save_script_rejects_stale_expected_fingerprint(self, tmp_path: Path) -> None:
         pm = ProjectManager(tmp_path)
         name = "proj-occ"
         _seed_project(pm, name)
         path = pm.save_script(name, _make_script(1, payload_size=4), "episode_1.json")
-        baseline = json.loads(path.read_text(encoding="utf-8"))["metadata"]["revision"]
+        baseline = canonical_json_digest(json.loads(path.read_text(encoding="utf-8")))
 
         newer = _make_script(1, payload_size=5)
         pm.save_script(name, newer, "episode_1.json")
@@ -236,11 +230,11 @@ class TestSaveScriptConcurrency:
                 name,
                 _make_script(1, payload_size=6),
                 "episode_1.json",
-                expected_revision=baseline,
+                expected_fingerprint=baseline,
             )
 
         assert caught.value.expected == baseline
-        assert caught.value.actual == pm.load_script(name, "episode_1.json")["metadata"]["revision"]
+        assert caught.value.actual == canonical_json_digest(pm.load_script(name, "episode_1.json"))
         assert len(pm.load_script(name, "episode_1.json")["segments"]) == 5
 
     def test_save_script_atomicity_during_read(self, tmp_path: Path) -> None:

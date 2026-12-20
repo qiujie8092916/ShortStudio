@@ -28,6 +28,7 @@ export interface UsageRecordView {
   durationMs: number | null;
   billingMode: "metered" | "subscription";
   costAmount: number | null;
+  apiEquivalentCost: number | null;
   unpricedReason: string | null;
   currency: string;
 }
@@ -53,6 +54,7 @@ export function usageRecordToView(record: UsageRecord): UsageRecordView {
     durationMs: record.duration_ms,
     billingMode: record.billing_mode === "subscription" ? "subscription" : "metered",
     costAmount: record.cost_amount,
+    apiEquivalentCost: record.api_equivalent_cost ?? null,
     unpricedReason: record.unpriced_reason,
     currency: record.currency,
   };
@@ -110,7 +112,10 @@ export function taskToUsageRecordView(task: TaskItem): UsageRecordView | null {
     status: "pending",
     purpose: taskPurpose(task),
     segmentId: taskSegmentId(task),
-    segmentRef: taskSegmentId(task) === null ? null : (task.resource_ref ?? null),
+    segmentRef: taskSegmentId(task) === null ? null :
+      task.provider_id === "local-shorts" && task.resource_ref && task.resource_id
+        ? { ...task.resource_ref, episode_title: task.resource_id }
+        : (task.resource_ref ?? null),
     errorCode: null,
     errorMessage: null,
     startedAt: task.started_at ?? task.queued_at,
@@ -118,6 +123,7 @@ export function taskToUsageRecordView(task: TaskItem): UsageRecordView | null {
     durationMs: null,
     billingMode: "metered",
     costAmount: 0,
+    apiEquivalentCost: null,
     unpricedReason: null,
     currency: "USD",
   };

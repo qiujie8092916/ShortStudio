@@ -9,15 +9,14 @@
 本体没有可用资产图时衍生无从生成。工作流清单只列脚本直接引用的名称。
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from lib.project.asset_derivatives import derivative_artifact_id, derivative_table
 from lib.project.asset_types import asset_name_comparison_key, resolve_asset_key
-from lib.references.reference_catalog import ReferenceCatalog, build_reference_catalog, split_derivative_reference
+from lib.references.reference_catalog import build_reference_catalog, split_derivative_reference
 from lib.script.script_references import payload_reference_names
-from lib.script.script_skeleton import resolve_kind_items
 
 
 def _resolve_bucket_key(bucket: object, name: str) -> str | None:
@@ -41,11 +40,16 @@ class ReferencedAsset:
     owner: str | None = None
 
 
-def _resolve_references(
-    project: Mapping[str, Any], catalog: ReferenceCatalog, names: Iterable[str]
-) -> set[ReferencedAsset]:
+def episode_referenced_assets(
+    project: Mapping[str, Any], script: Mapping[str, Any] | None, *, include_derivative_owners: bool = True
+) -> frozenset[ReferencedAsset]:
+    """一集正式脚本引用的全部已登记资产与衍生；没有正式脚本时为空。"""
+
+    if script is None:
+        return frozenset()
+    catalog = build_reference_catalog(project)
     referenced: set[ReferencedAsset] = set()
-    for name in names:
+    for name in payload_reference_names(script):
         entry = catalog.resolve(name)
         if entry is None:
             continue
@@ -54,7 +58,8 @@ def _resolve_references(
         if owner_key is None:
             continue
         _base, derivative_name = split_derivative_reference(entry.name)
-        referenced.add(ReferencedAsset(asset_type=entry.asset_type, name=owner_key))
+        if not derivative_name or include_derivative_owners:
+            referenced.add(ReferencedAsset(asset_type=entry.asset_type, name=owner_key))
         if not derivative_name:
             continue
         table = derivative_table(bucket.get(owner_key) if isinstance(bucket, Mapping) else None)
@@ -68,30 +73,7 @@ def _resolve_references(
                 owner=owner_key,
             )
         )
-    return referenced
+    return frozenset(referenced)
 
 
-def episode_asset_shot_ids(
-    project: Mapping[str, Any], script: Mapping[str, Any] | None
-) -> dict[ReferencedAsset, tuple[str, ...]]:
-    """本集每个被引用资产出现在哪些镜头，按脚本顺序给出镜号；衍生引用同时记到本体上。"""
-
-    if script is None:
-        return {}
-    items, id_field, kind = resolve_kind_items(dict(script))
-    if not isinstance(items, list):
-        return {}
-    catalog = build_reference_catalog(project)
-    shots: dict[ReferencedAsset, list[str]] = {}
-    for item in items:
-        if not isinstance(item, Mapping) or not isinstance(shot_id := item.get(id_field), str) or not shot_id:
-            continue
-        names = payload_reference_names({kind: [item]})
-        for referenced in _resolve_references(project, catalog, names):
-            ids = shots.setdefault(referenced, [])
-            if shot_id not in ids:
-                ids.append(shot_id)
-    return {referenced: tuple(ids) for referenced, ids in shots.items()}
-
-
-__all__ = ["ReferencedAsset", "episode_asset_shot_ids"]
+__all__ = ["ReferencedAsset", "episode_referenced_assets"]

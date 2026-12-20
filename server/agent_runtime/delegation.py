@@ -30,15 +30,13 @@ from lib.db import safe_session_factory
 from lib.db.base import dt_to_iso, utc_now
 from lib.db.repositories.wakeup_delivery_repo import WakeupDeliveryRepository
 from lib.infra.logging_utils import redact_diagnostic_text
-from server.agent_runtime.authorization import DELEGATE_TASK_RISK as DELEGATE_TASK_RISK
-from server.agent_runtime.authorization import DELEGATE_TASK_TOOL_NAME as DELEGATE_TASK_TOOL_NAME
-from server.agent_runtime.authorization import SessionPermissions
 from server.agent_runtime.event_log import ENTRY_SUBTYPE_SUBAGENT_OUTCOME, ENTRY_TYPE_SYSTEM, EventLogStore
 from server.agent_runtime.wakeup_delivery import WakeupDeliveryCoordinator
 from server.services.runtime import CallerContext, ProjectScope, ToolOutcome, ToolProblem
 
 logger = logging.getLogger(__name__)
 
+DELEGATE_TASK_TOOL_NAME = "delegate_task"
 DEFAULT_WAIT_TIMEOUT_SECONDS = 60.0
 MAX_WAIT_TIMEOUT_SECONDS = 300.0
 
@@ -145,7 +143,6 @@ class DelegatedSessionSpec:
     provider_id: str | None = None
     wire_protocol: WireProtocol | None = None
     engine_kind: str | None = None
-    permissions: SessionPermissions | None = None
 
 
 def _runner_failure_outcome(exc: Exception) -> DelegatedExecutionOutcome:
@@ -176,7 +173,6 @@ class SessionTokenIssuer(Protocol):
         role: Literal["main", "general", "review"],
         parent_session_id: str | None = None,
         parent_tool_call_id: str | None = None,
-        permissions: SessionPermissions | None = None,
     ) -> IssuedTokenLike: ...
 
     def revoke(self, token: str) -> bool: ...
@@ -234,7 +230,6 @@ class DelegatedTaskOrchestrator:
         *,
         scope: ProjectScope,
         caller: CallerContext,
-        parent_permissions: SessionPermissions | None = None,
     ) -> ToolOutcome[DelegateTaskResult]:
         if caller.parent_session_id is not None or caller.role != "main":
             return ToolOutcome(
@@ -263,15 +258,7 @@ class DelegatedTaskOrchestrator:
         parent_session_id = caller.session_id
         parent_tool_call_id = caller.tool_call_id or f"delegate-{uuid.uuid4().hex[:12]}"
         delegated_session_id = f"sub-{uuid.uuid4().hex}"
-        permissions = SessionPermissions(
-            ready=False,
-            mode=parent_permissions.mode if parent_permissions and request.role != "review" else "approval-required",
-            prompt=parent_permissions.prompt if parent_permissions and request.role != "review" else None,
-            parent_tool_use_id=parent_tool_call_id,
-            parent=parent_permissions,
-        )
         issued = self._token_registry.issue(
-            permissions=permissions,
             session_id=delegated_session_id,
             project_name=scope.project_name,
             data_root=scope.data_root,
@@ -282,7 +269,7 @@ class DelegatedTaskOrchestrator:
         )
 
         async def _emit_sub_event(entry: dict[str, Any]) -> None:
-            tagged = {**entry, "parent_tool_use_id": parent_tool_call_id, "delegated_session_id": delegated_session_id}
+            tagged = {**entry, "parent_tool_use_id": parent_tool_call_id}
             await self._record_subtimeline_entry(parent_session_id, tagged)
 
         spec = DelegatedSessionSpec(
@@ -303,7 +290,6 @@ class DelegatedTaskOrchestrator:
             mcp_url=self._mcp_url_provider(),
             mcp_bearer_token=issued.token,
             emit_event=_emit_sub_event,
-            permissions=permissions,
         )
 
         if request.mode == "wait":
@@ -509,7 +495,6 @@ def delegate_task_summary(result: DelegateTaskResult) -> str:
 
 __all__ = [
     "DEFAULT_WAIT_TIMEOUT_SECONDS",
-    "DELEGATE_TASK_RISK",
     "DELEGATE_TASK_TOOL_NAME",
     "MAX_WAIT_TIMEOUT_SECONDS",
     "DelegateTaskAccepted",

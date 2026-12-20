@@ -26,13 +26,15 @@ from typing import Any
 
 from lib.agent.agent_memory_paths import ARCREEL_DIRNAME, MEMORY_DIRNAME
 from lib.artifacts.artifact_manifest import ArtifactKind, ProjectArtifactManifestAdapter
-from lib.artifacts.manifest_types import TIMELINE_ARTIFACT_KINDS
 from lib.bgm.library import PROJECT_BGM_FIELD
 from lib.episode.episode_ids import item_id_episode
 from lib.episode.episode_paths import (
+    SCRIPT_PLAN_PRODUCT_FILENAMES,
+    episode_drafts_dir,
     episode_source_relpath,
 )
 from lib.episode.episode_sources import (
+    SOURCE_SNAPSHOTS_DIR,
     SourceOrigin,
     episode_source_origin,
     is_whole_source_file_path,
@@ -125,8 +127,6 @@ def is_infrastructure_path(rel: str) -> bool:
         return False
     from lib.infra.project_write_journal import is_history_database_name
 
-    if parts[0].lower() == "revisions":
-        return True
     if len(parts) == 2 and parts[0] == "versions" and is_history_database_name(parts[1]):
         return True
     if parts[0] in {".agents", ".claude"}:
@@ -305,6 +305,9 @@ class ReferenceIndex:
         for entry in _ledger(project):
             episode = entry["episode"]
             owner = FileOwner("episode", episode=episode)
+            for filename in SCRIPT_PLAN_PRODUCT_FILENAMES:
+                draft = episode_drafts_dir(project_dir, episode) / filename
+                self._mark(draft.relative_to(project_dir).as_posix(), FileRole.STRUCTURE, owner)
             script_file = _normalize(entry.get("script_file"))
             if script_file is None:
                 continue
@@ -351,20 +354,21 @@ class ReferenceIndex:
         for rel in whole_source_files(project):
             rel = self._canonical(rel)
             self._mark(rel, FileRole.STRUCTURE, _SOURCE)
+            self._mark(f"{SOURCE_SNAPSHOTS_DIR}/{PurePosixPath(rel).name}", FileRole.DERIVED, _SOURCE)
             self._source_stems[PurePosixPath(rel).stem] = FileReference(FileRole.STRUCTURE, _SOURCE)
         for entry in _ledger(project):
             origin = episode_source_origin(entry)
             if origin is SourceOrigin.NONE:
                 continue
             owner = FileOwner("episode", episode=entry["episode"])
-            role = FileRole.STRUCTURE
+            role = FileRole.DERIVED if origin is SourceOrigin.WHOLE_SOURCE else FileRole.STRUCTURE
             self._mark(episode_source_relpath(entry["episode"]), role, owner)
 
     def _index_manifest(self, project_dir: Path) -> None:
         for key, entry in ProjectArtifactManifestAdapter(project_dir).snapshot_entries().items():
             owner, role = _manifest_owner(key.kind, key.components)
             self._mark(entry.artifact_path, role, owner)
-            if key.kind in TIMELINE_ARTIFACT_KINDS:
+            if key.kind in {ArtifactKind.EPISODE_FINAL_CUT, ArtifactKind.EPISODE_JIANYING_DRAFT}:
                 path = PurePosixPath(entry.artifact_path)
                 self._mark(path.with_name(path.stem + _RENDER_RECORD_SUFFIX).as_posix(), FileRole.DERIVED, owner)
             if key.kind is ArtifactKind.EPISODE_GRID:
@@ -442,6 +446,6 @@ def _manifest_owner(kind: ArtifactKind, components: tuple[str | int, ...]) -> tu
         return FileOwner("segment", id=str(components[1]), episode=episode), FileRole.REFERENCED
     if kind is ArtifactKind.EPISODE_GRID:
         return FileOwner("grid", id=str(components[1]), episode=episode), FileRole.REFERENCED
-    if kind in TIMELINE_ARTIFACT_KINDS:
+    if kind in {ArtifactKind.EPISODE_FINAL_CUT, ArtifactKind.EPISODE_JIANYING_DRAFT}:
         return FileOwner("timeline", id=str(components[1]), episode=episode), FileRole.REFERENCED
     return FileOwner("episode", episode=episode), FileRole.REFERENCED

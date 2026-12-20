@@ -18,10 +18,9 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import type { ContentBlock, EpisodeMeta, ItemLocation } from "@/types";
+import type { ContentBlock, EpisodeMeta, ItemLocation, TodoItem } from "@/types";
 import { episodeDisplayName, episodeItemLabel, type ProjectScripts } from "@/utils/episode-display";
 import { isLocatableItemId } from "@/utils/episode-item";
-import { isPlanBlock, isTodoList } from "./display-items";
 import { ARCREEL_TOOL_SUMMARIES } from "./arcreel-tool-summaries";
 import {
   SUMMARY_ENUM_KEYS,
@@ -35,7 +34,6 @@ export type { SummaryFormat, ToolInput };
 export type WorkStatus = "running" | "ok" | "error" | "stopped";
 
 export function isWorkBlock(block: ContentBlock): boolean {
-  if (isPlanBlock(block)) return false;
   return (
     block.type === "tool_use" ||
     block.type === "tool_result" ||
@@ -204,7 +202,7 @@ function builtinSummary(name: string, input: ToolInput, t: TFunction, f: Summary
     case "WebFetch":
       return f.text(input.url);
     case "TodoWrite": {
-      const todos = isTodoList(input.todos) ? input.todos : [];
+      const todos = Array.isArray(input.todos) ? (input.todos as TodoItem[]) : [];
       const completed = todos.filter((todo) => todo.status === "completed").length;
       return todos.length > 0 ? t("dashboard:tool_summary_todo", { completed, total: todos.length }) : "";
     }

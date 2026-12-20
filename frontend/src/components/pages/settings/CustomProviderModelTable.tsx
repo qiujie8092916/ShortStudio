@@ -5,7 +5,6 @@ import { Link } from "wouter";
 import { endpointSettingsPath, marketSettingsPath } from "@/app-routes";
 import { ResolutionPicker } from "@/components/shared/model-config/ResolutionPicker";
 import { TruncatedText } from "@/components/shared/TruncatedText";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -55,6 +54,29 @@ const EMPTY_TIER_COPY = {
 function entryState(entry: MatchedCatalogEntry | null | undefined): "pending" | "unpriced" | "priced" {
   if (entry === undefined) return "pending";
   return entry?.priced ? "priced" : "unpriced";
+}
+
+function EntryCell({ row }: { row: ModelRow }) {
+  const { t } = useTranslation("dashboard");
+  const entry = matchedEntryFor(row);
+  const multiplier = parseMultiplier(row.multiplier_text);
+  const state = entryState(entry);
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      {state === "priced" && entry ? (
+        <TruncatedText text={entry.display_name} className="text-subtle-foreground" />
+      ) : state === "unpriced" ? (
+        <span className="truncate text-warn">{t("cp_model_entry_unpriced")}</span>
+      ) : (
+        <span className="truncate text-muted-foreground">{t("cp_model_entry_pending")}</span>
+      )}
+      {multiplier !== undefined && multiplier !== 1 && (
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          <span className="sr-only">{t("cp_model_multiplier_label")} </span>×{multiplier}
+        </span>
+      )}
+    </div>
+  );
 }
 
 export interface ModelTableProps {
@@ -145,14 +167,15 @@ export function ModelTable({
         </div>
       )}
 
-      <div className="rounded-lg border border-border">
+      <div className="st-model-grid min-w-0 rounded-lg border border-border">
         <Table className="table-fixed">
           <colgroup>
             <col className="w-10" />
             <col />
             <col className="w-16" />
             <col />
-            <col className="w-32" />
+            <col className="w-44" />
+            <col className="w-20" />
             <col className="w-11" />
           </colgroup>
           <TableHeader>
@@ -170,11 +193,13 @@ export function ModelTable({
                   }
                   aria-label={t("cp_enable_all_models")}
                 />
+                <span aria-hidden className="st-model-bulk">{t("cp_enable_all_models")}</span>
               </TableHead>
-              <TableHead className="whitespace-normal wrap-anywhere">{t("model_id_label")}</TableHead>
-              <TableHead className="whitespace-normal wrap-anywhere">{t("cp_model_type_column")}</TableHead>
-              <TableHead className="whitespace-normal wrap-anywhere">{t("endpoint_label")}</TableHead>
-              <TableHead className="whitespace-normal wrap-anywhere">{t("default_label")}</TableHead>
+              <TableHead>{t("model_id_label")}</TableHead>
+              <TableHead>{t("cp_model_type_column")}</TableHead>
+              <TableHead>{t("endpoint_label")}</TableHead>
+              <TableHead>{t("cp_model_entry_column")}</TableHead>
+              <TableHead>{t("default_label")}</TableHead>
               <TableHead>
                 <span className="sr-only">{t("cp_model_expand_column")}</span>
               </TableHead>
@@ -183,7 +208,7 @@ export function ModelTable({
           <TableBody>
             {visible.length === 0 && (
               <TableRow>
-                <TableCell colSpan={6}>
+                <TableCell colSpan={7}>
                   <p className="py-4 text-center text-sm text-muted-foreground">{t("cp_models_no_match")}</p>
                 </TableCell>
               </TableRow>
@@ -199,7 +224,7 @@ export function ModelTable({
               };
               return (
                 <Fragment key={row.key}>
-                  <TableRow onClick={onRowClick}>
+                  <TableRow className="st-model-summary" onClick={onRowClick}>
                     <TableCell>
                       <Checkbox
                         checked={row.is_enabled}
@@ -217,11 +242,14 @@ export function ModelTable({
                         <span className="text-muted-foreground">{name}</span>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label={t("cp_model_type_column")}>
                       <span className="text-muted-foreground">{media ? t(MEDIA_LABEL_KEY[media]) : "—"}</span>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label={t("endpoint_label")}>
                       <TruncatedText text={endpointLabel(row.endpoint)} className="text-subtle-foreground" />
+                    </TableCell>
+                    <TableCell data-label={t("cp_model_entry_column")}>
+                      <EntryCell row={row} />
                     </TableCell>
                     <TableCell>
                       <Toggle
@@ -250,7 +278,7 @@ export function ModelTable({
                   </TableRow>
                   {open && (
                     <TableRow>
-                      <TableCell colSpan={6}>
+                      <TableCell colSpan={7}>
                         <div id={editorId} className="max-w-180 px-2 py-4 whitespace-normal">
                           <ModelFields
                             row={row}
@@ -329,49 +357,38 @@ function ModelFields({ row, protocol, baseUrl, onUpdate, onRemove }: ModelFields
             })
           }
         />
+        <div className="flex flex-wrap items-center gap-x-4">
+          {row.endpoint && (
+            <Link
+              href={endpointSettingsPath(row.endpoint)}
+              className={buttonVariants({ variant: "link", size: "sm" })}
+            >
+              <ExternalLink aria-hidden data-icon="inline-start" />
+              {t("cp_open_endpoint")}
+            </Link>
+          )}
+          <Link href={marketSettingsPath("browse", { media })} className={buttonVariants({ variant: "link", size: "sm" })}>
+            <Store aria-hidden data-icon="inline-start" />
+            {t("cp_endpoint_from_market")}
+          </Link>
+        </div>
       </FieldRow>
 
-      <Collapsible>
-        <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="max-w-full" />}>
-          <ChevronRight aria-hidden className="group-aria-expanded/button:rotate-90" />
-          <span className="truncate">{t("provider_model_advanced")}</span>
-        </CollapsibleTrigger>
-        <CollapsibleContent keepMounted>
-          <div className="flex flex-col gap-3 pt-3">
-            <div className="flex flex-wrap items-center gap-x-4">
-              {row.endpoint && (
-                <Link
-                  href={endpointSettingsPath(row.endpoint)}
-                  className={buttonVariants({ variant: "link", size: "sm" })}
-                >
-                  <ExternalLink aria-hidden data-icon="inline-start" />
-                  {t("cp_open_endpoint")}
-                </Link>
-              )}
-              <Link href={marketSettingsPath("browse", { media })} className={buttonVariants({ variant: "link", size: "sm" })}>
-                <Store aria-hidden data-icon="inline-start" />
-                {t("cp_endpoint_from_market")}
-              </Link>
-            </div>
+      {requests && requests.length > 0 && (
+        <FieldRow label={t("cp_request_address")} group>
+          <RequestAddresses
+            requests={requests}
+            baseUrl={baseUrl}
+            modelId={row.model_id}
+            overrides={row.path_overrides}
+            onChange={(next) => onUpdate({ path_overrides: next })}
+          />
+        </FieldRow>
+      )}
 
-            {requests && requests.length > 0 && (
-              <FieldRow label={t("cp_request_address")} group>
-                <RequestAddresses
-                  requests={requests}
-                  baseUrl={baseUrl}
-                  modelId={row.model_id}
-                  overrides={row.path_overrides}
-                  onChange={(next) => onUpdate({ path_overrides: next })}
-                />
-              </FieldRow>
-            )}
-
-            <FieldRow label={t("cp_model_entry_column")} hint={<EntryHint entry={matchedEntryFor(row)} />}>
-              <EntryDetail entry={matchedEntryFor(row)} />
-            </FieldRow>
-          </div>
-        </CollapsibleContent>
-      </Collapsible>
+      <FieldRow label={t("cp_model_entry_column")} hint={<EntryHint entry={matchedEntryFor(row)} />}>
+        <EntryDetail entry={matchedEntryFor(row)} />
+      </FieldRow>
 
       <FieldRow
         label={t("cp_model_multiplier_label")}

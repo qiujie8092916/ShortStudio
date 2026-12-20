@@ -1,6 +1,5 @@
 """单条生成路由（分镜图 / 视频 / 资产图）集成测试：真实 ProjectManager + 真实 SQLite GenerationQueue。"""
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -26,14 +25,17 @@ from tests.speech_contract_cases import SPEECH_CONTRACT_CASES, SpeechContractCas
 
 
 def _default_segments() -> list[dict[str, Any]]:
-    prompt = "旷野"
+    prompt = {
+        "scene": "旷野",
+        "composition": {"shot_type": "Medium Shot", "lighting": "natural", "ambiance": "calm"},
+    }
     return [
         {
             "segment_id": "E1S01",
             "duration_seconds": 4,
             "novel_text": "风吹过旷野。",
             "image_prompt": prompt,
-            "video_prompt": "转身",
+            "video_prompt": {},
             "segment_break": False,
             "characters_in_segment": [],
             "scenes": [],
@@ -45,7 +47,7 @@ def _default_segments() -> list[dict[str, Any]]:
             "duration_seconds": 4,
             "novel_text": "风吹过旷野。",
             "image_prompt": prompt,
-            "video_prompt": "转身",
+            "video_prompt": {},
             "segment_break": False,
             "characters_in_segment": ["Alice"],
             "scenes": ["祠堂"],
@@ -57,7 +59,7 @@ def _default_segments() -> list[dict[str, Any]]:
             "duration_seconds": 4,
             "novel_text": "风吹过旷野。",
             "image_prompt": prompt,
-            "video_prompt": "转身",
+            "video_prompt": {},
             "segment_break": True,
             "characters_in_segment": ["Alice"],
             "scenes": ["祠堂"],
@@ -187,38 +189,20 @@ class TestGenerateRouter:
                 "/api/v1/projects/demo/generate/storyboard/E1S02",
                 json={
                     "script_file": "episode_1.json",
-                    "prompt": "雨夜",
+                    "prompt": {
+                        "scene": "雨夜",
+                        "composition": {"shot_type": "Medium Shot", "lighting": "暖光", "ambiance": "薄雾"},
+                    },
                 },
             )
-            assert sb.status_code == 200, sb.text
-            sb_body = sb.json()
-            assert sb_body["success"] is True
-            assert sb_body["deduped"] is False
-            assert "message" in sb_body
-            sb_row = await queue.get_task(sb_body["task_id"])
-            assert sb_row is not None
-            assert (sb_row["project_name"], sb_row["task_type"], sb_row["media_type"], sb_row["resource_id"]) == (
-                "demo",
-                "storyboard",
-                "image",
-                "E1S02",
-            )
-            assert sb_row["source"] == "webui"
-
-            sb_dup = await client.post(
-                "/api/v1/projects/demo/generate/storyboard/E1S02",
-                json={"script_file": "episode_1.json", "prompt": "雨夜"},
-            )
-            assert sb_dup.status_code == 200
-            assert sb_dup.json()["deduped"] is True
-            assert sb_dup.json()["task_id"] == sb_body["task_id"]
-
+            assert sb.status_code == 404
+            assert (await queue.list_tasks(project_name="demo"))["total"] == 0
             video = await client.post(
                 "/api/v1/projects/demo/generate/video/E1S01",
                 json={
                     "script_file": "episode_1.json",
                     "duration_seconds": 5,
-                    "prompt": "奔跑",
+                    "prompt": {"action": "奔跑", "camera_motion": "Static", "ambiance_audio": "雨声"},
                 },
             )
             assert video.status_code == 200, video.text
@@ -245,7 +229,7 @@ class TestGenerateRouter:
             assert char_dup.status_code == 200
             assert char_dup.json()["deduped"] is True
 
-        assert (await queue.list_tasks(project_name="demo"))["total"] == 6
+        assert (await queue.list_tasks(project_name="demo"))["total"] == 5
 
     @pytest.mark.parametrize(
         ("route", "payload", "excess"),
@@ -271,6 +255,10 @@ class TestGenerateRouter:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             result = await client.post(f"/api/v1/projects/demo/generate/{route}", json=payload)
 
+        if route.startswith("storyboard/"):
+            assert result.status_code == 404
+            assert (await queue.list_tasks(project_name="demo"))["items"] == []
+            return
         assert result.status_code == 400, result.text
         assert result.json()["detail"] == i18n_message(
             "image_reference_images_exceeded", model="GPT Image 2", count=1, limit=0, names=excess
@@ -282,7 +270,7 @@ class TestGenerateRouter:
         assert (await queue.list_tasks(project_name="demo"))["items"] == []
 
     @pytest.mark.parametrize("previous_state", ["active-pending", "available"])
-    async def test_storyboard_counts_active_or_available_previous_image_against_limit(
+    async def test_retired_storyboard_does_not_enqueue_with_previous_image(
         self, tmp_path, monkeypatch, db_factory, previous_state
     ):
         segments = _default_segments()
@@ -315,67 +303,8 @@ class TestGenerateRouter:
                 json={"script_file": "episode_1.json", "prompt": "雨夜"},
             )
 
-        assert response.status_code == 400, response.text
-        assert response.json()["diagnostic"] == {
-            "code": "image_reference_images_exceeded",
-            "params": {
-                "model": "gpt-image-2",
-                "count": 5,
-                "limit": 4,
-                "names": "E1S01",
-                "previous_storyboard": "E1S01",
-            },
-        }
+        assert response.status_code == 404
         assert (await queue.list_tasks(project_name="demo"))["total"] == before_total
-
-    async def test_storyboard_reloads_script_when_previous_finishes_before_queue_probe(
-        self, tmp_path, monkeypatch, db_factory
-    ):
-        """回归：查活动任务期间前一条分镜刚好落盘并登记，路由必须重读剧本计入前镜参考数。"""
-        segments = _default_segments()
-        segments[0]["generated_assets"] = {}
-        segments[1]["products_in_shot"] = ["保温杯"]
-        pm, project_dir = _seed_project(
-            tmp_path, script={"episode": 1, "content_mode": "narration", "segments": segments}
-        )
-        previous_path = project_dir / "storyboards" / "scene_E1S01.png"
-        previous_path.unlink()
-
-        class _ProbeRaceQueue(GenerationQueue):
-            async def get_active_tasks_for_resources(self, **kwargs):
-                def _commit_previous():
-                    previous_path.write_bytes(b"png")
-                    script_path = project_dir / "scripts" / "episode_1.json"
-                    data = json.loads(script_path.read_text(encoding="utf-8"))
-                    data["segments"][0]["generated_assets"] = {"storyboard_image": "storyboards/scene_E1S01.png"}
-                    script_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                    _register_all_artifacts(project_dir, pm.load_project("demo"), data)
-
-                await asyncio.to_thread(_commit_previous)
-                return await super().get_active_tasks_for_resources(**kwargs)
-
-        race_queue = _ProbeRaceQueue(session_factory=db_factory, project_manager=pm)
-        use_image_admission_context(monkeypatch, fake_resolve_ctx(FakeGenerator(), image_max_reference_images=4))
-        app, _q = _build_app(monkeypatch, pm, db_factory, queue=race_queue)
-
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.post(
-                "/api/v1/projects/demo/generate/storyboard/E1S02",
-                json={"script_file": "episode_1.json", "prompt": "雨夜"},
-            )
-
-        assert response.status_code == 400, response.text
-        assert response.json()["diagnostic"] == {
-            "code": "image_reference_images_exceeded",
-            "params": {
-                "model": "gpt-image-2",
-                "count": 5,
-                "limit": 4,
-                "names": "E1S01",
-                "previous_storyboard": "E1S01",
-            },
-        }
-        assert (await race_queue.list_tasks(project_name="demo"))["items"] == []
 
     async def test_pending_prompts_and_pending_authoring_refused_before_enqueue(
         self, tmp_path, monkeypatch, db_factory
@@ -393,8 +322,7 @@ class TestGenerateRouter:
                 "/api/v1/projects/demo/generate/storyboard/E1S02",
                 json={"script_file": "episode_1.json", "prompt": "请求体里带的提示词不算数"},
             )
-            assert r_sb.status_code == 409
-            assert "第 1 集 · S02" in str(r_sb.json()["detail"])
+            assert r_sb.status_code == 404
 
             r_vid = await client.post(
                 "/api/v1/projects/demo/generate/video/E1S01",
@@ -449,8 +377,11 @@ class TestGenerateRouter:
                 {
                     id_field: "E1S01",
                     narrator_field: "风吹过旷野。",
-                    "image_prompt": "旷野",
-                    "video_prompt": "风吹草动",
+                    "image_prompt": {
+                        "scene": "旷野",
+                        "composition": {"shot_type": "Medium Shot", "lighting": "natural", "ambiance": "calm"},
+                    },
+                    "video_prompt": {"action": "风吹草动", "camera_motion": "Static"},
                     "generated_assets": {"storyboard_image": "storyboards/scene_E1S01.png"},
                 }
             ],
@@ -463,7 +394,11 @@ class TestGenerateRouter:
                 "/api/v1/projects/demo/generate/video/E1S01",
                 json={
                     "script_file": "episode_1.json",
-                    "prompt": "阿离回头",
+                    "prompt": {
+                        "action": "阿离回头",
+                        "camera_motion": "Static",
+                        "dialogue": [{"speaker": "阿离", "line": "快走。"}],
+                    },
                 },
             )
 
@@ -640,15 +575,15 @@ class TestGenerateRouter:
             assert (
                 await client.post(
                     "/api/v1/projects/demo/generate/storyboard/E1S02",
-                    json={"script_file": "episode_1.json", "prompt": {"scene": "旧对象"}},
+                    json={"script_file": "episode_1.json", "prompt": {"composition": {}}},
                 )
-            ).status_code == 422
+            ).status_code == 404
             assert (
                 await client.post(
                     "/api/v1/projects/demo/generate/storyboard/E1S02",
                     json={"script_file": "episode_1.json", "prompt": ""},
                 )
-            ).status_code == 400
+            ).status_code == 404
             assert (
                 await client.post(
                     "/api/v1/projects/demo/generate/video/E1S02",
@@ -658,7 +593,7 @@ class TestGenerateRouter:
 
             # Unbound script rejected for both storyboard and video
             pm.update_project("demo", lambda p: p.update(episodes=[]))
-            for endpoint in ("storyboard", "video"):
+            for endpoint in ("video",):
                 resp = await client.post(
                     f"/api/v1/projects/demo/generate/{endpoint}/E1S01",
                     json={"script_file": "episode_1.json", "prompt": "x"},
@@ -772,7 +707,7 @@ class TestVideoRouteGateAndAdAndReferenceAdmission:
             assert seen_buckets == ["i2v"]
             assert (await queue.list_tasks(project_name="sb-ok"))["total"] == 1
 
-    @pytest.mark.parametrize("endpoint", ["storyboard", "video"], ids=["分镜图", "图生视频"])
+    @pytest.mark.parametrize("endpoint", ["video"])
     async def test_reference_admission_blocks_unregistered_deleted_and_sheetless_assets(
         self, tmp_path, monkeypatch, db_factory, endpoint: str
     ):
@@ -870,12 +805,6 @@ async def test_end_frame_out_of_range_duration_refused_before_enqueue_and_http(
     )
     segments = _default_segments()
     segments[0].update(duration_seconds=8, end_frame_image="end_frames/scene_E1S01.png")
-    segments[1].update(duration_seconds=5, generated_assets={"storyboard_image": "storyboards/scene_E1S02.png"})
-    segments[2].update(
-        duration_seconds=5,
-        video_model="gemini-vertex/veo-3.1-generate-001",
-        generated_assets={"storyboard_image": "storyboards/scene_E1S03.png"},
-    )
     pm, project_dir = _seed_project(
         tmp_path,
         project_updates={"video_provider_i2v": "gemini-vertex/veo-3.1-generate-001"},
@@ -890,18 +819,8 @@ async def test_end_frame_out_of_range_duration_refused_before_enqueue_and_http(
             "/api/v1/projects/demo/generate/video/E1S01",
             json={"script_file": "episode_1.json", "prompt": "转身", "duration_seconds": submitted_duration},
         )
-        inherited = await client.post(
-            "/api/v1/projects/demo/generate/video/E1S02",
-            json={"script_file": "episode_1.json", "prompt": "转身"},
-        )
-        overridden = await client.post(
-            "/api/v1/projects/demo/generate/video/E1S03",
-            json={"script_file": "episode_1.json", "prompt": "转身"},
-        )
     assert response.status_code == 422, response.text
     assert "首尾帧" in response.json()["detail"]
-    assert inherited.status_code == 422, inherited.text
-    assert overridden.status_code == 422, overridden.text
     assert (await queue.list_tasks(project_name="demo"))["items"] == []
     assert len(http_mock.calls) == 0
     assert pm.load_script("demo", "episode_1.json")["segments"][0]["duration_seconds"] == 8

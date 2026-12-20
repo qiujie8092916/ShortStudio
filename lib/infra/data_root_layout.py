@@ -2,7 +2,7 @@
 
 数据根（``app_data_dir()``）是一次部署存放运行数据的目录，项目只是其中一类数据。
 代码中其它地方不自行拼接数据根下的条目，也不从项目目录反推数据根，一律经
-:class:`DataRootLayout` 取位置（ADR 0023）。
+:class:`DataRootLayout` 取位置（ADR 0088）。
 
 项目收在数据根下的 ``projects/`` 里，其余运行数据以无前缀的名字与之并列。
 
@@ -141,11 +141,6 @@ class DataRootLayout:
     def top_level_entries(self) -> tuple[Path, ...]:
         """数据根下由布局登记的全部顶层条目：项目目录与各类运行数据。"""
         return (self.projects_dir, *self.system_dirs, self.sqlite_db_path)
-
-    @property
-    def render_downloads_dir(self) -> Path:
-        """已兑换的剪辑下载标记，凭证过期后回收。"""
-        return self.runtime_dir / "render-downloads"
 
     @property
     def generation_admission_locks_dir(self) -> Path:

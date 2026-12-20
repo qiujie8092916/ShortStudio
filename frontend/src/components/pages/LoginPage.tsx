@@ -2,12 +2,11 @@ import { useState, type FormEvent } from "react";
 import { ExternalLink, Loader2 } from "lucide-react";
 import { useAutoFocus } from "@/hooks/useAutoFocus";
 import { errMsg, voidPromise } from "@/utils/async";
-import { ROUTE_APP_STUDIO } from "@/app-routes";
-import { useLocation, useRouter } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { useTranslation } from "react-i18next";
 import { useAuthStore } from "@/stores/auth-store";
 import { safeReturnPath } from "@/utils/safe-url";
-import { BRAND, getDocsPageUrl } from "@/branding";
+import { BRAND } from "@/branding";
 import type { LoginResponse, ErrorResponse } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,9 +19,7 @@ export function LoginPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [, setLocation] = useLocation();
-  const router = useRouter();
-  const useRawSearch = router.searchHook;
-  const search = useRawSearch(router);
+  const search = useSearch();
   const login = useAuthStore((s) => s.login);
   const usernameRef = useAutoFocus<HTMLInputElement>();
 
@@ -54,7 +51,11 @@ export function LoginPage() {
       const data = await resp.json() as LoginResponse;
       login(data.access_token, username);
       const returnTo = safeReturnPath(new URLSearchParams(search).get("from"));
-      setLocation(returnTo ?? ROUTE_APP_STUDIO, { replace: true });
+      if (returnTo === "/app/shorts") {
+        window.location.assign("/app/shorts");
+        return;
+      }
+      setLocation(returnTo ?? "/app/projects");
     } catch (err) {
       setError(errMsg(err, t("auth:login_failed")));
     } finally {
@@ -119,13 +120,14 @@ export function LoginPage() {
           </Button>
         </form>
 
+        <p className="text-center text-xs text-muted-foreground">{t("auth:first_login_help")}</p>
         <a
-          href={getDocsPageUrl(i18n.language, "guide/faq#default-login")}
+          href="https://github.com/ArcReel/ArcReel"
           target="_blank"
           rel="noopener noreferrer"
           className="focus-ring -mt-2 inline-flex items-center gap-1 self-center rounded-sm text-center text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
         >
-          {t("auth:first_login_help")}
+          Powered by ArcReel — https://github.com/ArcReel/ArcReel
           <ExternalLink className="size-3" aria-hidden />
         </a>
       </div>

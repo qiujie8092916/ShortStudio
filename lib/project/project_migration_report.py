@@ -1,6 +1,6 @@
 """Persistent report of what a project's last migration changed and lost.
 
-The report holds two groups the user is told about once (ADR 0025): what the
+The report holds two groups the user is told about once (ADR 0098): what the
 migration adjusted (a legacy shape normalized with the other copy kept as a
 backup, a placeholder added, a structural defect repaired) and what it could not
 carry over (files that cannot be read, legacy narration audio whose basis cannot
@@ -9,11 +9,12 @@ is informational and never blocks anything, unlike the migration verdict
 (:mod:`lib.project.project_migration_failure`). It lives beside ``project.json``
 so the production status can surface it without a database round trip.
 
-The runner journals the pending report with the converted files, promotes the
-schema, then publishes the report. A failed operation restores the originals.
-Unfinished reports from earlier releases are carried forward on retry. Archive
-import adds any placeholder adjustments and acknowledges the report once the
-user confirms the import.
+The migration runner writes it when a chain finishes. A chain that fails after
+adjusting files writes an incomplete report holding those adjustments, so
+the retry that finishes the chain still reports them; an incomplete report is
+never shown. A chain that fails only after committing the current schema is not
+rerun, so the runner completes its report when it finds the project current. Archive import adds its placeholder adjustments to the staged
+report and acknowledges it once the user confirms the import.
 """
 
 import json
@@ -23,7 +24,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -99,13 +100,6 @@ MigrationAdjustmentCode = Literal[
     "episode_source_alias_preserved",
     "history_conflict_preserved",
     "retired_draft_trashed",
-    "source_original_preserved",
-    "source_unresolved",
-    "grid_per_batch",
-    "timeline_revisions_split",
-    "timeline_range_unknown",
-    "prompt_original_preserved",
-    "script_plan_discarded",
     "draft_name_conflict_resolved",
     "duplicate_episode_entry_removed",
     "shared_script_binding_split",
@@ -154,17 +148,6 @@ class MigrationReport(BaseModel):
     """Artifacts that were not carried over: left on disk, not registered."""
     acknowledged_at: str | None = None
     """When the user dismissed the notice or confirmed the import that showed this report."""
-
-    def public_payload(self) -> dict[str, Any]:
-        """保留旧响应的 reason 字段，文件诊断原文（可能含本机路径）只留在本地报告。"""
-        payload = self.model_dump(mode="json")
-        for item in payload["skipped"]:
-            item["reason"] = (
-                "Legacy narration settings are missing"
-                if item["category"] == "legacy_audio_basis"
-                else "File could not be read"
-            )
-        return payload
 
     @property
     def item_count(self) -> int:
@@ -229,8 +212,7 @@ def migration_report_path(project_dir: Path) -> Path:
 
 
 def _utc_now() -> str:
-    # 新恢复的记录可能在同一秒内扩充报告，旧确认只能匹配用户看到的那一份。
-    return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _merge_adjustments(
@@ -269,7 +251,7 @@ def build_migration_report(
         to_schema_version=to_schema_version,
         complete=complete,
         registered=dict(sorted(outcome.registered.items())) if outcome is not None else {},
-        adjusted=_merge_adjustments((), adjusted),
+        adjusted=list(adjusted),
         skipped=list(outcome.skipped) if outcome is not None else [],
     )
 
@@ -319,11 +301,11 @@ def write_migration_report(project_dir: Path, report: MigrationReport) -> None:
     """Persist the report, replacing any earlier one. Raises when it cannot be written.
 
     「未能带入」只收读不出的文件与没有合成设置记录的旧版旁白音频（``category`` 非空）；依据算不出
-    的跳过与需要重新规划的条目的产物在这里统一去掉。迁移链与归档导入的报告都经过
+    的跳过与需要重新规划的条目的产物在这里统一去掉（ADR 0098）。迁移链与归档导入的报告都经过
     这里，不靠各条跳过路径各自记得。
     """
 
-    replan = _units_needing_replan(project_dir) if report.skipped else frozenset()
+    replan = _units_needing_replan(project_dir)
     kept = [
         item
         for item in report.skipped
@@ -332,10 +314,6 @@ def write_migration_report(project_dir: Path, report: MigrationReport) -> None:
     ]
     if len(kept) != len(report.skipped):
         report = report.model_copy(update={"skipped": kept})
-    _persist_report(project_dir, report)
-
-
-def _persist_report(project_dir: Path, report: MigrationReport) -> None:
     payload = json.dumps(report.model_dump(), ensure_ascii=False, indent=2).encode("utf-8")
     atomic_write_bytes(migration_report_path(project_dir), payload)
 
@@ -408,13 +386,12 @@ def acknowledge_migration_report(project_dir: Path, *, migrated_at: str | None =
     otherwise come back on the next read while the caller reports success.
     """
 
-    report = visible_migration_report(project_dir)
-    if report is None:
+    report = load_migration_report(project_dir)
+    if report is None or report.acknowledged_at is not None:
         return False
     if migrated_at is not None and report.migrated_at != migrated_at:
         return False
-    # 报告生成时已筛过跳过项，确认时不再遍历各集脚本。
-    _persist_report(project_dir, report.model_copy(update={"acknowledged_at": _utc_now()}))
+    write_migration_report(project_dir, report.model_copy(update={"acknowledged_at": _utc_now()}))
     return True
 
 

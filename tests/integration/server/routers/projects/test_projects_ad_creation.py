@@ -19,7 +19,7 @@ class TestProjectsRouter:
             created = client.post(
                 "/api/v1/projects",
                 json={
-                    "generation_mode": "storyboard",
+                    "generation_mode": "reference_video",
                     "name": "ad-default",
                     "title": "Ad",
                     "content_mode": "ad",
@@ -30,7 +30,7 @@ class TestProjectsRouter:
             project = created.json()["project"]
             assert project["content_mode"] == "ad"
             assert project["target_duration"] == 60
-            assert "brief" not in project
+            assert project["brief"] == ""
             assert project["episodes"] == [
                 {"episode": 1, "title": "", "script_file": "scripts/episode_1.json", "source_origin": "none"}
             ]
@@ -40,7 +40,7 @@ class TestProjectsRouter:
             custom = client.post(
                 "/api/v1/projects",
                 json={
-                    "generation_mode": "storyboard",
+                    "generation_mode": "reference_video",
                     "name": "ad-custom",
                     "content_mode": "ad",
                     "target_duration": 47,
@@ -50,31 +50,25 @@ class TestProjectsRouter:
             assert custom.status_code == 200
             stored = pm.load_project("ad-custom")
             assert stored["target_duration"] == 47
-            assert "brief" not in stored
-            url = "/api/v1/projects/ad-custom/episodes/1/source"
-            source = client.get(url).json()
-            assert source["text"] == "卖点"
-            edit = {"revision": source["revision"], "text": "新卖点"}
-            assert client.put(url, json=edit).status_code == 200
-            assert client.put(url, json=edit).status_code == 409
-            assert client.patch("/api/v1/projects/ad-custom", json={"brief": None}).status_code == 422
-            assert client.get(url).json()["text"] == "新卖点"
+            assert stored["brief"] == "卖点"
 
     @pytest.mark.parametrize(
         ("payload", "expected_status"),
         [
+            ({"name": "legacy", "generation_mode": "storyboard", "content_mode": "ad"}, 422),
             ({"name": "ad-a", "content_mode": "ad", "default_duration": 8}, 400),
             ({"name": "ad-etd", "content_mode": "ad", "episode_target_duration": 120}, 400),
+            ({"name": "ad-b", "content_mode": "ad", "grid_storyboard": True}, 422),
             ({"name": "ad-c", "content_mode": "ad", "target_duration": 0}, 422),
-            ({"name": "n-a", "content_mode": "narration", "target_duration": 60}, 400),
-            ({"name": "n-b", "content_mode": "narration", "brief": "x"}, 400),
+            ({"name": "n-a", "content_mode": "narration", "target_duration": 60}, 422),
+            ({"name": "n-b", "content_mode": "narration", "brief": "x"}, 422),
         ],
     )
     def test_create_ad_project_rejects_incompatible_fields(self, tmp_path, monkeypatch, payload, expected_status):
         pm = ProjectManager(tmp_path)
         client = build_projects_client(monkeypatch, pm)
         with client:
-            resp = client.post("/api/v1/projects", json={"generation_mode": "storyboard", **payload})
+            resp = client.post("/api/v1/projects", json={"generation_mode": "reference_video", **payload})
             assert resp.status_code == expected_status
             assert not pm.project_exists(payload["name"])
 
@@ -92,17 +86,27 @@ class TestProjectsRouter:
             assert updated.status_code == 200
             assert pm.load_project("ad-ready")["target_duration"] == 23
 
+            brief_set = client.patch("/api/v1/projects/ad-ready", json={"brief": "新卖点"})
+            assert brief_set.status_code == 200
+            assert pm.load_project("ad-ready")["brief"] == "新卖点"
+
+            brief_clear = client.patch("/api/v1/projects/ad-ready", json={"brief": None})
+            assert brief_clear.status_code == 200
+            assert pm.load_project("ad-ready")["brief"] == ""
+
             ad_before = pm.load_project("ad-ready")
             for bad_patch in (
                 {"default_duration": 8},
                 {"default_duration": None},
                 {"episode_target_duration": 120},
                 {"episode_target_duration": None},
+                {"grid_storyboard": True},
                 {"target_duration": None},
             ):
                 assert client.patch("/api/v1/projects/ad-ready", json=bad_patch).status_code == 400
             assert pm.load_project("ad-ready") == ad_before
 
             ready_before = pm.load_project("ready")
-            assert client.patch("/api/v1/projects/ready", json={"target_duration": 60}).status_code == 400
+            for bad_patch in ({"target_duration": 60}, {"brief": "x"}):
+                assert client.patch("/api/v1/projects/ready", json=bad_patch).status_code == 400
             assert pm.load_project("ready") == ready_before

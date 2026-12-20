@@ -1,0 +1,186 @@
+.usage-scroll {
+  container: usagegrid / inline-size;
+  min-width: 0;
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 0 0 0.75rem 0.75rem;
+}
+.usage-table {
+  width: 100%;
+  min-width: var(--cols, 0);
+  table-layout: fixed;
+}
+.usage-table > thead th {
+  position: relative;
+}
+.usage-table th [role="slider"] {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.usage-table th [role="slider"]::before {
+  content: "";
+  position: absolute;
+  right: 3px;
+  top: 22%;
+  bottom: 22%;
+  width: 1px;
+  background: var(--border);
+}
+.usage-table th [role="slider"]:is(:focus-visible, :hover, :active)::before {
+  background: var(--primary);
+  width: 3px;
+  top: 0;
+  bottom: 0;
+}
+.usage-table td > * {
+  max-width: 100%;
+}
+.usage-table td[data-field="actions"] button,
+.usage-table td[data-field="actions"] a {
+  white-space: normal;
+  height: auto;
+  min-height: 1.8rem;
+  max-width: 100%;
+}
+@container usagegrid (820px < width < 64rem) {
+  .session-calls {
+    min-width: 64rem;
+  }
+}
+@container usagegrid (width <= 820px) {
+  .usage-table.studio-table {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .usage-table.studio-table > colgroup,
+  .usage-table.studio-table > thead {
+    display: none;
+  }
+  .usage-table.studio-table > tbody {
+    display: block;
+  }
+  .usage-table.studio-table > tbody > tr {
+    border-top: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.7rem;
+    padding: 0.9rem;
+  }
+  .usage-table.studio-table > tbody > tr > td {
+    display: block;
+    min-width: 0;
+    text-align: start;
+    border-top: 0;
+    padding: 0;
+  }
+  .usage-table.studio-table > tbody > tr > td[data-label]::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--muted-foreground);
+    font-size: 0.75rem;
+    margin-bottom: 0.15rem;
+  }
+  .usage-table.studio-table > tbody > tr > td:is([colspan], [data-field="actions"], [data-field="error"]) {
+    grid-column: 1/-1;
+  }
+  .usage-table.studio-table > tbody > tr > td[data-field="actions"]::before {
+    display: none;
+  }
+}
+
+@container page (width < 36rem) {
+  .usage-status.st-switch {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+  }
+  .usage-status.st-switch label {
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+}
+
+.usage-toolbar {
+  display: flex;
+  gap: 0.7rem;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 0.85rem 1rem;
+}
+.usage-toolbar > h3 {
+  flex-shrink: 0;
+}
+.usage-controls {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.usage-table th[draggable] {
+  cursor: grab;
+  user-select: none;
+}
+.usage-table th[data-over] {
+  box-shadow: inset 3px 0 var(--primary);
+}
+.usage-sort {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.usage-sort svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  opacity: 0.55;
+}
+.usage-table th[aria-sort] .usage-sort,
+.usage-sort:hover {
+  color: var(--primary);
+}
+.usage-table th[aria-sort] svg {
+  opacity: 1;
+}
+.usage-table .text-right .usage-sort {
+  justify-content: flex-end;
+}
+@container usagegrid (width > 820px) {
+  .usage-table [data-pin] {
+    position: sticky;
+    z-index: 2;
+    background: var(--card);
+    box-shadow: 0 0 0 1px var(--border);
+  }
+  .usage-table th[data-pin] {
+    z-index: 3;
+    background: var(--muted);
+  }
+  .usage-table tbody tr:hover td[data-pin] {
+    background: var(--muted);
+  }
+}
+@container usagegrid (width <= 820px) {
+  .usage-table [data-pin] {
+    position: static;
+  }
+}
+
+@container usagegrid (width <= 820px) {
+  .usage-table.studio-table > tbody > tr > td:is([data-numeric], .text-right) {
+    text-align: start;
+  }
+  .session-calls > tbody > tr > td:nth-child(2) {
+    grid-column: 1/-1;
+  }
+}

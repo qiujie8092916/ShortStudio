@@ -2,46 +2,35 @@
 
 import asyncio
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from math import ceil
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from lib.artifacts.version_manager import UnmanagedSnapshotPathError, VersionManager, content_version_of
-from lib.artifacts.version_media import MEDIA_INFO, MEDIA_KINDS, version_media
+from lib.artifacts.version_manager import VersionManager
 from lib.bgm.library import read_bgm_library
 from lib.edit_timeline.errors import EditTimelineError
-from lib.edit_timeline.model import ClipTrim, seconds_to_microseconds
-from lib.infra.api_errors import NotFoundError
-from lib.infra.content_digest import CONTENT_DIGEST_RE
-from lib.material.storage import ContentVersion, VersionSnapshotCorruptedError
-from lib.material.work_files import (
-    MaterialConnectionUnavailableError,
-    MaterialFetchFailedError,
-    ensure_content_version_file,
-    ensure_work_file,
-)
+from lib.edit_timeline.model import MICROSECONDS_PER_SECOND, seconds_to_microseconds
+from lib.edit_timeline.takes import take_file
 from lib.project.project_manager import ProjectManager
 from lib.project.resource_paths import resource_relative_path
-from lib.project.source_language import project_source_language
 from lib.script.script_editor import ScriptEditError, resolve_items
+from lib.script.script_models import item_duration
+from lib.speech.audio_utils import probe_existing_audio_duration_seconds, probe_existing_video_duration_seconds
 from lib.speech.narration_config import USE_TTS, project_narration_delivery
-from lib.speech.speech_artifact_provenance import SubtitleUtteranceEvidence, project_subtitle_utterances
 from lib.speech.speech_composition import SpeechMode, admit_script_unit
-from lib.speech.speech_rate import estimate_spoken_seconds, project_speech_rate_override
 
 
 @dataclass(frozen=True, slots=True)
 class ScriptUnit:
     """脚本里的一个视频单元及其发声归属；归属判不出（混合发声、待重新规划）时为 None。
 
-    ``subtitle_sentences`` 保留从台词与画外音切分出的字幕原句，逐条改字时按原句匹配。
+    ``subtitle_text`` 是该单元台词与画外音的原文，字幕草稿由它切分而来。
     """
 
     unit_id: str
     speech_mode: SpeechMode | None
     scripted_duration_us: int
-    subtitle_sentences: tuple[SubtitleUtteranceEvidence, ...] = ()
+    subtitle_text: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,25 +73,8 @@ class EpisodeSources:
     tts_narration: bool
     bgm: Mapping[str, BgmMedia] = field(default_factory=dict)
 
-    by_id: dict[str, ScriptUnit] = field(init=False, repr=False)
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "by_id", {unit.unit_id: unit for unit in self.script.units})
-
-    def whole_range(self, unit_id: str) -> ClipTrim:
-        media = self.media[unit_id]
-        unit = self.unit(unit_id)
-        duration = media.video_duration_us or (unit.scripted_duration_us if unit else 0)
-        if not duration:
-            raise EditTimelineError(
-                "duration_missing", f"请在脚本中为镜头 {unit_id} 填写大于零的时长。", unit_id=unit_id
-            )
-        return ClipTrim(
-            in_us=0, out_us=duration, basis_version=media.video_version if media.video_duration_us else None
-        )
-
     def unit(self, unit_id: str) -> ScriptUnit | None:
-        return self.by_id.get(unit_id)
+        return next((unit for unit in self.script.units if unit.unit_id == unit_id), None)
 
 
 def _episode_script_file(project: Mapping[str, Any], episode: int) -> str:
@@ -134,123 +106,105 @@ def load_episode_script_units(projects: ProjectManager, project_name: str, episo
         if not isinstance(unit_id, str) or not unit_id:
             continue
         admission = admit_script_unit(kind, item, ignore_marker=True)
-        duration = item.get("duration_seconds")
-        if type(duration) is not int or duration <= 0:
-            duration = ceil(
-                sum(
-                    estimate_spoken_seconds(
-                        line.text, project_source_language(project), project_speech_rate_override(project)
-                    )
-                    for line in admission.preparation.utterances
-                )
-            )
         units.append(
             ScriptUnit(
                 unit_id=unit_id,
                 speech_mode=admission.mode,
-                scripted_duration_us=seconds_to_microseconds(duration),
-                subtitle_sentences=(
-                    project_subtitle_utterances(admission.preparation)
-                    if admission.mode is not None
-                    and not admission.preparation.problems
-                    and not item.get("needs_replan")
-                    else ()
-                ),
+                scripted_duration_us=seconds_to_microseconds(item_duration(kind, item)),
+                subtitle_text="\n".join(utterance.text for utterance in admission.preparation.utterances),
             )
         )
     return EpisodeScriptUnits(episode=episode, kind=kind, units=tuple(units))
 
 
-# 值为 True 表示除本地缓存外，还需要补测该内容版本。
-type PendingMedia = dict[ContentVersion, bool]
+def _current_file(
+    project_path: Path, versions: VersionManager, resource_type: str, unit_id: str
+) -> tuple[int, Path] | None:
+    version = versions.get_current_version(resource_type, unit_id)
+    path = project_path / resource_relative_path(resource_type, unit_id)
+    if version <= 0 or not path.is_file():
+        return None
+    return version, path
 
 
-def selected_snapshot(
-    versions: VersionManager, kind: str, key: str, *, pending: PendingMedia | None = None
-) -> dict[str, Any]:
-    """提交补片时也会在事务内调用。只看登记和本地状态，回取与补测由异步入口完成。"""
-    record = versions.get_current_record(kind, key)
-    if not record:
-        return {}
-    root = versions.project_path
-    try:
-        snapshot = versions.resolve_snapshot_path(root, kind, record.get("file"))
-    except UnmanagedSnapshotPathError:
-        return {}
-    formal = root / resource_relative_path(kind, key)
-    local = formal.is_file() and snapshot.is_file()
-    if kind in MEDIA_KINDS and "storage" in record:
-        content = content_version_of(kind, key, record)
-        if content.stored and content.id and content.digest and CONTENT_DIGEST_RE.fullmatch(content.digest):
-            if pending is not None and (not local or MEDIA_INFO not in record):
-                pending[content] = MEDIA_INFO not in record
-            return record
-    return record if local else {}
-
-
-def episode_sources(
-    projects: ProjectManager,
-    project_name: str,
-    script: EpisodeScriptUnits,
-    unit_ids: set[str],
-    *,
-    pending: PendingMedia | None = None,
-) -> EpisodeSources:
-    project_path = projects.get_project_path(project_name)
-    project = projects.load_project(project_name)
+def with_current_videos(
+    project_path: Path, script: EpisodeScriptUnits, unit_ids: tuple[str, ...] | None = None
+) -> EpisodeScriptUnits:
+    """Select existing versioned video files without changing the source or any saved timeline."""
     versions = VersionManager(project_path)
-    media = {}
-    for unit in script.units:
-        key = unit.unit_id
-        if key not in unit_ids:
-            continue
-        video = selected_snapshot(versions, script.video_resource_type, key, pending=pending)
-        picture = version_media(video)
-        sound = version_media(selected_snapshot(versions, "audio", key, pending=pending))
-        media[key] = UnitMedia(
-            video["version"] if video else None,
-            picture.video_us if picture else None,
-            sound.audio_us if sound else None,
-        )
-    return EpisodeSources(
-        script=script,
-        media=media,
-        tts_narration=project_narration_delivery(project) == USE_TTS,
-        bgm=_present_bgm(project_path, project),
+    selected = set(unit_ids) if unit_ids is not None else None
+    ready = tuple(
+        unit
+        for unit in script.units
+        if (selected is None or unit.unit_id in selected)
+        and _current_file(project_path, versions, script.video_resource_type, unit.unit_id)
     )
+    # Explicit selections are atomic. Never silently drop a requested clip.
+    if not ready or (unit_ids is not None and len(ready) != len(unit_ids)):
+        raise EditTimelineError("no_current_video", "尚无可用视频")
+    return replace(script, units=ready)
+
+
+async def _duration_us(path: Path | None, *, video: bool) -> int | None:
+    if path is None:
+        return None
+    probe = probe_existing_video_duration_seconds if video else probe_existing_audio_duration_seconds
+    seconds = await probe(path)
+    return round(seconds * MICROSECONDS_PER_SECOND) if seconds is not None and seconds > 0 else None
+
+
+async def _unit_media(
+    project_path: Path, versions: VersionManager, resource_type: str, key: str, episode: int
+) -> UnitMedia:
+    unit_id, _, take = key.partition("::")
+    if take:
+        video = (
+            await asyncio.to_thread(take_file, project_path, episode, unit_id, take)
+            if resource_type == "reference_videos"
+            else None
+        )
+    else:
+        video = await asyncio.to_thread(_current_file, project_path, versions, resource_type, unit_id)
+    narration = await asyncio.to_thread(_current_file, project_path, versions, "audio", unit_id)
+    video_duration, narration_duration = await asyncio.gather(
+        _duration_us(video[1] if video else None, video=True),
+        _duration_us(narration[1] if narration else None, video=False),
+    )
+    return UnitMedia(
+        video_version=video[0] if video else None,
+        video_duration_us=video_duration,
+        narration_duration_us=narration_duration,
+    )
+
+
+_PROBE_CONCURRENCY = 4
 
 
 async def load_episode_sources(
     projects: ProjectManager, project_name: str, script: EpisodeScriptUnits, unit_ids: set[str]
 ) -> EpisodeSources:
-    pending: PendingMedia = {}
-    sources = await asyncio.to_thread(episode_sources, projects, project_name, script, unit_ids, pending=pending)
-    if not pending:
-        return sources
-    await prepare_remote_media(projects, project_name, pending)
-    return await asyncio.to_thread(episode_sources, projects, project_name, script, unit_ids)
+    """读取 ``unit_ids`` 中仍在脚本里的视频单元的 current 视频与旁白配音，项目的旁白交付方式，以及项目里的 BGM。"""
 
+    def snapshot() -> tuple[Path, dict[str, Any], VersionManager]:
+        project_path = projects.get_project_path(project_name)
+        return project_path, projects.load_project(project_name), VersionManager(project_path)
 
-async def prepare_remote_media(projects: ProjectManager, project_name: str, pending: PendingMedia) -> None:
-    """在写锁外取回，调用方随后重读选用版本。"""
-    root = await asyncio.to_thread(projects.get_project_path, project_name)
-    for content, missing_media in pending.items():
-        try:
-            if missing_media:
-                await ensure_content_version_file(root, content, missing_media=True)
-            else:
-                await ensure_work_file(root, content.locator.path)
-            material = content.material
-            await ensure_work_file(root, resource_relative_path(material.resource_type, material.resource_id))
-        except (
-            MaterialConnectionUnavailableError,
-            MaterialFetchFailedError,
-            VersionSnapshotCorruptedError,
-            FileNotFoundError,
-            NotFoundError,
-        ):
-            # 离线或换版都不能把已登记的视频变成可付费补片的缺口。
-            continue
+    project_path, project, versions = await asyncio.to_thread(snapshot)
+    valid = {unit.unit_id for unit in script.units}
+    wanted = sorted(key for key in unit_ids if key.partition("::")[0] in valid)
+    limiter = asyncio.Semaphore(_PROBE_CONCURRENCY)
+
+    async def probe(unit_id: str) -> UnitMedia:
+        async with limiter:
+            return await _unit_media(project_path, versions, script.video_resource_type, unit_id, script.episode)
+
+    media = await asyncio.gather(*(probe(unit_id) for unit_id in wanted))
+    return EpisodeSources(
+        script=script,
+        media=dict(zip(wanted, media, strict=True)),
+        tts_narration=project_narration_delivery(project) == USE_TTS,
+        bgm=await asyncio.to_thread(_present_bgm, project_path, project),
+    )
 
 
 def _present_bgm(project_path: Path, project: Mapping[str, Any]) -> dict[str, BgmMedia]:
@@ -265,12 +219,8 @@ __all__ = [
     "BgmMedia",
     "EpisodeScriptUnits",
     "EpisodeSources",
-    "PendingMedia",
     "ScriptUnit",
     "UnitMedia",
-    "episode_sources",
     "load_episode_script_units",
     "load_episode_sources",
-    "prepare_remote_media",
-    "selected_snapshot",
 ]

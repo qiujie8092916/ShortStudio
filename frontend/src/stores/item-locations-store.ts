@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { API } from "@/api";
+import { isDemoProject } from "@/onboarding/demo-project";
 import { reportNonAbortError } from "@/utils/async";
 import { parseItemIdEpisode } from "@/utils/episode-display";
 import type { ItemLocation } from "@/types";
@@ -81,7 +82,7 @@ export const useItemLocationsStore = create<ItemLocationsState>((set, get) => {
   };
 
   const fetchChunk = async (projectName: string, ids: string[], gen: number, signal: AbortSignal) => {
-    if (ids.length === 0) return;
+    if (ids.length === 0 || isDemoProject(projectName)) return;
     const request = Symbol();
     for (const id of ids) {
       if (inflightIds.has(id) && visibleCounts.has(id)) pendingBatch.add(id);
@@ -194,7 +195,7 @@ export const useItemLocationsStore = create<ItemLocationsState>((set, get) => {
     },
 
     notifySnapshotReady: (projectName, fingerprintChanged) => {
-      if (!projectName || get().projectName !== projectName) return;
+      if (!projectName || isDemoProject(projectName) || get().projectName !== projectName) return;
       if (fingerprintChanged) inflightIds.clear();
       set((s) => ({
         snapshotRevision: s.snapshotRevision + 1,
@@ -215,7 +216,7 @@ export const useItemLocationsStore = create<ItemLocationsState>((set, get) => {
     },
 
     registerVisible: (projectName, itemIds) => {
-      if (!projectName || itemIds.length === 0) return () => {};
+      if (!projectName || isDemoProject(projectName) || itemIds.length === 0) return () => {};
       ensureProject(projectName);
       const uniqueIds = [...new Set(itemIds.filter(Boolean))];
       if (uniqueIds.length === 0) return () => {};
@@ -244,7 +245,7 @@ export const useItemLocationsStore = create<ItemLocationsState>((set, get) => {
     },
 
     locateNow: async (projectName, itemIds, signal) => {
-      if (!projectName || itemIds.length === 0) return EMPTY_LOCATIONS;
+      if (!projectName || isDemoProject(projectName) || itemIds.length === 0) return EMPTY_LOCATIONS;
       ensureProject(projectName);
       const uniqueIds = [...new Set(itemIds.filter(Boolean))];
       const missing = uniqueIds.filter((id) => {

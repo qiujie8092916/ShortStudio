@@ -54,15 +54,7 @@ The default Docker data root is `projects/` under the Compose directory. The sam
 
 ### Which credentials do I need to configure before starting production? {#required-credentials}
 
-Configure API keys under Settings → Providers ([Unified Providers](./providers.md#media-and-text-providers)) to cover text, image, video, narration, and ArcReel Agent from one place. If you prefer to drive the Agent with an official OAuth subscription or a local ACP command, configure a [direct Agent connection](./providers.md#assistant-providers) under Settings → Agent. If generation fails, first check which model Project Settings actually selects.
-
-### Can I use ArcReel Agent with only an OpenAI-compatible endpoint? {#openai-compatible-agent}
-
-Yes. Check whether your provider supports Chat Completions or Responses. A service that only offers `/chat/completions` works without an Anthropic endpoint.
-
-1. Under Settings → Providers, [connect your custom API gateway](./providers.md#agent-gateway) and enable a text model. Check its primary call endpoint in Model Settings. Model discovery alone does not confirm protocol compatibility.
-2. Check the [engine CLI](./agent-engines.md#cli-lifecycle) under Settings → Agent. Chat Completions uses Pi. Responses defaults to Codex.
-3. Start a new conversation, select the model, and send a message. “Send Test Message” on the provider page only checks text generation. A real conversation verifies that the Agent can start and reply.
+Configure API keys under Settings → Providers ([Unified Providers](./providers.md#media-and-text-providers)) to cover text, image, video, narration, and ArcReel Agent from one place. If you prefer to drive the Agent with an official OAuth subscription or a local ACP command, configure a [direct Agent connection](./providers.md#assistant-providers) under Settings → ArcReel Agent. If generation fails, first check which model Project Settings actually selects.
 
 ### How do I make the Agent start or resume production? {#start-or-resume-assistant}
 
@@ -70,9 +62,9 @@ Open the Agent on the right side of the project and simply ask it to “start pr
 
 If the Agent reports that you are not logged in, cannot start, or have no available model, check:
 
-- For unified provider models: confirm that a valid credential and at least one supported text model are enabled under Settings → Providers, and that the corresponding engine CLI is installed under Settings → Agent.
-- For OAuth subscription direct connections: confirm under Settings → Agent that the connection is saved, OAuth is signed in, and the corresponding CLI is installed.
-- For local ACP direct connections: confirm under Settings → Agent that the connection is saved and the local ACP command is configured and executable.
+- For unified provider models: confirm that a valid credential and at least one supported text model are enabled under Settings → Providers, and that the corresponding engine CLI is installed under Settings → ArcReel Agent.
+- For OAuth subscription direct connections: confirm under Settings → ArcReel Agent that the connection is saved, OAuth is signed in, and the corresponding CLI is installed.
+- For local ACP direct connections: confirm under Settings → ArcReel Agent that the connection is saved and the local ACP command is configured and executable.
 
 A model-discovery warning does not necessarily block message calls, but you should verify the actual model ID.
 
@@ -80,10 +72,10 @@ A model-discovery warning does not necessarily block message calls, but you shou
 
 These messages mean that the underlying agent CLI process did not start normally or could not initialize in time. They do not indicate an error in the screenplay content. Check the following in order:
 
-1. Confirm that the provider credential and text model are enabled, the subscription is signed in or the local ACP command works. Check that the model ID matches one available on the server. You can [install managed releases](./agent-engines.md#cli-lifecycle) of Claude Code, Codex, Pi and Antigravity under **Settings → Agent**.
+1. Confirm that the selected unified provider credential and text model are enabled (or that the OAuth / local ACP direct connection is ready), its CLI is installed (Claude Code, Codex, and Antigravity can install managed releases from Settings; Pi must be installed manually or configured via an explicit path), and the model ID matches an ID actually exposed by the service.
 2. Confirm that the Docker container or server can reach the target upstream API or OAuth endpoint and that proxy, DNS, and TLS settings work.
 3. For OAuth connections in Docker, confirm that the engine state volumes (`claude_data/`, `codex_data/`, `gemini_data/`, `pi_data/`) are mounted across container rebuilds.
-4. Download the diagnostic bundle from Settings → General and inspect the specific upstream status code near the time of the error.
+4. Download diagnostic logs from the About section of Settings and inspect the specific upstream status code near the time of the error.
 
 A successful connectivity check proves only that a minimal request succeeded. Long sessions may still be affected by quotas, context limits, rate limits, or proxy timeouts.
 
@@ -181,7 +173,7 @@ A scanned PDF with no extractable text cannot be used directly and must go throu
 
 Start with Production Status in the episode and any failed tasks. Follow the workspace messages to clear prerequisites:
 
-1. Check whether the episode has a script. Start with a blank script or edit the existing one.
+1. In Narration or Drama, confirm the script plan first. Edit an existing formal script on the timeline. To replace it with a new plan, confirm that plan again.
 2. Check the assets referenced in the script and their required asset sheets. Storyboard to Video also needs a usable storyboard image.
 3. Wait for queued or running tasks. If a task failed, open its details and fix the input or configuration it identifies.
 
@@ -191,13 +183,13 @@ See [Production Stages](./workflows.md#production-stages) for what to review at 
 
 Image, video, and audio jobs use independent task channels. Only queued tasks can be canceled. Once a task starts running, it can no longer be canceled: the provider call already sent runs to completion and its result is saved as an artifact, so the cost already incurred is not wasted. If you are not satisfied with the result, switch back to an earlier version in the version history or regenerate. If you cancel a task with dependencies, the UI lists the queued downstream tasks that will be canceled with it.
 
-Long-text tasks such as episode planning show live waiting phases and elapsed time while running. If a task reaches the local wait limit, ArcReel stops waiting locally and warns that the provider may still complete and charge for the request—check the result before retrying.
+Long-text tasks such as episode planning, script planning, and prompt authoring show live waiting phases and elapsed time while running. If a task reaches the local wait limit, ArcReel stops waiting locally and warns that the provider may still complete and charge for the request—check the result before retrying.
 
 The task panel does not have one retry button that works for every task type. After a failure, expand the error details, correct the configuration or input, then regenerate from the corresponding asset, storyboard, or video action. Do not click Generate repeatedly before understanding the cause.
 
 There is one exception: when a video was generated successfully on the provider side but could not be downloaded, the task panel offers **Retry download**. This action resumes the original provider task and only re-fetches the output. It **does not resubmit the request and is not billed again**, so use it to recover this kind of failure instead of regenerating from the generation entry point. Regenerating creates a new paid task.
 
-Once the retry starts, Usage & cost removes the previous failure entry in each open tab as the task status syncs.
+Once the retry starts, Usage Records removes the previous failure entry in each open tab as the task status syncs.
 
 If the workspace reports that the service is temporarily unavailable, wait for it to come back online and select **Retry download** again.
 
@@ -246,36 +238,29 @@ Built-in speech from the video model, character reference audio, and voice-over 
 
 ### Where can I view costs and Tokens? How can I control spending? {#view-and-control-cost}
 
-Project usage totals include finished generation and Agent calls. If text generation fails, any usage already metered and priced still counts. In Settings → Usage & cost, review totals and individual calls by project, model, and time range: **Pay-as-you-go** (`metered`) calls are estimated at API prices with each currency totaled separately, and calls without a price show as Unpriced instead of counting as 0. **Plan / Subscription** (`subscription`, including OAuth subscriptions and plan API keys) calls show as "Included in subscription" and count only calls and usage, never a converted amount. If you enable over-quota postpaid billing in a provider console (such as Ark Agent Plan), calls beyond the plan quota are still billed separately by the provider; see [Provider and Model Configuration · Subscription Plan Billing](./providers.md#capability-matrix).
+The project overview estimates image, video, and audio costs. Spent also includes reference costs for metered text and Agent calls. If text generation fails, any usage already metered and priced still counts. In Settings → Usage Records, filter by time range and provider to inspect individual calls: **Pay-as-you-go** (`metered`) calls roll into cash reference spend totals, while **Plan / Subscription** (`subscription`, including OAuth subscriptions and plan API keys) calls display as "Included in plan" and are summarized separately by currency as API-equivalent reference estimates without counting toward cash spend. If you enable over-quota postpaid billing in a provider console (such as Ark Agent Plan), calls beyond the plan quota are still billed separately by the provider; see [Provider and Model Configuration · Subscription Plan Billing](./providers.md#capability-matrix).
 
-Estimates use the model's rates for the eligible targets in the current operation. You can still submit when the price is unknown. When a metered call maps to no known model in the model catalog, returns no usage, or has no applicable unit price, it is recorded as "Unpriced" and left out of the totals; subscription calls are never marked "Unpriced". Review different currencies separately instead of adding them together. The provider bill is the source of truth for the final amount.
+Estimates are based on the current model's declared prices and the project structure; they are not the provider's final bill. When a metered call maps to no known model in the model catalog, returns no usage, or has no applicable unit price, it is recorded as "Unpriced" and left out of the totals; subscription calls are never marked "Unpriced". Review different currencies separately instead of adding them together. The provider bill is the source of truth for the final amount.
 
 Validate the model, prompts, and reference-image results with a few shots before batch generation. Review each stage before proceeding to prevent an asset error from causing widespread rework. After a generation timeout, check the provider console for an existing task and avoid repeated retries.
 
-There is no fixed “price per minute” that applies to every project. Evaluate costs using estimates for individual operations, actual call details, and provider bill.
+There is no fixed “price per minute” that applies to every project. Evaluate costs using the project estimate, actual call details, and provider bill.
 
 ### Can I recover content I deleted by mistake? {#recover-deleted-content}
 
-Yes. Every deletion inside a project, whether you or the Agent starts it, becomes a deletion record in the project trash and is kept for 30 days. Open the **Project trash** section under **Project Settings → Files & backup**, select a record, and click **Restore**. A restore only adds and does not overwrite existing content. If the original name or number is already taken, the restored object gets a new name or number, and the notification states it.
+Yes. Every deletion inside a project, whether you or the Agent starts it, becomes a deletion record in the project trash and is kept for 30 days. Open the **Project trash** section under **Project Settings → Project files**, select a record, and click **Restore**. A restore only adds and does not overwrite existing content. If the original name or number is already taken, the restored object gets a new name or number, and the notification states it.
 
-Deleting a whole project moves it to **Deleted projects** in Settings → General. For how each type of object is deleted and restored, restoring after an asset merge, and what the Agent can delete and restore, see [File View and Project Trash](./files-and-trash.md).
+Deleting a whole project moves it to **Deleted projects** on the project list page. For how each type of object is deleted and restored, restoring after an asset merge, and what the Agent can delete and restore, see [File View and Project Trash](./files-and-trash.md).
 
 ### What is the difference between a project ZIP and a full-instance backup? {#project-zip-vs-full-backup}
 
-A project ZIP imports or migrates a single project. Create one with **Export backup** under **Project Settings → Files & backup**. To import it, choose **Import from backup** when creating a project in the lobby. If the project ID already exists, choose **Auto Rename and Import** to keep both copies. Choose one of two export scopes.
-
-- **Current Version Only** keeps the media files in use and all edit revisions in a smaller backup. For a generated storyboard image, the current file is included, but its version history is empty after import. If the selected storyboard image was uploaded manually, the backup also includes the version record for that upload.
-- Choose **All Data** to keep version records for generated media. This includes all media versions and edit revisions.
-
-Neither scope includes delivered files such as final cuts or Jianying drafts. After import you can export them again in the Edit stage from the media and edits; to keep the original files, download them separately in the Edit stage.
-
-A project ZIP does not include global provider settings, login configuration, task and cost records, Agent sessions, or Agent memory. Available provider asset links of the images go along with the project ZIP; see [Project ZIPs and Provider Asset Links](./asset-storage.md#asset-library-in-project-zip) for how they are used after import.
+A project ZIP imports or migrates a single project and can include only the current version or the complete version history. It does not include global provider settings, login configuration, task and cost records, Agent sessions, or Agent memory. Available provider asset links of the images go along with the project ZIP; see [Project ZIPs and Provider Asset Links](./asset-storage.md#asset-library-in-project-zip) for how they are used after import.
 
 A current-version-only ZIP keeps the selected upload record and snapshot for a manually uploaded storyboard image. After import, changes to the storyboard prompt or project style leave the uploaded image current. For an AI-generated storyboard image, the ZIP includes only the current image file.
 
 The project trash is not included in a project ZIP, while a full data-root backup keeps its deletion records. For how to use the project trash, see [File View and Project Trash](./files-and-trash.md).
 
-A deleted project goes to **Deleted projects** in Settings → General, together with its project trash, and is kept for 30 days. You can restore it as a whole or delete it permanently; see [Deleted projects](./files-and-trash.md#deleted-projects).
+A deleted project goes to **Deleted projects** on the project list page, together with its project trash, and is kept for 30 days. You can restore it as a whole or delete it permanently; see [Deleted projects](./files-and-trash.md#deleted-projects).
 
 When an imported project has the same name as an existing one, choosing **Overwrite Existing Project** is the same as deleting the existing project and then importing: the existing project's queued tasks are cancelled; its tasks, usage records, and Agent sessions stay with the deleted project instead of carrying over to the imported one; and the existing project, including its Agent memory, goes to **Deleted projects**. To keep both projects, choose **Auto Rename and Import**.
 
@@ -311,7 +296,7 @@ A generic frontend error cannot identify the root cause. First expand the task e
 docker compose logs arcreel
 ```
 
-You can also download the diagnostic bundle from Settings → General. The diagnostic bundle attempts to mask known credentials in the system summary, but it does not rescan and redact the full contents of existing logs at download time. Before sharing it, manually inspect the entire bundle and remove API keys, Tokens, passwords, the complete `.env`, private endpoint addresses, and project content.
+You can also download diagnostic logs from the About section of Settings. The diagnostic bundle attempts to mask known credentials in the system summary, but it does not rescan and redact the full contents of existing logs at download time. Before sharing it, manually inspect the entire bundle and remove API keys, Tokens, passwords, the complete `.env`, private endpoint addresses, and project content.
 
 ### How do I submit an actionable issue? {#how-to-report-issue}
 

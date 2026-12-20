@@ -1,3 +1,6 @@
+import { tr } from "@/i18n/studioText";
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { KeyRound } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, Loader2, MoreHorizontal, Pencil, Plus, Trash2, Upload, Wifi } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -38,7 +41,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { BillingModeSelect } from "./settings/BillingModeSelect";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ConnectivityDiagnosticCard } from "@/components/pages/settings/ConnectivityDiagnosticCard";
 import type {
   BillingMode,
@@ -81,7 +84,6 @@ interface Props {
   secretFields: CredentialSecretField[];
   secretFieldGroups: string[][];
   onChanged?: () => void;
-  onBillingChange?: (subscription: boolean) => void;
 }
 
 type DialogState = { mode: "add" } | { mode: "edit"; cred: ProviderCredential } | null;
@@ -93,8 +95,7 @@ interface CredentialTestState {
 }
 
 type DialogDoneEvent =
-  | { mode: "add"; created: ProviderCredential | null }
-  | { mode: "edit"; credId: number; changed: boolean };
+  { mode: "add"; created: ProviderCredential | null } | { mode: "edit"; credId: number; changed: boolean };
 
 export function CredentialList({
   providerId,
@@ -105,7 +106,6 @@ export function CredentialList({
   secretFields,
   secretFieldGroups,
   onChanged,
-  onBillingChange,
 }: Props) {
   const { t } = useTranslation(["dashboard", "common"]);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -117,6 +117,11 @@ export function CredentialList({
   const [testStates, setTestStates] = useState<Record<number, CredentialTestState>>({});
   const headingId = useId();
   const isVertex = providerId === "gemini-vertex";
+
+  const onChangedRef = useRef(onChanged);
+  useEffect(() => {
+    onChangedRef.current = onChanged;
+  }, [onChanged]);
 
   const scopeGenRef = useRef(0);
   const testGenByIdRef = useRef<Map<number, number>>(new Map());
@@ -209,8 +214,6 @@ export function CredentialList({
       const { credentials: creds } = await API.listCredentials(providerId, { signal: controller.signal });
       if (controller.signal.aborted) return;
       setCredentials(creds);
-      const active = creds.find((c) => c.is_active);
-      onBillingChange?.((active?.billing_mode ?? defaultBillingMode) === "subscription");
       setLoadError(null);
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -218,13 +221,12 @@ export function CredentialList({
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [providerId, onBillingChange, defaultBillingMode]);
+  }, [providerId]);
 
-  const handleChanged = useCallback(() => {
-    // 写入完成后旧连接的测试结果立即失效，无需等待凭证列表返回。
-    onChanged?.();
-    return load();
-  }, [load, onChanged]);
+  const handleChanged = useCallback(async () => {
+    await load();
+    onChangedRef.current?.();
+  }, [load]);
 
   useEffect(() => {
     setTestStates({});
@@ -262,18 +264,18 @@ export function CredentialList({
   );
 
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <h3 id={headingId} className="text-base font-medium">
+    <section aria-labelledby={headingId} className="st-panel flex flex-col gap-3">
+      <div className="st-panel-caption flex flex-wrap items-center gap-2">
+        <FormLabel icon={KeyRound} id={headingId} className="text-base font-medium">
           {t("provider_credentials_title")}
-        </h3>
+          <span className="st-form-note">{tr("单独保存")}</span>
+        </FormLabel>
         <Button variant="outline" size="sm" className="ml-auto" onClick={() => setDialog({ mode: "add" })}>
           <Plus data-icon="inline-start" />
           {t("add_key")}
         </Button>
       </div>
 
-      <p className="text-sm text-muted-foreground">{t("provider_shared_credential")}</p>
       {loading ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 aria-hidden className="size-4 animate-spin text-primary" />
@@ -297,6 +299,7 @@ export function CredentialList({
               key={cred.id}
               cred={cred}
               secretFields={secretFields}
+              canEdit={true}
               testState={testStates[cred.id]}
               onTest={() => void runTest(cred.id)}
               onActivate={activate}
@@ -338,10 +341,10 @@ export function CredentialList({
   );
 }
 
-
 interface RowProps {
   cred: ProviderCredential;
   secretFields: CredentialSecretField[];
+  canEdit: boolean;
   testState?: CredentialTestState;
   onTest: () => void;
   onActivate: (cred: ProviderCredential) => Promise<void>;
@@ -349,7 +352,16 @@ interface RowProps {
   onDelete: () => void;
 }
 
-function CredentialRow({ cred, secretFields, testState, onTest, onActivate, onEdit, onDelete }: RowProps) {
+function CredentialRow({
+  cred,
+  secretFields,
+  canEdit,
+  testState,
+  onTest,
+  onActivate,
+  onEdit,
+  onDelete,
+}: RowProps) {
   const { t } = useTranslation(["dashboard", "common"]);
   const [activating, setActivating] = useState(false);
   const testing = testState?.testing ?? false;
@@ -388,12 +400,12 @@ function CredentialRow({ cred, secretFields, testState, onTest, onActivate, onEd
         </button>
 
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <TruncatedText text={cred.name} className="text-sm font-medium" />
             {cred.is_active && <Badge variant="secondary">{t("active_label")}</Badge>}
-            <Badge variant="outline">
-              {t(cred.billing_mode === "subscription" ? "billing_mode_subscription" : "billing_mode_metered")}
-            </Badge>
+            {cred.billing_mode === "subscription" && (
+              <Badge variant="outline">{t("billing_mode_subscription")}</Badge>
+            )}
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
             {masked.map(({ field, value }) => (
@@ -403,7 +415,9 @@ function CredentialRow({ cred, secretFields, testState, onTest, onActivate, onEd
             ))}
             {cred.credentials_filename && <span>{cred.credentials_filename}</span>}
           </div>
-          {cred.base_url && <TruncatedText text={cred.base_url} className="font-mono text-xs text-muted-foreground" />}
+          {cred.base_url && (
+            <TruncatedText text={cred.base_url} className="font-mono text-xs text-muted-foreground" />
+          )}
         </div>
 
         <Button
@@ -422,17 +436,25 @@ function CredentialRow({ cred, secretFields, testState, onTest, onActivate, onEd
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <Button variant="ghost" size="icon-sm" aria-label={t("credential_more_actions", { name: cred.name })} />
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("credential_more_actions", { name: cred.name })}
+              />
             }
           >
             <MoreHorizontal />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={onEdit}>
-              <Pencil />
-              {t("common:edit")}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
+            {canEdit && (
+              <>
+                <DropdownMenuItem onClick={onEdit}>
+                  <Pencil />
+                  {t("common:edit")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuItem variant="destructive" onClick={onDelete}>
               <Trash2 />
               {t("common:delete")}
@@ -454,7 +476,6 @@ function CredentialRow({ cred, secretFields, testState, onTest, onActivate, onEd
     </li>
   );
 }
-
 
 interface CredentialDialogProps {
   cred: ProviderCredential | null;
@@ -517,7 +538,9 @@ function CredentialDialog({
     }
     const groupSatisfied = (group: string[]) => group.every((k) => (secrets[k] ?? "").trim());
     if (!groups.some(groupSatisfied)) {
-      setError(groups.length > 1 ? t("enter_credentials_required_any_group") : t("enter_credentials_required"));
+      setError(
+        groups.length > 1 ? t("enter_credentials_required_any_group") : t("enter_credentials_required"),
+      );
       return null;
     }
     const payload: {
@@ -665,7 +688,9 @@ function CredentialDialog({
                           required={fieldsRequired}
                           value={secrets[field.key] ?? ""}
                           onChange={(e) => setSecrets((s) => ({ ...s, [field.key]: e.target.value }))}
-                          placeholder={current ? t("credential_keep_existing", { masked: current }) : undefined}
+                          placeholder={
+                            current ? t("credential_keep_existing", { masked: current }) : undefined
+                          }
                         />
                       </div>
                     );
@@ -676,7 +701,11 @@ function CredentialDialog({
                         {t("base_url_optional")}
                       </label>
                       {sitePresets.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("provider_site_preset_label")}>
+                        <div
+                          className="flex flex-wrap items-center gap-1.5"
+                          role="group"
+                          aria-label={t("provider_site_preset_label")}
+                        >
                           {sitePresets.map((preset) => {
                             const selected = baseUrl.trim() === preset.base_url;
                             return (
@@ -711,7 +740,22 @@ function CredentialDialog({
                 <label htmlFor={`${idPrefix}-billing-mode`} className={LABEL_CLS}>
                   {t("billing_mode_label")}
                 </label>
-                <BillingModeSelect id={`${idPrefix}-billing-mode`} value={billingMode} onChange={setBillingMode} />
+                <Select<BillingMode>
+                  value={billingMode}
+                  onValueChange={(next) => next && setBillingMode(next)}
+                  items={[
+                    { value: "metered", label: t("billing_mode_metered") },
+                    { value: "subscription", label: t("billing_mode_subscription") },
+                  ]}
+                >
+                  <SelectTrigger id={`${idPrefix}-billing-mode`} className="w-56">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="metered">{t("billing_mode_metered")}</SelectItem>
+                    <SelectItem value="subscription">{t("billing_mode_subscription")}</SelectItem>
+                  </SelectContent>
+                </Select>
                 <p className="text-xs text-muted-foreground">{t("billing_mode_help")}</p>
               </div>
 
@@ -736,7 +780,6 @@ function CredentialDialog({
     </Dialog>
   );
 }
-
 
 function DeleteCredentialDialog({
   cred,
@@ -783,10 +826,16 @@ function DeleteCredentialDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{t("credential_delete_title", { name: shown?.name ?? "" })}</AlertDialogTitle>
         </AlertDialogHeader>
-        <AlertDialogBody tabIndex={0} role="region" aria-label={t("credential_delete_title", { name: shown?.name ?? "" })}>
+        <AlertDialogBody
+          tabIndex={0}
+          role="region"
+          aria-label={t("credential_delete_title", { name: shown?.name ?? "" })}
+        >
           <div className="flex flex-col gap-2">
             <AlertDialogDescription>
-              {shown?.is_active ? t("credential_delete_active_description") : t("credential_delete_description")}
+              {shown?.is_active
+                ? t("credential_delete_active_description")
+                : t("credential_delete_description")}
             </AlertDialogDescription>
             {error && (
               <p role="alert" className="text-sm wrap-break-word text-destructive">

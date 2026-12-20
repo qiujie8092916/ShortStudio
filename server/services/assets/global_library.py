@@ -1,7 +1,7 @@
 """本地全局资产库服务：查询、从项目保存到全局库、从全局库应用到项目。
 
 严格限定为本地跨项目复用（数据库 ``Asset`` / ``AssetDerivative`` 与本地全局资产池 / 已配置对象存储）：
-绝不发起或隐含任何供应商素材库上传请求。
+绝不发起或隐含任何供应商素材库上传请求（ADR 0114）。
 HTTP 路由（``server/routers/assets/assets.py``）与 Agent MCP 工具
 （``server/agent_toolset/global_asset_library.py``）共用本模块的唯一实现。
 """
@@ -314,7 +314,7 @@ async def delete_global_asset_files(project_manager: ProjectManager, rel_paths: 
         for rel_path in paths:
             path = project_manager.data_root / rel_path
             try:
-                path.unlink()
+                path.unlink()  # hard-delete: out-of-scope -- 全局资产库文件，不属于项目
             except FileNotFoundError:
                 continue
             except OSError:
@@ -1121,6 +1121,7 @@ async def apply_global_assets_to_project_service(
         return {"succeeded": succeeded, "skipped": skipped, "failed": failed}
     finally:
         for root in created_staging_roots:
+            # hard-delete: temp -- 清理 apply_to_project 临时暂存快照目录
             await run_noninterruptible_async(asyncio.to_thread(shutil.rmtree, root, True))
 
 

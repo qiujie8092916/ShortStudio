@@ -49,7 +49,7 @@ ArchiveServiceDep = Annotated[ProjectArchiveService, Depends(get_archive_service
 
 def _cleanup_temp_file(path: str) -> None:
     try:
-        os.unlink(path)
+        os.unlink(path)  # hard-delete: temp -- 归档导入导出的临时文件
     except FileNotFoundError:
         return
 
@@ -61,6 +61,7 @@ async def import_project_archive(
     file: UploadFile = File(...),
     conflict_policy: str = Form("prompt"),
     confirm_report: bool = Form(False),
+    shorts_only: bool = Form(False),
 ):
     """从 ZIP 导入项目。
 
@@ -90,6 +91,7 @@ async def import_project_archive(
                 uploaded_filename=file.filename,
                 conflict_policy=conflict_policy,
                 confirm_report=confirm_report,
+                shorts_only=shorts_only,
                 translate=_t,
             )
 

@@ -1,0 +1,46 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CC Switch · Local approval</title>
+<style>
+:root{font:16px/1.5 system-ui;color-scheme:light dark}main{max-width:42rem;margin:2rem auto;padding:0 1.25rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 system-ui;max-height:42vh;overflow:auto;border:1px solid #8886;border-radius:12px;padding:12px}
+button{font:inherit;padding:.6rem 1rem;border:0;border-radius:9px;cursor:pointer}#send{background:#6943d5;color:white}#send:disabled{opacity:.45}strong{color:#9474fa;overflow-wrap:anywhere}
+</style></head>
+<body><main><h2>CC Switch</h2><strong id="origin"></strong><p id="notice"></p><pre id="items"></pre>
+<button id="cancel">Cancel</button> <button id="send" disabled>Allow once</button></main>
+<script nonce="__NONCE__">
+"use strict";
+const site=__SITE__;
+const ui={
+ zh:["核对来源。下列内容将在你同意后发送至上方站点。","取消","仅允许本次","请求无效或已过期，请返回工作台重试。"],
+ en:["Check the site above. Only approve if you want to send the following data to it.","Cancel","Allow once","Invalid or expired request. Retry from the studio."],
+ vi:["Kiểm tra trang web ở trên trước khi gửi dữ liệu sau.","Hủy","Cho phép một lần","Yêu cầu không hợp lệ hoặc hết hạn. Hãy thử lại."],
+ ru:["Проверьте сайт выше. Только после подтверждения он получит эти данные.","Отмена","Разрешить один раз","Запрос неверен или устарел. Повторите попытку."]
+};
+const el=id=>document.getElementById(id);
+const lang=ui[location.hash.slice(1)]||ui.en;
+el("origin").textContent=site;
+el("notice").textContent=lang[0];
+el("cancel").textContent=lang[1];
+el("send").textContent=lang[2];
+const target=window.opener;
+function finish(rows){
+  if(target) target.postMessage({type:"studio:reply",rows},site);
+  window.close();
+}
+el("cancel").onclick=()=>finish(null);
+let pending=true;
+addEventListener("message",async e=>{
+  if(!target||e.origin!==site||e.source!==target||e.data?.type!=="studio:request"||!pending)return;
+  pending=false;
+  try {
+    const response=await fetch("/approve",{method:"POST",headers:{"Content-Type":"application/json","X-Studio-Ticket":e.data.ticket},body:e.data.body});
+    if(!response.ok)throw Error();
+    const rows=await response.json();
+    el("items").textContent=rows.map(r=>[r.app,r.label||r.name,r.content,r.command,...(r.args||[]),r.url,r.reason,...(r.missing||[])].filter(Boolean).join("\n")).join("\n────────────\n");
+    el("send").disabled=false;
+    el("send").onclick=()=>finish(rows);
+  } catch {el("notice").textContent=lang[3]}
+});
+setTimeout(()=>finish(null),120000);
+if(target) target.postMessage({type:"studio:ready"},site);
+</script></body></html>

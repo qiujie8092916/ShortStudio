@@ -8,12 +8,6 @@ sidebar_position: 2
 
 ArcReel supports multiple content sources and video generation methods. This page helps you choose the right path before starting a project and define the review criteria for each stage.
 
-ArcReel opens in the project lobby. You can skip the introduction and replay it later in **Settings → About**. Opening an existing project takes you back to the episode you last viewed on this device. Older bookmarks and review links in conversations still work, including timestamps on shots and timelines.
-
-To try one shot, create a blank narration project and choose storyboard-to-video mode. In the first episode, open the source text under **Script**, enter your text and save. Return to the script body to add the first shot manually or configure a text model and generate the script. Both paths work without an Agent.
-
-Under **Shots**, enter and save the storyboard image prompt. Choose an image model and generate the storyboard image. Under **Edit**, build a timeline from the script. With storyboard images alone you can export an image archive, a storyboard PDF and an animatic MP4 without a video model.
-
 ## 1. Two Dimensions to Choose Separately {#two-dimensions}
 
 Choose a **content mode** and a **generation route** when creating the project. The content mode determines the script structure. The route determines whether video starts from storyboard images or other references. Both choices are fixed after creation. Grids are an image-generation option within Storyboard to Video.
@@ -26,8 +20,8 @@ Projects based on source text also need a [content source](#content-sources). A 
 |---|---|---|
 | Novel recap or narration-led video | Narration/Commentary | Start with Storyboard to Video to check each frame |
 | Continuous plot, character dialogue, or a complete screenplay | Drama | Choose Storyboard to Video to control the starting frame, or Reference to Video to send character and other asset sheets directly |
-| Product demo or short video with a target duration | Ad | Choose based on which images the model accepts and test product fidelity with real source images |
-| Design several shots in the same sequence together | Narration or Drama | Storyboard to Video, choosing Grid composite for a batch |
+| Product demo or short video with a target duration | Ad / Short Video | Choose based on which images the model accepts and test product fidelity with real source images |
+| Design several shots in the same sequence together | Narration/Commentary or Drama | Storyboard to Video with grids enabled |
 
 Before creating the project, check the model's supported inputs in [Model Settings](./providers.md#model-settings).
 
@@ -89,7 +83,7 @@ Prepare:
 - Brand visual requirements;
 - Target duration and publishing platform.
 
-Ads can use original product photos directly for storyboard image generation.
+Ad / Short Video projects should establish stable merchandise asset images before generating shots in context.
 
 ## 3. Content Modes {#content-modes}
 
@@ -143,8 +137,8 @@ flowchart LR
 ```mermaid
 flowchart LR
     A["Novel / Screenplay"] --> B["Episode Planning"]
-    B --> C["Write the script"]
-    C --> D["Check references and register assets"]
+    B --> C["Structured Script & New Assets"]
+    C --> D["Content Review & Asset Registration"]
     D --> E["Character / Scene Assets"]
     E --> F["Storyboards"]
     F --> G["Video"]
@@ -166,7 +160,7 @@ flowchart LR
 - Character-driven narrative shorts;
 - Animating existing dialogue-based screenplays.
 
-### 3.3 Ad {#ad-mode}
+### 3.3 Ad / Short Video {#ad-mode}
 
 #### Characteristics {#ad-traits}
 
@@ -175,16 +169,28 @@ flowchart LR
 - Merchandise fidelity and reference consistency take priority;
 - Can generate voice-over copy, subtitles, and a Jianying draft, with dubbing completed after export.
 
-#### Brief and Products {#ad-first-input}
+#### First Input and Story Setting {#ad-first-input}
 
-An ad has one episode. You can enter a brief during creation and edit it later in **Script → Episode source**. Set the target duration in the wizard. Editing voiceover copy in the formal script leaves the brief intact.
+Ad/short video projects have no separate setup page. After you create the project, fill in the project overview:
+
+- **Creative brief**: the video you want, the target audience, tone and key selling points, plus the target duration.
+- **Merchandise**: click **Add product**, enter the name and description in the side panel, then upload product photos after the product is created. Without a product, you can still generate the script from the creative brief alone.
+
+Ad/short video projects have no source text. Edit the synopsis, genre, theme and world setting in the **Story setting** tab on the video page; AI script generation draws on them. After you save changes, a script that was already generated is marked outdated.
 
 #### Recommended Workflow {#ad-flow}
 
-1. In **Script**, check the audience, selling points and call to action. Enter voiceover copy and products for each shot. For reference video, use `@[Product name]` in the shot script.
-2. In **Project assets**, open a product to check its name, description and original photos. You can also select **Add product** and upload originals after creating the entry.
-3. In **Storyboard**, check product fidelity. Shots that reference a product use its original photos directly for image generation, even without a product sheet.
-4. In **Edit**, review pacing and total duration.
+```mermaid
+flowchart LR
+    A["Merchandise Images + Selling Points"] --> B["Standard Merchandise References"]
+    B --> C["Short-Video Shot Script"]
+    C --> D["Merchandise-Anchored Storyboards"]
+    D --> E["Video Clips"]
+    C --> F["Voice-over Copy / Subtitles"]
+    E --> G["Jianying Draft / Export Without Dubbing"]
+    F --> G
+    G --> H["Final Cut After Dubbing"]
+```
 
 #### Review Focus {#ad-review}
 
@@ -223,18 +229,20 @@ Uses a single storyboard image as the video input.
 
 ### 4.2 Multi-grid Storyboard Images in Storyboard to Video {#grid-storyboard-route}
 
-In Storyboard to Video, you can generate a composite for several shots in the same passage. Review the composite, split it into individual storyboard images, then generate each video from its own image.
+Multi-grid storyboards are not a separate generation mode but an image-generation method within storyboard to video. It generates multiple shots from the same passage together on one or more multi-grid storyboards; after review, each grid is split into an individual storyboard image for each shot, and each video is then generated separately. The video model still receives the individual storyboard image after splitting.
 
 Image generation takes two steps:
 
-1. **Generate a composite**. In **Storyboard**, click **All shots**, then **Select**. Check the shots, choose **Grid composite**, and start generation. Existing storyboard images remain in use.
-2. **Split the composite**. In the inspector for a shot in the group, click **Review and split composite**. Check the image and shot IDs before confirming. If the image has changed, the workbench stops the split. Reopen the composite and review the new image. You can also authorize the Agent to split it in the conversation. Splitting updates every shot in the group that remains in the script. Shots with existing storyboard images get a new version. You can restore earlier images from version history.
+1. **Generate**: produces only the grid image itself and leaves each shot's existing storyboard image unchanged. Review it in the episode page's **Storyboard grids** view; if you are not satisfied, regenerate it or upload your own grid image to replace it.
+2. **Split into storyboard images**: once you are satisfied, click **Split into storyboard images** in the **Storyboard grids** view, or agree in the conversation to let the Agent split it. Splitting overwrites every storyboard image the multi-grid storyboard covers for shots still in the script (shots since removed from the script are skipped); the previous storyboard images stay in the version history and can be rolled back.
 
 Multi-grid storyboards automatically use square 2×2 / 3×3 grids based on the number of shots. Each cell uses the same aspect ratio as the project video; when there are more shots, they are divided across multiple multi-grid storyboards according to the grid capacity. Denser 4×4 / 5×5 grids are available only when the image model's resolution tier is configured as 4K—the more cells a multi-grid storyboard contains, the lower the resolution of each cell, and dense grids at lower resolution tiers will degrade downstream video quality.
 
-Grouping depends on chapter breaks in the script and each shot’s image model. Shots that inherit the project setting are grouped separately from shots with an explicit model, even if the two models currently match. Reordering shots preserves images already split from composites.
+Groups are set by chapter breaks: turn on **Set as chapter break** in the shot details, and a new group starts at that shot. Adding, removing, and reordering shots on the timeline, as well as chapter breaks, work the same way in grid projects.
 
-When a few shots in a group are missing storyboard images, you can generate them one by one from the inspector instead of regenerating the whole group.
+After the grouping or the order within a group changes, the old multi-grid storyboard no longer matches the new group, so the group shows as not generated and needs to be regenerated. Storyboard images already split from a multi-grid storyboard are not affected and remain usable.
+
+When a few shots in a group are missing storyboard images, you can generate them one by one from the shot details instead of regenerating the whole group.
 
 #### Advantages {#grid-storyboard-pros}
 
@@ -246,7 +254,7 @@ When a few shots in a group are missing storyboard images, you can generate them
 
 - Multi-grid storyboard layouts and splitting rules add complexity;
 - Each cell may be less sharp;
-- Not available for reference to video or Ad projects.
+- Not available for reference to video or Ad / Short Video projects.
 
 #### Recommended For {#grid-storyboard-fit}
 
@@ -257,13 +265,7 @@ When a few shots in a group are missing storyboard images, you can generate them
 
 ### 4.3 Reference to Video {#reference-video-route}
 
-Reference to Video skips storyboard images. Select a shot in **Storyboard** and edit its script directly in the inspector. Existing shot IDs such as `E1U4` stay the same.
-
-1. Type `@` and use the arrow keys and Enter or the mouse to choose a character, look, scene, prop, or product. `@[Lin/Raincoat]` references a specific look. `@[Lin]:{Wait for me}` identifies the speaker only. A product without a sheet can use the original photos you uploaded. Select **View final prompt** to check the text and images that will go to the model.
-2. Set the planned duration, keep the project default or select a video model for this shot, then save. You can keep typing during a save. Save again to include those edits. If another writer edited the same shot, review the latest script and decide whether to discard your draft or keep your changes on top of it.
-3. Check the price estimate. If the script calls for 5 seconds and the model requires 8, you can accept 8 seconds for generation and billing while keeping 5 seconds in the script. You can also change the script to 8 seconds and save. Select **Generate video** to submit. Check the duration again after changing the model or script.
-
-If someone changes the script during generation, the new video may appear only in the version history. With no current video, click **View versions**. With a current video, click **Open viewer** to compare two versions side by side or open **Versions** to switch clips.
+Instead of using an ordinary storyboard as the sole input, the workflow directly provides reference images such as asset images of characters, scenes, props, or merchandise.
 
 #### Advantages {#reference-video-pros}
 
@@ -290,37 +292,15 @@ If someone changes the script during generation, the new video may appear only i
 
 ## 5. Standard Production Stages {#production-stages}
 
-Adapt these stages to your project. You can create a blank script and write dialogue, action and prompts without a video model. Check supported durations and reference materials before generating video.
+Use these stages to plan review and production. In Narration or Drama, confirm the script plan before generating visuals. An Ad / Short Video project generates the formal script directly. Review that script and its product references before generation.
 
-Episode planning and script writing show the current phase and elapsed time. After 15 seconds, the workspace reminds you that you can switch pages while the task runs.
+When generating a script plan for Narration or Drama, the model uses the duration tiers supported by the current video model, and ArcReel assigns the storyboard IDs. For reference-to-video plans, ArcReel converts full-width braces in the model output to ASCII braces so it can recognize dialogue and voice-over markers.
 
-Open **Source & episodes** in the sidebar. Click where the episode ends and select **Create episode N up to here**. You can also choose **Split with AI** to have the text model split the remaining text. Review the scope and cost before confirming. Each episode owns its copy of the text. Changes to the full source leave these copies intact.
+ArcReel saves a structurally valid first script plan and lists any blocking issues that must be fixed before confirmation in the generation result. You can save edits in Content Review and click **Confirm Script** (or **Replace Existing Script** when a formal script already exists) once every blocking issue is resolved. If a plan already exists, a regenerated plan must pass validation before it can replace it. After a failed regeneration, you can still edit an unconfirmed plan in Content Review. A confirmed plan stays read-only. Edit the formal script to make further changes.
 
-In the episode’s **Script** stage, save the episode source and select **Generate script**. Check the scope and cost before confirming. For a complete script, open the **···** menu for **Continue writing** or **Rewrite entire episode**. You only need a text model. Each complete shot appears in the script with its visual prompts.
+While running, long-text tasks (episode planning, script planning, and prompt authoring) display their real-time phase (waiting for the model, receiving generated characters or thinking, or retrying) and elapsed time. If waiting exceeds 15 seconds, the workspace reminds you that long-text generation typically takes tens of seconds to a few minutes and you can switch to other pages while it runs. On the single-episode script planning start panel, when the episode source (including unsaved edits) exceeds 15,000 characters, ArcReel shows a non-blocking suggestion to split it with episode planning first while still letting you submit directly.
 
-If another window also changed the text, compare your draft with the latest version in **Episode source**. Copy anything you want to keep into the draft before replacing the latest text. Only the draft will remain. If you changed just the source type, you can keep the latest text.
-
-In **Episode source**, press Cmd+F or Ctrl+F in the reader to search and use the arrows to move between matches. Select a passage to create a shot, replace the selection or send it to the Agent. Choose **Edit source** to change the text or source type. To import a file, drop it into the reader, confirm the import, review the draft and save.
-
-Select a shot ID beside a paragraph to open it in **Compare**. Select the paragraph number on the shot to return to the passage. **Compare** shows **Not linked yet** when a passage is missing or occurs more than once. You can send up to 500 characters to the Agent to split into shots. For a whole episode, use **Generate script** or **Continue writing**.
-
-- **Stop writing** stops the stream on this instance and keeps committed shots. The model provider may still charge for requests already sent.
-- After an interruption, if the episode source is unchanged, select **Continue writing** to fill gaps from the last saved position. ArcReel discards partial shots. If an edited excerpt occurs more than once, check which passage it covers before continuing. If you fill the gaps by hand, select **Continue writing** and wait for the task to succeed before appending text. If no gaps remain, ArcReel skips the text model call.
-- If someone edits another shot’s source excerpt while the model is writing, ArcReel may stop saving new shots. Saved shots and manual edits remain in place. Requests already sent to the model may still incur charges. Refresh and check the script before deciding whether to continue.
-- **If the episode is only partly written**, changing the source text or type pauses writing and keeps the saved shots. Reviewing the source or changing it back won’t let you resume where you left off. To keep the existing shots, finish the script by hand. To generate the whole episode from the revised source, select **Rewrite entire episode**.
-- Once the episode is complete, if you only append text, **Continue writing** adds the new passage without restoring deleted shots. If you also edit earlier text, ArcReel matches the remaining shots’ excerpts against the revised source. It may generate shots again for passages you previously removed from the script. For existing shots, it fills only blank visual prompts when the excerpt matches the source. You can undo this new run separately.
-- **Rewrite entire episode** calls the text model and may incur charges. After you confirm **Replace script**, the first complete new shot replaces all shots in the episode. The old shots and their media move to the trash.
-- **Undo generation** also undoes any continuations. Edits to other shots stay in place. If someone has since edited the same shot, Studio reports a conflict.
-
-The built-in Agent and external MCP clients can submit the same task with `write_script`. Pass the episode ID without copying the source text. To replace the script, use `redo_script` with permission to delete and overwrite. Pass the revision from `get_episode_script` as `base_revision`.
-
-For targeted edits, pass the same revision to `patch_episode_script`. On a conflict, read the latest script and check concurrent edits first.
-
-In Studio’s Script stage, choose **Write the first shot** or select a passage from the episode text. Edit text, visuals, camera directions and dialogue directly in each card. Save or discard changes before editing another shot. Select a rhythm bar in **Episode outline** to focus a shot, or an asset name to open its sheet. Leave the duration blank or start with the speech estimate and adjust it to the action. If a line runs long, extend the shot to the shortest supported duration that fits or split it in two. Without a model, you can use the estimated duration. If a model doesn’t support a saved duration, choose the nearest available duration or split the shot.
-
-Moving a shot preserves its ID. New shots and shots retrieved from trash receive fresh IDs. Adding characters or locations registers new names and preserves existing descriptions.
-
-Open **Revision history** from the toolbar and select a version in the left timeline. The right pane compares it with the previous version by default. Choose **Compare with latest** or pick another baseline. Before restoring an older version, compare it with the latest script and confirm the replacement. Undo affects only the shots changed in the selected revision. Restore replaces the entire episode script. Both create a new revision. If another writer changed the same shot or used the same insertion point, Studio keeps your draft. Check the latest script before deciding whether to keep your edits.
+You can ask an agent to make targeted edits to an unconfirmed script plan. Both the built-in agent and external agents connected over MCP can read the current revision with `get_script_plan_content` and submit edits with `patch_script_plan`. The result includes the current issues that block confirmation. After content review, agents use `patch_episode_script` to edit the formal script.
 
 ### Stage 1: Project Goals {#stage-project-goal}
 
@@ -344,20 +324,33 @@ Confirm:
 - The sequence of plot points or selling points;
 - Episode boundaries;
 - The purpose of each shot;
-- Characters, scenes and props that first appear in each episode,
+- Characters, scenes, and props that first appear in each episode, and how the AI proposes to handle them;
 - Content that must not be rewritten.
 
-Check references and speakers against registered assets. In reference-to-video projects, write asset references as `@[name]` in the shot script.
+When the AI plans the script for each episode, it compares the characters, scenes, and props in the episode with the names, aliases, and descriptions of registered assets. Unregistered assets are listed in the **New assets in this episode** section of the content review page, each with the AI's proposed handling and reason: register as new asset, merge into existing asset, register as derivative, or do not register. You can change any item before confirming. When you confirm, these assets are registered together with the final script. Aliases on asset cards help the AI recognize other names for the same asset.
 
-### Stage 3: Asset sheets {#stage-reference-assets}
+Before confirming, you can edit every field of each shot on the content review page, including duration, character / scene / prop references, the chapter break point, source text, lines, and speakers. Reference-to-video shots have no reference lists or chapter break points; asset references are written as `@[name]` in the shot text.
 
-**Project assets** shows the whole project. Select a card to open its details. You can edit the description, generate a sheet, upload a finished image, or restore a version. Review recurring looks, locations, props, and products before you generate shots.
+- Pick the duration from the tiers of the current video model. A duration outside the tiers is marked in red with the reason, and you must pick another one before confirming.
+- References can use registered assets, and new assets in this episode whose handling is not **do not register**.
+- Pick a speaker from registered characters and new characters in this episode, or type another name, such as an extra who has no bound voice.
 
-Select an episode and choose **Fill missing sheets for this episode** to see missing sheets referenced by its script. Each row lists the shot IDs and an estimate when available. Sheets with an image or a generation in progress are skipped. Clear any rows you want to leave out. Clearing a missing base sheet also clears the looks that depend on it. Check the selection and price, then submit. The receipt shows which tasks started and which sheets were already available or in progress.
+If the references still contain a name that is neither registered nor a new asset registered in this episode, the confirmation is rejected and the affected shots and names are listed. Add, remove, and reorder shots on the timeline after confirming.
 
-If a generated sheet says **Description changed**, you can still use it for video. To keep it, save the description, select **Keep existing sheet**, and check the image and text together. Confirming costs nothing and leaves the image and version intact. When you switch back to that version, the workbench remembers the description you accepted for it. Other versions keep their own records. Changes to the project style or reference images can still make the sheet stale. Older versions without a record of the original inputs may lack this option.
+### Stage 3: Asset Images {#stage-reference-assets}
+
+Confirm:
+
+- Main characters;
+- Recurring costumes;
+- Scenes;
+- Key props;
+- Merchandise;
+- Style references.
 
 You can upload a replacement style reference while analysis is in progress. Only the latest upload can update the reference image and style description. Both are saved when its analysis succeeds.
+
+When a batch of asset sheets finishes, the project sends one summary notification. The summary counts any unavailable results separately. You can switch projects and return to receive the summary for a batch that was still running. After a browser refresh, the project shows tasks in progress again. Summaries for batches submitted before the refresh are no longer sent.
 
 When you generate reference audio with TTS in the character details, you can play the voice sample and confirm to save it when it is ready. If the dialog says the sample is no longer available, generate a new one or close the dialog.
 
@@ -374,9 +367,9 @@ When a generation or image edit task for a base sheet is queued or running, its 
 
 #### Merge assets registered twice {#merge-assets}
 
-When the same person, place, or object is registered as two assets (for example, "Old Wang" and "Wang Jianguo"), open the menu in the details of one of the assets, choose **Merge into…**, and pick the asset of the same type to keep. Only characters, scenes, and props can be merged.
+When the same person, place, or object is registered as two assets (for example, "Old Wang" and "Wang Jianguo"), open the menu on one of the asset cards, choose **Merge into…**, and pick the asset of the same type to keep. Only characters, scenes, and props can be merged.
 
-After the merge, references in every episode's final script, and prompt text point to the kept asset, and the merged asset's name and aliases become aliases of the kept asset. Derivatives of a merged character move to the kept character; a derivative with the same name as one the kept character already has (ignoring case) merges into the existing one, and its references point to the existing derivative. The kept asset's description, sheet, and other settings do not change.
+After the merge, references in every episode's script plan, final script, and prompt text point to the kept asset, and the merged asset's name and aliases become aliases of the kept asset. Derivatives of a merged character move to the kept character; a derivative with the same name as one the kept character already has (ignoring case) merges into the existing one, and its references point to the existing derivative. The kept asset's description, sheet, and other settings do not change.
 
 For characters, you can also choose **Derivative**: the merged character becomes a derivative of the kept character, keeping its description, and the derivative sheet needs generating. If the kept character already has a derivative with the same name (ignoring case), no new one is created: the merge goes into the existing derivative, whose description and sheet do not change. Visual references point to that derivative, dialogue speakers change to the kept character, and the merged character's name is not recorded as an alias.
 
@@ -384,12 +377,12 @@ The merged asset's description, sheet and version history, voice settings, refer
 
 #### Delete assets {#delete-assets}
 
-Open the menu in the asset details and choose **Delete**. Before you confirm, the dialog checks references in every episode's final script, and prompt text:
+Open the menu on an asset card and choose **Delete**. Before you confirm, the dialog checks references in every episode's script plan, final script, and prompt text:
 
 - If the asset is referenced, the dialog says which episodes reference it and how many times. Deleting doesn't rewrite those references, so shots that reference the asset will be blocked at generation. To keep the references, choose **Merge instead…** to [merge it into another asset of the same type](#merge-assets). Products can't be merged, so they don't have this button.
 - If nothing references the asset, the dialog only says the asset moves to the project trash.
 
-The asset moves to the project trash together with its sheet, version history, and derivatives, and is kept for 30 days. During that time you can restore it from the project trash under **Project Settings → Files & backup**; see [File View and Project Trash](./files-and-trash.md#assets).
+The asset moves to the project trash together with its sheet, version history, and derivatives, and is kept for 30 days. During that time you can restore it from the project trash under **Project Settings → Project files**; see [File View and Project Trash](./files-and-trash.md#assets).
 
 ### Stage 4: Small Sample {#stage-sample-clips}
 
@@ -411,30 +404,6 @@ Before starting, confirm:
 - Provider quota;
 - Failure retry strategy;
 - Disk space.
-
-#### Browse and Batch-Generate in Storyboard {#browse-and-batch-shots}
-
-The filmstrip at the bottom of **Storyboard** lists the episode's shots in script order. Click the shot count to search by ID or text, filter for shots that need attention, or change thumbnail size. Click **+** to insert a shot before or after the selected shot. When no filter is active, drag the handle to reorder shots.
-
-Select a shot and review its prompt and asset references in the **Storyboard** card. Adjust the video prompt, duration, and dialogue in **Video**. Expand **Script & source** to edit the text. Reference-to-video projects show only the video card. Each card shows its active model, project parameters, estimate, and generate action at the bottom of the card. It uses the project model by default, and you can override it for this shot; if no model is configured, click **Set up** at the bottom of that card. When you have unsaved edits, save or discard them from the inspector footer before generating. If you switch shots or leave with unsaved changes, the workbench asks whether to save or discard them.
-
-When a shot has both a storyboard image and a video, click **Side by side** below the stage to check the first frame while playing the video. If you switch to a shot with only one of the two, the stage shows the available image or video.
-
-If **Prompt changed** appears in the storyboard card after you save, click **Review changes** to compare the original and current prompts alongside the image. **Keep current image** is available only when the prompt is the sole verified difference. This costs nothing and the choice stays with that version when you switch away and back. Changes to references or style still need review.
-
-Click **Open viewer** or press Space and use the arrow keys to browse the episode. Scroll to zoom around the pointer, or double-click to zoom in and out. Click the version number to switch versions. With two or more images you can compare them side by side or drag the divider across the image. Compare videos side by side or step through a single clip in 1/24-second increments. If the storyboard image changes while a video is being generated, the resulting clip may be saved without being selected. Switch to **Video** on the stage and click **View versions** to preview it.
-
-Click **All shots** or press `G` or `Alt+G` to open the episode grid. Click **Select** before checking multiple shots. A batch can **Fill missing** or **Regenerate**, and storyboard images can be generated one by one or as a **Grid composite**. The list shows how many shots are new, regenerated, and skipped, with reasons. For grid composites, it also shows the number of calls after excluding skipped shots. Each composite counts as one call in the estimate. Only eligible shots on this list are submitted. If a skipped shot becomes available later, the workbench refreshes the estimate; review the updated list before clicking generate again. If you exit selection before the response arrives, check workspace notifications for the receipt for each shot.
-
-**Hand off to Agent** writes only the executable shots into the Agent draft, lists skipped shots with their reasons, and never sends the draft automatically. Shots with unsaved edits are skipped. When filling missing images one by one, check for a pending composite first. Splitting it can save the cost of generating those shots again. If you delete a shot from the composite, the original image remains in the project history but can no longer be split. Select the remaining shots for a new estimate.
-
-When the current shot is outside the filter results, the inspector is read-only. Choose **Go to first result**, or **Keep editing** to clear the filter.
-
-When an Agent, a background task, an external MCP client, or another window changes a shot or asset on screen, its border pulses twice over about three seconds. With reduced motion enabled, the border stays highlighted briefly. Dots on the filmstrip, episode list, or stage tabs indicate off-screen changes. Saving in the current window refreshes the content without a highlight. You still receive a batch notification when a grid composite requested in this window is ready.
-
-If you leave Project assets and switch episodes during an import from the asset library, the notification still lists the assets you imported. If the asset list fails to refresh, reload the page to see the changes. If you switch projects while importing assets or submitting a batch, choose **View** in the result notification to return to the original project. The workbench asks what to do with any unsaved edits before you leave.
-
-Workspace Notifications shows one result when a generation batch ends. Two submissions each get a result even if they share a task. Choose **View** to open the affected item, then **Back to where I was** to restore your position, filters, and checked items. A completed video may be available only in version history. Grid images still need review and splitting.
 
 #### Current, Stale, and Missing Artifacts {#artifact-currency}
 
@@ -469,7 +438,7 @@ Reviewing the work earlier keeps the cost of revisions lower.
 
 | Review Point | What to Do When It Fails | What Not to Do |
 |---|---|---|
-| Script check | Fix episode boundaries, storyboard content and references | Generate all character images |
+| Content review | Correct the episode plan, shot content, and handling of new assets | Continue generating all character images |
 | Character assets | Redo the character design or description | Batch-generate storyboards with an incorrect character |
 | Small storyboard sample | Correct composition and style | Generate the entire episode's videos immediately |
 | Small video sample | Adjust the model, parameters, and action descriptions | Repeatedly test expensive models without a plan |

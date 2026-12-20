@@ -99,7 +99,7 @@ async def test_restore_uses_a_suffix_when_create_claims_the_name_mid_restore(tmp
             create = requests.submit(
                 client.post,
                 "/api/v1/projects",
-                json={"name": "demo", "title": "New", "generation_mode": "storyboard"},
+                json={"name": "demo", "title": "New", "generation_mode": "reference_video"},
             )
             assert claimed.wait(10)
             restored = restore.result(timeout=10)
@@ -157,7 +157,7 @@ async def test_create_reports_name_conflict_when_restore_claims_the_name_first(t
                 assert restore_session_opening.wait(10)
                 assert original_dir.is_dir()
                 created = client.post(
-                    "/api/v1/projects", json={"name": "demo", "title": "New", "generation_mode": "storyboard"}
+                    "/api/v1/projects", json={"name": "demo", "title": "New", "generation_mode": "reference_video"}
                 )
                 assert created.status_code == 400, created.text
                 assert created.json()["detail"] == "项目 'demo' 已存在"
@@ -386,7 +386,7 @@ async def test_patch_overview_rejects_v21_and_v23_without_mutating_disk_while_li
         for name, expected_token in (("legacy-v21", MIN_SUPPORTED_APP_VERSION), ("future-v23", "v23")):
             resp = client.patch(
                 f"/api/v1/projects/{name}/overview",
-                json={"synopsis": "should not persist", "base": {"synopsis": "unchanged"}},
+                json={"synopsis": "should not persist"},
             )
             assert resp.status_code == 409, resp.text
             assert expected_token in resp.json()["detail"]

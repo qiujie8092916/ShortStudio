@@ -16,6 +16,7 @@ from tests.auth_deps import AUTH_DEPENDENCIES
 from tests.factories import activate_project_manifest, make_display_names
 from tests.fakes import (
     fake_reference_request_projector,
+    use_active_tasks_lookup,
     use_generation_queue,
     use_project_manager,
     use_reference_projection,
@@ -29,6 +30,20 @@ def _list_tasks(client: TestClient) -> list[dict[str, Any]]:
 
 def _get_task(client: TestClient, task_id: str) -> dict[str, Any] | None:
     return asyncio.run(client.queue.get_task(task_id))
+
+
+def _enqueue_active_unit_task(client: TestClient, unit_id: str) -> dict[str, Any]:
+    return asyncio.run(
+        client.queue.enqueue_task(
+            project_name="demo",
+            task_type="reference_video",
+            media_type="video",
+            resource_id=unit_id,
+            script_file="scripts/episode_1.json",
+            payload={"script_file": "scripts/episode_1.json", "reference_request_options": {}},
+            user_id="u1",
+        )
+    )
 
 
 @pytest.fixture
@@ -101,7 +116,7 @@ def reference_videos_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bou
 def test_add_unit_creates_minimal_entry_not_pending_authoring(reference_videos_client: TestClient):
     resp = reference_videos_client.post(
         "/api/v1/projects/demo/reference-videos/episodes/1/units",
-        json={"base_revision": 1, "prompt": "镜头1：@张三 推门", "duration_seconds": 3},
+        json={"prompt": "镜头1：@张三 推门", "duration_seconds": 3},
     )
     assert resp.status_code == 201, resp.text
     payload = resp.json()
@@ -109,7 +124,6 @@ def test_add_unit_creates_minimal_entry_not_pending_authoring(reference_videos_c
     assert payload["unit"]["duration_seconds"] == 3
     assert payload["unit"]["text"] == "镜头1：@张三 推门"
     units = reference_videos_client.get("/api/v1/projects/demo/reference-videos/episodes/1/units").json()["units"]
-    assert payload["units"] == units
     assert [unit.get("pending_authoring", False) for unit in units] == [False]
 
 
@@ -122,7 +136,6 @@ def test_unit_writes_reject_forbidden_fields_and_leave_script_unchanged(referenc
         reference_videos_client.post(
             "/api/v1/projects/demo/reference-videos/episodes/1/units",
             json={
-                "base_revision": 1,
                 "prompt": "镜头1：@张三 推门",
                 "duration_seconds": 3,
                 "references": [{"type": "character", "name": "张三"}],
@@ -130,15 +143,15 @@ def test_unit_writes_reject_forbidden_fields_and_leave_script_unchanged(referenc
         ),
         reference_videos_client.patch(
             f"/api/v1/projects/demo/reference-videos/episodes/1/units/{uid}",
-            json={"base_revision": 1, "references": [{"type": "scene", "name": "酒馆"}]},
+            json={"references": [{"type": "scene", "name": "酒馆"}]},
         ),
         reference_videos_client.post(
             "/api/v1/projects/demo/reference-videos/episodes/1/units",
-            json={"base_revision": 1, "prompt": "@张三 推门", "transition_to_next": "fade"},
+            json={"prompt": "@张三 推门", "transition_to_next": "fade"},
         ),
         reference_videos_client.patch(
             f"/api/v1/projects/demo/reference-videos/episodes/1/units/{uid}",
-            json={"base_revision": 1, "note": "hi", "transition_to_next": "fade"},
+            json={"note": "hi", "transition_to_next": "fade"},
         ),
     ]
 
@@ -151,18 +164,67 @@ def test_add_unit_rejects_non_positive_duration(reference_videos_client: TestCli
     """显式非正时长须在请求边界被拒，不静默改写成 1 秒。"""
     resp = reference_videos_client.post(
         "/api/v1/projects/demo/reference-videos/episodes/1/units",
-        json={"base_revision": 1, "prompt": "镜头1：@张三 推门", "duration_seconds": duration_seconds},
+        json={"prompt": "镜头1：@张三 推门", "duration_seconds": duration_seconds},
     )
     assert resp.status_code == 422, resp.text
+
+
+def test_add_unit_atomically_rejects_mixed_speech(reference_videos_client: TestClient):
+    response = reference_videos_client.post(
+        "/api/v1/projects/demo/reference-videos/episodes/1/units",
+        json={"prompt": "镜头1：张三推门\n@[张三]：{快走。}\n{风吹过旷野。}", "duration_seconds": 3},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["problems"][0]["code"] == "mixed_speech"
+    assert reference_videos_client.get("/api/v1/projects/demo/reference-videos/episodes/1/units").json() == {
+        "units": [],
+        "unit_capabilities": {},
+    }
 
 
 def _seed_unit(reference_videos_client: TestClient) -> str:
     resp = reference_videos_client.post(
         "/api/v1/projects/demo/reference-videos/episodes/1/units",
-        json={"base_revision": 1, "prompt": "镜头1：@张三 推门", "duration_seconds": 3},
+        json={"prompt": "镜头1：@张三 推门", "duration_seconds": 3},
     )
     assert resp.status_code == 201, resp.text
     return resp.json()["unit"]["unit_id"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [case for case in SPEECH_CONTRACT_CASES if case.generation_mode == "reference_video"],
+    ids=lambda case: case.route_id,
+)
+def test_three_reference_route_web_manual_edits_atomically_reject_mixed_speech_on_save(
+    reference_videos_client: TestClient, tmp_path: Path, case: SpeechContractCase
+):
+    uid = _seed_unit(reference_videos_client)
+    before = reference_videos_client.get("/api/v1/projects/demo/reference-videos/episodes/1/units").json()["units"][0]
+    before["generated_assets"] = {"video_clip": f"reference_videos/{uid}.mp4", "status": "completed"}
+    from server.routers.generation import reference_videos as router_mod
+
+    pm = router_mod.get_project_manager()
+    project_file = tmp_path / "projects" / "demo" / "project.json"
+    project = json.loads(project_file.read_text(encoding="utf-8"))
+    project["content_mode"] = case.content_mode
+    project_file.write_text(json.dumps(project, ensure_ascii=False), encoding="utf-8")
+    script = pm.load_script("demo", "episode_1.json")
+    script["content_mode"] = case.content_mode
+    script["video_units"][0]["generated_assets"] = before["generated_assets"]
+    pm.save_script("demo", script, "episode_1.json")
+
+    response = reference_videos_client.patch(
+        f"/api/v1/projects/demo/reference-videos/episodes/1/units/{uid}",
+        json={"prompt": "镜头1：张三推门\n@[张三]：{快走。}\n{风吹过旷野。}"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["problems"][0]["code"] == "mixed_speech"
+    after = reference_videos_client.get("/api/v1/projects/demo/reference-videos/episodes/1/units").json()["units"][0]
+    assert after["text"] == before["text"]
+    assert after["generated_assets"] == before["generated_assets"]
 
 
 def test_generate_unit_enqueues_task(reference_videos_client: TestClient):
@@ -490,7 +552,7 @@ def test_add_unit_concurrent_rebind_returns_409(
 
     resp = reference_videos_client.post(
         "/api/v1/projects/demo/reference-videos/episodes/1/units",
-        json={"base_revision": 1, "prompt": "镜头1：空镜"},
+        json={"prompt": "镜头1：空镜"},
     )
     assert reads >= 2
     assert resp.status_code == 409, resp.text
@@ -544,7 +606,7 @@ def _record_finished_clip(unit_id: str) -> None:
 def _seed_second_unit(reference_videos_client: TestClient) -> str:
     resp = reference_videos_client.post(
         "/api/v1/projects/demo/reference-videos/episodes/1/units",
-        json={"base_revision": 2, "after_unit_id": "E1U1", "prompt": "镜头1：@酒馆 全景", "duration_seconds": 3},
+        json={"prompt": "镜头1：@酒馆 全景", "duration_seconds": 3},
     )
     assert resp.status_code == 201, resp.text
     return resp.json()["unit"]["unit_id"]
@@ -556,6 +618,7 @@ def _patch_batch_admission(
     durations: list[int],
     quote_amount: float | None = None,
     fail_enqueue_after: int | None = None,
+    ignore_active_tasks: bool = False,
 ) -> None:
     """配置参考生视频批量的投影与报价边界；入队与在途任务默认走真实 SQLite 队列。"""
 
@@ -576,6 +639,13 @@ def _patch_batch_admission(
 
     use_reference_projection(monkeypatch, _projection_with_durations(durations))
     monkeypatch.setattr(admission_mod, "quote_video_request", _quote)
+    if ignore_active_tasks:
+
+        async def _empty_active(**_kwargs):
+            return []
+
+        use_active_tasks_lookup(monkeypatch, _empty_active)
+
     if fail_enqueue_after is not None:
         real_enqueue = queue_client_mod.enqueue_task_only
         calls = 0
@@ -677,6 +747,29 @@ def test_generate_batch_after_an_interruption_only_queues_what_never_reached_the
     assert body["enqueue_failures"] == []
 
 
+def test_generate_batch_creates_zero_tasks_when_one_unit_is_blocked(
+    reference_videos_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一个单元有问题即整批不成立，另一个单元如实报告是被谁扣下的。"""
+
+    first = _seed_unit(reference_videos_client)
+    second = _seed_second_unit(reference_videos_client)
+    _patch_batch_admission(monkeypatch, durations=[3, 6, 9])
+    _enqueue_active_unit_task(reference_videos_client, second)
+    before = _list_tasks(reference_videos_client)
+
+    resp = reference_videos_client.post(BATCH_ENDPOINT, json={})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["decision"] == "blocked"
+    assert body["task_ids"] == []
+    assert _list_tasks(reference_videos_client) == before
+    codes = {item["unit_id"]: [problem["code"] for problem in item["problems"]] for item in body["units"]}
+    assert codes[second] == ["generation_active_task_conflict"]
+    assert codes[first] == ["generation_batch_admission_withheld"]
+
+
 def test_generate_batch_aggregates_the_confirmation_by_tier_then_enqueues_on_consent(
     reference_videos_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -684,11 +777,12 @@ def test_generate_batch_aggregates_the_confirmation_by_tier_then_enqueues_on_con
     second = _seed_second_unit(reference_videos_client)
     _patch_batch_admission(monkeypatch, durations=[4, 8], quote_amount=0.8)
 
-    pending = reference_videos_client.post(PREVIEW_ENDPOINT, json={})
+    pending = reference_videos_client.post(BATCH_ENDPOINT, json={})
 
     assert pending.status_code == 200, pending.text
     body = pending.json()
     assert body["decision"] == "confirmation_required"
+    assert body["task_ids"] == []
     assert _list_tasks(reference_videos_client) == []
     tiers = body["confirmation"]["tiers"]
     assert len(tiers) == 1
@@ -721,7 +815,7 @@ def test_over_limit_reference_unit_is_excluded_from_quote_and_submission(referen
     first = _seed_unit(reference_videos_client)
     second = _seed_second_unit(reference_videos_client)
     refused_url = f"/api/v1/projects/demo/reference-videos/episodes/1/units/{first}"
-    assert reference_videos_client.patch(refused_url, json={"base_revision": 3, "prompt": "@[酒馆] @[张三]"}).is_success
+    assert reference_videos_client.patch(refused_url, json={"prompt": "@[酒馆] @[张三]"}).is_success
     _patch_batch_admission(monkeypatch, durations=[3, 6, 9], quote_amount=0.8)
     use_reference_projection(monkeypatch, fake_reference_request_projector(durations=(3, 6, 9), max_reference_images=1))
     preview = reference_videos_client.post(PREVIEW_ENDPOINT, json={}).json()
@@ -736,13 +830,6 @@ def test_over_limit_reference_unit_is_excluded_from_quote_and_submission(referen
     assert submitted.status_code == 200
     tasks = _list_tasks(reference_videos_client)
     assert [task["resource_id"] for task in tasks] == [second]
-    batch = asyncio.run(
-        reference_videos_client.queue.get_generation_batch(
-            project_name="demo", batch_id=submitted.json()["generation_batch"]["batch_id"], user_id="u1"
-        )
-    )
-    assert {m.unit_id: m.receipt for m in batch.members} == {first: "blocked", second: "submitted"}
-    assert submitted.json()["enqueue_failures"] == []
 
 
 def test_preview_batch_counts_units_without_a_quote_instead_of_guessing(
@@ -782,8 +869,8 @@ def test_generate_batch_repeating_an_admitted_request_reports_dedup(
 ) -> None:
     """重复提交不产生第二批任务：真实 SQLite 队列去重命中即如实报告。"""
 
-    uid = _seed_unit(reference_videos_client)
-    _patch_batch_admission(monkeypatch, durations=[3, 6, 9])
+    _seed_unit(reference_videos_client)
+    _patch_batch_admission(monkeypatch, durations=[3, 6, 9], ignore_active_tasks=True)
 
     first = reference_videos_client.post(BATCH_ENDPOINT, json={})
     second = reference_videos_client.post(BATCH_ENDPOINT, json={})
@@ -791,13 +878,6 @@ def test_generate_batch_repeating_an_admitted_request_reports_dedup(
     assert first.json()["deduped"] is False
     assert second.json()["deduped"] is True
     assert first.json()["task_ids"] == second.json()["task_ids"]
-    units = "/api/v1/projects/demo/reference-videos/episodes/1/units"
-    revision = reference_videos_client.get(units).json()["revision"]
-    assert reference_videos_client.patch(
-        f"{units}/{uid}", json={"base_revision": revision, "prompt": "镜头1：@张三 关门"}
-    ).is_success
-    changed = reference_videos_client.post(BATCH_ENDPOINT, json={}).json()
-    assert changed["generation_batch"]["members"][0]["receipt"] == "conflict"
     assert len(_list_tasks(reference_videos_client)) == 1
 
 
@@ -939,7 +1019,7 @@ def test_prompt_preview_renders_draft_with_projected_references_without_saving(
     saved = reference_videos_client.get("/api/v1/projects/demo/reference-videos/episodes/1/units").json()
     assert saved["units"][0]["text"] == "镜头1：@张三 推门"
 
-    reference_videos_client.patch(url, json={"base_revision": 2, "prompt": draft})
+    reference_videos_client.patch(url, json={"prompt": draft})
     refused = reference_videos_client.get(f"{url}/duration-precheck")
     assert refused.status_code == 400
     problem = refused.json()["detail"]["problems"][0]
@@ -1015,7 +1095,7 @@ def test_pending_authoring_reference_unit_blocks_preview_batch_and_single_until_
 
     unrelated = reference_videos_client.patch(
         "/api/v1/projects/demo/reference-videos/episodes/1/units/E1U1",
-        json={"base_revision": 2, "note": "仅改备注"},
+        json={"note": "仅改备注"},
     )
     assert unrelated.status_code == 200, unrelated.text
     assert unrelated.json()["unit"].get("pending_authoring") is True
@@ -1029,7 +1109,7 @@ def test_pending_authoring_reference_unit_blocks_preview_batch_and_single_until_
 
     authored = reference_videos_client.patch(
         "/api/v1/projects/demo/reference-videos/episodes/1/units/E1U1",
-        json={"base_revision": 3, "prompt": "完整视觉层提示词：中景镜头推进。"},
+        json={"prompt": "完整视觉层提示词：中景镜头推进。"},
     )
     assert authored.status_code == 200, authored.text
     assert authored.json()["unit"].get("pending_authoring", False) is False

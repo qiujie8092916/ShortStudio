@@ -53,7 +53,6 @@ function AddModelBody({
   onClose,
 }: Omit<Props, "open" | "onOpenChange" | "providerName"> & { onClose: () => void }) {
   const { t } = useTranslation(["dashboard", "common"]);
-  const [advanced, setAdvanced] = useState(false);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<MediaFilter>("all");
   const [busy, setBusy] = useState(false);
@@ -107,19 +106,14 @@ function AddModelBody({
         placeholder={t("pm_add_search")}
         aria-label={t("pm_add_search")}
       />
-      <div className="flex flex-wrap items-center justify-between">
-        <CatalogMediaFilter value={filter} onChange={setFilter} />
-        <Button variant="ghost" size="sm" aria-pressed={advanced} onClick={() => setAdvanced(!advanced)}>
-          {t("settings_subnav_advanced")} · {t("pm_add_group_catalog")}
-        </Button>
-      </div>
+      <CatalogMediaFilter value={filter} onChange={setFilter} />
       {error && (
         <p role="alert" className="px-3 pb-2 text-sm wrap-break-word text-destructive">
           {t("pm_add_failed", { message: error })}
         </p>
       )}
       <CommandList label={t("pm_add_title_short")} className="max-h-[50dvh]" aria-busy={busy || !search.settled}>
-        {advanced && search.settled && search.error === null && <CommandEmpty>{t("pm_add_empty")}</CommandEmpty>}
+        {search.settled && search.error === null && <CommandEmpty>{t("pm_add_empty")}</CommandEmpty>}
         {disabledModels.length > 0 && (
           <CommandGroup heading={t("pm_add_group_disabled")}>
             {disabledModels.map((model) => (
@@ -155,7 +149,7 @@ function AddModelBody({
             </CommandItem>
           </CommandGroup>
         )}
-        {advanced && search.error === null &&
+        {search.error === null &&
           search.entries !== null &&
           search.entries.length > 0 && (
             <CommandGroup heading={t("pm_add_group_catalog")}>
@@ -182,7 +176,7 @@ function AddModelBody({
             </CommandGroup>
           )}
       </CommandList>
-      {advanced && search.error !== null && (
+      {search.error !== null && (
         <div role="alert" className="flex flex-col items-start gap-2 border-t border-border px-3 py-3 text-sm">
           <p>{t("catalog_picker_load_failed")}</p>
           <details className="text-xs text-muted-foreground">
@@ -200,7 +194,7 @@ function AddModelBody({
           {t("pm_add_adding")}
         </p>
       )}
-      {advanced && onManualEntry && (
+      {onManualEntry && (
         <div className="flex items-center gap-2 border-t border-border px-3 py-2 text-sm">
           <span className="text-muted-foreground">{t("pm_add_manual_prompt")}</span>
           <Button variant="ghost" size="sm" className="ml-auto" disabled={busy} onClick={() => onManualEntry(trimmed)}>

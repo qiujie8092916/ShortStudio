@@ -19,3 +19,23 @@ packages/*/tests/
 htmlcov
 *.egg-info
 .claude/worktrees
+
+# Private studio state
+*.env
+*.key
+*.p12
+*.pfx
+*.pem
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+/studio-data/
+/studio-backups/
+.env.*
+*.sqlite
+*.sqlite3
+frontend/test-results*/
+frontend/playwright-report*/
+frontend/blob-report/
+frontend/.playwright/

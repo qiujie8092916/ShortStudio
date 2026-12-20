@@ -29,13 +29,12 @@ from lib.material.formal_objects import (
     RemoteSaveFailedError,
 )
 from lib.project.project_change_hints import emit_project_change_hint
-from lib.project.project_manager import project_names_lock
+from lib.project.project_manager import is_reference_video_project, project_names_lock
 from lib.project.project_migration_report import (
     acknowledge_migration_report,
     extend_migration_report,
     visible_migration_report,
 )
-from lib.project.project_migrations.backups import archive_kept_copy_names
 from lib.project.project_migrations.runner import migrate_project_dir
 from lib.project.project_schema import (
     parse_supported_project_schema_version,
@@ -116,7 +115,7 @@ class ProjectArchiveService(ProjectArchiveExporter):
                     scope=scope,
                 )
         except BaseException:
-            archive_path.unlink(missing_ok=True)
+            archive_path.unlink(missing_ok=True)  # hard-delete: temp -- 导出失败的半成品归档
             raise
         finally:
             if temp_dir is not None:
@@ -132,6 +131,7 @@ class ProjectArchiveService(ProjectArchiveExporter):
         uploaded_filename: str | None = None,
         conflict_policy: str = "prompt",
         confirm_report: bool = False,
+        shorts_only: bool = False,
         translate: Callable[..., str] | None = None,
     ) -> ProjectImportResult:
         """导入归档。迁移报告非空且 ``confirm_report`` 为假时以 409 返回报告、不留下任何项目数据。"""
@@ -194,11 +194,14 @@ class ProjectArchiveService(ProjectArchiveExporter):
                         if project_schema_uses_sqlite_history(staged_version):
                             source = staging_dir / "versions/versions.json"
                             SQLiteHistory(staging_dir).create(SQLiteHistory.read_exchange(source))
-                            source.unlink()
-                        with archive_kept_copy_names():
-                            migrate_project_dir(staging_dir)
+                            source.unlink()  # hard-delete: temp -- exchange payload in import staging
+                        migrate_project_dir(staging_dir)
                     except Exception as exc:
                         self._raise_migration_validation_error(diagnostics, exc)
+                    if shorts_only and not is_reference_video_project(
+                        self._load_project_file(staging_dir / self.project_manager.PROJECT_FILE)
+                    ):
+                        raise ProjectArchiveValidationError(ValidationMessage("arch_shorts_only"))
                     self._repair_unit_mentions_tree(staging_dir, diagnostics)
                     if preserved_manifest is not None and staged:
                         try:
@@ -238,7 +241,7 @@ class ProjectArchiveService(ProjectArchiveExporter):
                                 diagnostics=diagnostics,
                                 extra={
                                     "confirmation_required": True,
-                                    "migration_report": report.public_payload(),
+                                    "migration_report": report.model_dump(mode="json"),
                                     "episodes": self._ledger_titles(staging_dir),
                                 },
                             )

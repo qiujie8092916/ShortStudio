@@ -6,8 +6,7 @@ import type {
   AgentSessionConfigPatch,
   ApprovalDecision,
   ImagePayload,
-  QueuedMessage,
-  QueuedMessageAction,
+  QueuedMessageWithdrawal,
 } from "@/types";
 import { createAssistantSessionActions } from "./assistant-session/session-actions";
 import { createAssistantSessionLifecycle } from "./assistant-session/session-lifecycle";
@@ -25,11 +24,7 @@ function createSessionRuntime() {
   return { lifecycle, actions };
 }
 
-export type AssistantSessionApi = ReturnType<typeof useAssistantSession>;
-
-/** selectSession=false：只加载会话列表，打开哪个会话由调用方决定（新工作台以地址为准）。 */
-export function useAssistantSession(projectName: string | null, options: { selectSession?: boolean } = {}) {
-  const selectSession = options.selectSession ?? true;
+export function useAssistantSession(projectName: string | null) {
   const { t } = useTranslation("dashboard");
   const [runtime] = useState(createSessionRuntime);
   const tRef = useRef(t);
@@ -43,8 +38,8 @@ export function useAssistantSession(projectName: string | null, options: { selec
       useAssistantStore.getState().setMessagesLoading(false);
       return;
     }
-    return runtime.lifecycle.activateProject(projectName, () => tRef.current, { selectSession });
-  }, [projectName, runtime, selectSession]);
+    return runtime.lifecycle.activateProject(projectName, () => tRef.current);
+  }, [projectName, runtime]);
 
   const pendingResumeSignals = useAssistantStore((s) => s.sessionResumeSignals);
   useEffect(() => {
@@ -53,8 +48,7 @@ export function useAssistantSession(projectName: string | null, options: { selec
   }, [projectName, pendingResumeSignals, runtime]);
 
   const sendMessage = useCallback(
-    (content: string, images?: AttachedImage[], draftKey?: string, episodeId?: number) =>
-      runtime.actions.sendMessage(projectName, content, t, images, draftKey, episodeId),
+    (content: string, images?: AttachedImage[]) => runtime.actions.sendMessage(projectName, content, t, images),
     [projectName, runtime, t],
   );
 
@@ -81,9 +75,19 @@ export function useAssistantSession(projectName: string | null, options: { selec
     [projectName, runtime, t],
   );
 
-  const updateQueuedMessage = useCallback(
-    (message: QueuedMessage, action: QueuedMessageAction) =>
-      runtime.actions.updateQueuedMessage(projectName, message, action, t),
+  const withdrawQueuedMessage = useCallback(
+    (messageId: string, intent: QueuedMessageWithdrawal) =>
+      runtime.actions.withdrawQueuedMessage(projectName, messageId, intent, t),
+    [projectName, runtime, t],
+  );
+
+  const resendQueuedMessage = useCallback(
+    (messageId: string) => runtime.actions.resendQueuedMessage(projectName, messageId, t),
+    [projectName, runtime, t],
+  );
+
+  const sendQueuedMessageNow = useCallback(
+    (messageId: string) => runtime.actions.sendQueuedMessageNow(projectName, messageId, t),
     [projectName, runtime, t],
   );
 
@@ -125,7 +129,9 @@ export function useAssistantSession(projectName: string | null, options: { selec
     retrySessionList,
     switchSession,
     deleteSession,
-    updateQueuedMessage,
+    withdrawQueuedMessage,
+    resendQueuedMessage,
+    sendQueuedMessageNow,
     updateSessionConfig,
   };
 }

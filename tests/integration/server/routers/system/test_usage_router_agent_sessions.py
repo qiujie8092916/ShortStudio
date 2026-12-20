@@ -148,28 +148,6 @@ class TestSessionList:
 
 
 class TestSummary:
-    async def test_daily_cost_only_lists_priced_primary_currency_media(self, db_factory, usage_app):
-        async with db_factory() as session:
-            session.add_all(
-                [
-                    agent_call("s", 1, "demo", LIVE_PROVIDER, billing_mode="subscription", cost_amount=null()),
-                    generation_call(cost_amount=null(), unpriced_reason="no_entry"),
-                    generation_call(currency="EUR", cost_amount=0.5),
-                    generation_call(started_at=T0 + timedelta(days=1), cost_amount=0.0),
-                    generation_call(started_at=T0 + timedelta(days=2), cost_amount=1.000012),
-                ]
-            )
-            await session.commit()
-
-        summary = TestClient(usage_app(db_factory)).get("/api/v1/usage/summary").json()
-
-        assert summary["primary_currency"] == "USD"
-        missing, zero, paid = summary["daily"]
-        assert missing["cost_by_media_type"] == {}
-        assert missing["subscription_calls"] == missing["unpriced_calls"] == 1
-        assert zero["cost_by_media_type"] == {"image": 0}
-        assert paid["cost_by_media_type"] == {"image": 1.000012}
-
     async def test_attention_counts_generation_calls_only(self, db_factory, usage_app):
         async with db_factory() as session:
             session.add_all(
@@ -190,3 +168,20 @@ class TestSummary:
 
         assert summary["kpi"]["failed"] == 6
         assert summary["attention"] == []
+
+
+@pytest.mark.parametrize("sort", ["session", "-calls", "usage", "input", "time", "cost"])
+def test_ordered_session_cursor(agent_client, sort):
+    params = {"limit": 1, "sort": sort}
+    page = None
+    rows = []
+    for _ in range(10):
+        page = agent_client.get("/api/v1/usage/sessions", params=params).json()
+        rows.extend(page["items"])
+        if not page["next_cursor"]:
+            break
+        params["cursor"] = page["next_cursor"]
+    assert page is not None
+    assert len(rows) == len({r["session_id"] for r in rows}) == page["total"]
+    if sort == "-calls":
+        assert [r["calls"] for r in rows] == sorted([r["calls"] for r in rows], reverse=True)

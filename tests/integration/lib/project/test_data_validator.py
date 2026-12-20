@@ -176,7 +176,7 @@ class TestDataValidator:
 
 
 class TestDerivativeReferences:
-    """``characters_in_*`` 接受 ``角色/衍生``：有效引用集合与正文引用同一份（ADR 0006）。"""
+    """``characters_in_*`` 接受 ``角色/衍生``：有效引用集合与正文引用同一份（docs/adr/0072）。"""
 
     @staticmethod
     def _episode(character_reference: str) -> dict:
@@ -217,8 +217,8 @@ class TestDerivativeReferences:
         assert any("不存在于 project.json 的角色" in error for error in result.errors)
 
 
-class TestEpisodeFields:
-    """分集账本字段：全部可缺失（该集无位置记录），存在时按 lib.episode.source_text 模型校验形状。"""
+class TestEpisodeLedgerFields:
+    """分集账本字段：全部可缺失（该集无位置记录），存在时按 lib.episode.episode_ledger 模型校验形状。"""
 
     def _validate(self, tmp_path, episode_entry=None, whole_source_files="__absent__"):
         payload = _project_payload()
@@ -231,6 +231,20 @@ class TestEpisodeFields:
 
     def _entry(self, **ledger_fields):
         return {"episode": 1, "title": "开端", "script_file": "scripts/episode_1.json", **ledger_fields}
+
+    def test_malformed_source_range_rejected(self, tmp_path):
+        result = self._validate(
+            tmp_path,
+            self._entry(source_range={"source_file": "source/novel.txt", "start": 100, "end": 1}),
+        )
+        assert any("source_range" in e for e in result.errors)
+
+    def test_escaping_source_file_rejected(self, tmp_path):
+        result = self._validate(
+            tmp_path,
+            self._entry(source_range={"source_file": "../outside.txt", "start": 0, "end": 1}),
+        )
+        assert any("source_range" in e for e in result.errors)
 
     @pytest.mark.parametrize(
         "item",
@@ -288,6 +302,7 @@ def _ad_project_payload(**overrides) -> dict:
         "generation_mode": "storyboard",
         "style": "Realistic",
         "target_duration": 60,
+        "brief": "突出 3 秒速干卖点",
         "episodes": [{"episode": 1, "title": "", "script_file": "scripts/episode_1.json"}],
         "characters": {"主播": {"description": "出镜模特"}},
         "scenes": {"客厅": {"description": "现代客厅"}},
@@ -298,7 +313,7 @@ def _ad_project_payload(**overrides) -> dict:
 
 
 class TestAdProjectValidation:
-    """广告/短片项目的 project.json 校验：target_duration 字段与恒单集约束。"""
+    """广告/短片项目的 project.json 校验：target_duration/brief 字段与恒单集约束。"""
 
     def _validate(self, tmp_path, payload: dict):
         _write_json(tmp_path / "projects" / "demo" / "project.json", payload)
@@ -323,12 +338,18 @@ class TestAdProjectValidation:
         result = self._validate(tmp_path, empty)
         assert not result.valid
 
-    def test_target_duration_rejected_outside_ad(self, tmp_path):
+    def test_target_duration_and_brief_rejected_outside_ad(self, tmp_path):
         payload = _project_payload("narration")
         payload["target_duration"] = 60
         result = self._validate(tmp_path, payload)
         assert not result.valid
         assert any("target_duration" in e for e in result.errors)
+
+        payload = _project_payload("drama")
+        payload["brief"] = "x"
+        result = self._validate(tmp_path, payload)
+        assert not result.valid
+        assert any("brief" in e for e in result.errors)
 
 
 class TestGenerationModeValidation:

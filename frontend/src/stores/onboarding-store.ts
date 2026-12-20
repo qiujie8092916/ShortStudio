@@ -34,7 +34,8 @@ export const useOnboardingStore = create<OnboardingState>((set, get) => ({
   },
 
   exit: () => {
-    const { seenConfirmed } = get();
+    const { active, seenConfirmed } = get();
+    if (!active) return;
     set({ active: false, seen: true });
     if (seenConfirmed) return;
     void API.markOnboardingSeen()

@@ -27,10 +27,12 @@ const I18N_NAMESPACES = [
   'auth',
   'dashboard',
   'errors',
+  'events',
   'templates',
   'assets',
   'onboarding',
   'workflow',
+  'studio',
 ] as const;
 
 function applyBrandPlaceholders(value: unknown): unknown {
@@ -51,13 +53,6 @@ function applyBrandPlaceholders(value: unknown): unknown {
   }
   return value;
 }
-
-// 初始化也会触发 languageChanged，文档语言跟随实际加载的译文。
-i18n.on('languageChanged', (language) => {
-  if (typeof document === 'undefined') return;
-  const resolved = i18n.resolvedLanguage ?? language;
-  document.documentElement.lang = resolved === 'zh' ? 'zh-CN' : resolved;
-});
 
 export const i18nReady = i18n
   .use(
@@ -87,5 +82,11 @@ export const i18nReady = i18n
     returnEmptyString: true,
     react: { useSuspense: false },
   });
+
+function updateDocumentLanguage() {
+  if (typeof document !== 'undefined') document.documentElement.lang = i18n.resolvedLanguage || i18n.language || 'zh';
+}
+i18n.on('languageChanged', updateDocumentLanguage);
+void i18nReady.then(updateDocumentLanguage);
 
 export default i18n;

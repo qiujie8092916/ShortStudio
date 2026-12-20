@@ -4,7 +4,7 @@
 资产候选与请求选项，得到报价、提交预检和限流路由共用的一份不可变事实。结果不携带 token、
 fingerprint 或可执行请求快照；worker 开始处理时必须重新投影当前状态。
 
-能力只经视频请求事实读取（ADR 0015）：投影按单元落入的桶取一份事实，读侧以当前配置
+能力只经视频请求事实读取（``docs/adr/0086``）：投影按单元落入的桶取一份事实，读侧以当前配置
 为身份求值，执行侧直接交出 lane 以实际 backend 身份求得的那一份。参考图的供应商素材关联同理：读侧以当前
 配置装配的调用通道核对，执行侧以实际调用通道核对（见 :data:`ReferenceAssetLinkCheck`）。
 """
@@ -71,7 +71,6 @@ from lib.script.reference_video.reference_assets import (
 )
 from lib.script.reference_video.text_parser import derive_references_from_text
 from lib.script.script_models import ReferenceResource, ResolvedReferenceAsset
-from lib.script.shot_models import shot_project
 from lib.video_runtime.resolution import read_video_request_facts
 
 if TYPE_CHECKING:
@@ -656,7 +655,7 @@ async def project_reference_unit_request(
 
         resolver = ConfigResolver(async_session_factory)
     if request_facts_lookup is None:
-        request_facts_lookup = configured_reference_request_facts(shot_project(project, unit), resolver)
+        request_facts_lookup = configured_reference_request_facts(project, resolver)
     if not check_asset_links:
         asset_links = None
     elif asset_links is None:

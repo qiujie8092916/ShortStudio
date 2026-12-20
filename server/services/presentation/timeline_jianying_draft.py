@@ -7,6 +7,8 @@
 """
 
 import asyncio
+import shutil
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,10 +16,11 @@ from typing import Any
 
 from lib.artifacts.artifact_currency import active_artifact_currency_resolver, read_artifact_content_digest
 from lib.artifacts.artifact_manifest import ArtifactBasis, ArtifactKey, ArtifactStatus, ProjectArtifactManifestAdapter
-from lib.artifacts.rendered_artifact import commit_rendered_artifact, read_render_status, snapshot_render
+from lib.artifacts.rendered_artifact import commit_rendered_artifact, read_render_record
 from lib.artifacts.video_visual_provenance import resolve_video_aspect_ratio
 from lib.bgm.library import BgmSource, resolve_bgm_sources
 from lib.edit_timeline import (
+    EditTimelineError,
     EditTimelineReadout,
     EditTimelineService,
     IssueScope,
@@ -30,7 +33,7 @@ from lib.edit_timeline.readout import bgm_missing_issues
 from lib.edit_timeline.store import EditTimelineStore
 from lib.episode.episode_ids import episode_file_label
 from lib.i18n import _ as translate_default
-from lib.infra.async_thread import run_sync_transaction
+from lib.infra.async_thread import run_noninterruptible_sync, run_sync_transaction
 from lib.infra.path_safety import safe_join
 from lib.infra.thumbnail import extract_video_frame_before
 from lib.jianying_draft.archive import (
@@ -79,7 +82,7 @@ def draft_folder_name(
 ) -> str:
     """剪映草稿文件夹名：``{两位播出位置}_{集名}`` 与剪辑时间线显示名，集不在账本里时以项目标题代替集；
     带旁白版本另加后缀，两个版本可以并存。空标题的集名按 ``translate`` 的语言成文。"""
-    base = episode_file_label(project, episode, translate)
+    base = None if project.get("content_mode") == "ad" else episode_file_label(project, episode, translate)
     if base is None:
         raw_title = project.get("title")
         base = raw_title if isinstance(raw_title, str) and raw_title.strip() else project_name
@@ -111,7 +114,7 @@ class JianyingDraftJob:
     async def render(self, output: Path, workspace: Path) -> None:
         """把剪映草稿产物写到 ``output``；定格静帧、草稿目录与素材暂存都放在 ``workspace`` 下。"""
         hold_frames: dict[str, Path] = {}
-        held_clips = [clip for clip in self.placement.clips if clip.hold_us > 0 and not clip.is_image]
+        held_clips = [clip for clip in self.placement.clips if clip.hold_us > 0]
         videos = await asyncio.to_thread(
             lambda: [safe_join(self.project_dir, clip.video_path, require_file=True) for clip in held_clips]
         )
@@ -188,7 +191,7 @@ class TimelineJianyingDraftService:
                 "剪辑时间线有阻断导出的问题：" + "、".join(f"{issue.code}({issue.unit_id})" for issue in blocking),
                 issues=[issue.model_dump(mode="json") for issue in blocking],
             )
-        if not readout.clips:
+        if not any(clip.status != "unit_deleted" for clip in readout.clips):
             raise JianyingDraftError(
                 "jianying_draft_empty", "剪辑时间线没有可导出的剪辑片段", timeline_id=readout.timeline.id
             )
@@ -222,9 +225,10 @@ class TimelineJianyingDraftService:
         """按指定修订（缺省为最新）检查后取依据快照与片段摆放，并物化各单元的呈现模型。"""
         checked = await self._checked(project_name, timeline_id, revision, narration)
         episode, number = checked.check.episode, checked.check.revision
-        _, target = await asyncio.to_thread(
-            lambda: EditTimelineStore(self._projects, project_name).load(timeline_id, number)
-        )
+        document = await asyncio.to_thread(lambda: EditTimelineStore(self._projects, project_name).find(timeline_id))
+        target = document.revision(number)
+        if target is None:
+            raise EditTimelineError("revision_not_found", f"剪辑时间线「{timeline_id}」没有修订 {number}")
         project_dir = await asyncio.to_thread(self._projects.get_project_path, project_name)
         kind, _items = await asyncio.to_thread(
             load_episode_items, self._projects, project_name, checked.project, episode
@@ -260,10 +264,6 @@ class TimelineJianyingDraftService:
                 + "、".join(dict.fromkeys(issue.params["bgm_id"] for issue in missing_bgm)),
                 issues=[issue.model_dump(mode="json") for issue in missing_bgm],
             )
-        try:
-            placement = place_timeline(target.content, unit_materials.materials, bgm_sources)
-        except UnitMaterialUnavailableError as exc:
-            raise JianyingDraftError("jianying_draft_blocked", str(exc), unit_id=exc.unit_id) from exc
         return JianyingDraftJob(
             project_dir=project_dir,
             episode=episode,
@@ -275,12 +275,13 @@ class TimelineJianyingDraftService:
                 narration=narration,
                 aspect_ratio=aspect_ratio,
                 units=unit_materials.bases,
+                video_versions={key: material.video_version for key, material in unit_materials.materials.items()},
                 bgm_sources=bgm_sources,
             ),
             timeline_id=timeline_id,
             revision=number,
             narration=narration,
-            placement=placement,
+            placement=place_timeline(target.content, unit_materials.materials, bgm_sources),
             canvas=canvas_size(aspect_ratio),
             warnings=checked.check.warnings,
         )
@@ -325,13 +326,19 @@ class TimelineJianyingDraftService:
             variant = narration or default_draft_narration(project)
             artifact_path = jianying_draft_artifact_path(document.episode, document.id, variant)
             resolver = active_artifact_currency_resolver(project_dir, project)
-            key = jianying_draft_key(document.episode, document.id, variant)
-            status, record = read_render_status(project_dir, key, artifact_path, resolver.resolve_basis(key))
+            comparison = resolver.compare(
+                jianying_draft_key(document.episode, document.id, variant), artifact_path=artifact_path
+            )
+            record = (
+                read_render_record(project_dir, artifact_path)
+                if comparison.status in {ArtifactStatus.CURRENT, ArtifactStatus.STALE}
+                else None
+            )
             return JianyingDraftStatus(
                 episode=document.episode,
                 timeline_id=document.id,
                 narration=variant,
-                status=status,
+                status=comparison.status,
                 artifact_path=artifact_path,
                 version=record.version if record is not None else None,
                 rendered_at=record.rendered_at if record is not None else None,
@@ -345,8 +352,6 @@ class TimelineJianyingDraftService:
         timeline_id: str,
         *,
         narration: DraftNarration | None = None,
-        directory: Path,
-        version: int | None = None,
         draft_root: str,
         jianying_version: JianyingVersion,
         translate: Callable[..., str] = translate_default,
@@ -375,25 +380,14 @@ class TimelineJianyingDraftService:
             narration=narration,
             translate=translate,
         )
+        temp_dirs: list[Path] = []
 
         def _package() -> Path:
-            source = snapshot_render(
-                project_dir,
-                jianying_draft_key(status.episode, status.timeline_id, status.narration),
-                status.artifact_path,
-                directory,
-                version=version,
-            )
-            if source is None:
-                raise JianyingDraftError(
-                    "jianying_draft_not_exported",
-                    "所选的剪映草稿已不可用",
-                    timeline_id=timeline_id,
-                    narration=status.narration,
-                )
-            output = directory / "draft.zip"
+            temp_dir = Path(tempfile.mkdtemp(prefix="arcreel_jy_download_"))
+            temp_dirs.append(temp_dir)
+            output = temp_dir / f"{name}.zip"
             package_jianying_draft(
-                source,
+                project_dir / status.artifact_path,
                 project_dir=project_dir,
                 draft_root=draft_root,
                 draft_name=name,
@@ -404,8 +398,13 @@ class TimelineJianyingDraftService:
 
         try:
             output = await run_sync_transaction(_package)
-        except JianyingDraftArchiveError as exc:
-            raise JianyingDraftError("jianying_draft_invalid", str(exc), timeline_id=timeline_id) from exc
+        except BaseException as exc:
+            for temp_dir in temp_dirs:
+                # hard-delete: temp -- 打包的临时目录
+                await run_noninterruptible_sync(shutil.rmtree, temp_dir, ignore_errors=True)
+            if isinstance(exc, JianyingDraftArchiveError):
+                raise JianyingDraftError("jianying_draft_invalid", str(exc), timeline_id=timeline_id) from exc
+            raise
         return output, name
 
 

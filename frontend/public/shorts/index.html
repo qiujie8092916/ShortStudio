@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>短视频工作台</title>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const id = params.get("project");
+    location.replace("/app/shorts" + (id && /^[a-zA-Z0-9_-]+$/.test(id) ? "/" + id : "") + (params.has("chat") ? "?chat=1" : ""));
+  </script>
+</head>
+<body><a href="/app/shorts">进入短视频工作台</a></body>
+</html>

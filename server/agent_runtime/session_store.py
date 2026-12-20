@@ -1,11 +1,10 @@
 """Async session metadata storage wrapping SessionRepository."""
 
 import logging
-from datetime import datetime
-from typing import Any, NamedTuple, cast
+from typing import Any, cast
 
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import update
 
 from arcreel_catalog_core import REASONING_EFFORTS, ReasoningEffort
 from lib.agent.permissions import DEFAULT_PERMISSION_MODE, PermissionMode, normalize_permission_mode
@@ -80,13 +79,6 @@ def _dict_to_session(d: dict[str, Any]) -> SessionMeta:
     )
 
 
-class SessionCandidate(NamedTuple):
-    id: str
-    project_name: str
-    title: str
-    updated_at: datetime
-
-
 class SessionMetaStore:
     """Async session metadata store wrapping SessionRepository."""
 
@@ -148,25 +140,6 @@ class SessionMetaStore:
         if d is None:
             return None
         return _dict_to_session(d)
-
-    async def active_candidates(self, user_id: str, session_ids: list[str]) -> list[SessionCandidate]:
-        """仅在当前用户仍可继续的会话中查找驻留 ID，避免逐个读取或截断到历史列表首页。"""
-        if not session_ids:
-            return []
-        async with self._session_factory() as session:
-            rows = await session.execute(
-                select(
-                    AgentSession.sdk_session_id, AgentSession.project_name, AgentSession.title, AgentSession.updated_at
-                )
-                .where(
-                    AgentSession.user_id == user_id,
-                    AgentSession.sdk_session_id.in_(session_ids),
-                    AgentSession.superseded_by.is_(None),
-                    AgentSession.archived_readonly.is_(False),
-                )
-                .order_by(AgentSession.updated_at.desc())
-            )
-            return [SessionCandidate(*row) for row in rows]
 
     async def list(
         self,

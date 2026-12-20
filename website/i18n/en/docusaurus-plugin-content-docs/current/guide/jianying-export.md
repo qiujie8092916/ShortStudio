@@ -12,7 +12,7 @@ ArcReel currently exports the draft format for the mainland-China edition of Jia
 
 ## Prerequisites {#prerequisites}
 
-- Video covers every clip’s in and out points on the selected timeline.
+- The episode has at least one generated video
 - **Jianying Desktop** (5.x or 6+) is installed locally
 
 ## Steps {#steps}
@@ -35,15 +35,25 @@ C:\Users\<username>\AppData\Local\JianyingPro\User Data\Projects\com.lveditor.dr
 
 ### 2. Open the episode's edit view {#open-edit-view}
 
-Open **Edit** for the episode and select a timeline. You can create one from the script and start editing before videos are available. Supply missing footage before exporting a Jianying draft.
+1. Open the target project and go to the episode you want to export
+2. Switch to the **Edit** view at the top of the episode page
+
+If the episode has no edit timeline yet, the edit view offers two entries:
+
+- **Ask Agent to edit**: fills an editing request into the chat input so the Agent can make a cut
+- **New edit timeline**: creates one directly from the script, using every video unit in full with hard cuts between clips
+
+Both entries require at least one generated video in the episode. Rendering never creates an edit timeline automatically.
+
+> **Tip**: **Export project** in the top bar only downloads the whole project as an archive. Final cuts and Jianying drafts are exported from each episode's edit view.
 
 ### 3. Export the Jianying draft {#start-export}
 
-1. Select the timeline, save your changes, and click **Export**.
+1. Select the edit timeline in the Edit view and click Render.
 2. In the dialog, select Jianying Draft. Projects using TTS narration can also select With Narration or Without Narration. ArcReel saves the two versions separately.
 3. Download an up-to-date draft directly. If the draft is missing or out of date, choose Export Jianying Draft or Export Again and wait for it to finish. Download the old draft first if you need to keep it.
 
-If export is unavailable, check [footage and narration](#render-blocked).
+If Render is disabled, see [Blocked Exports](#render-blocked).
 
 ### 4. Enter the download parameters and download {#export-parameters}
 
@@ -115,6 +125,6 @@ The Jianying version selected when downloading must match the locally installed 
 
 If you selected the wrong version, select the correct one in the dialog and download again. There is no need to export again.
 
-### Why can’t I export a Jianying draft? {#render-blocked}
+### The Render button is disabled {#render-blocked}
 
-Under **Export**, select **Final cut** to see gaps by clip. Click a shot ID to generate or replace its video, or click a clip to adjust its in and out points. Replace or remove clips whose shots have been deleted. If only the narration is missing, select **Without narration**.
+Hover over Render to see the reason or click View Issues to open the issue list. For example, if a referenced video unit has no usable clip, generate or add a clip from the episode first. Missing narration only blocks the With Narration version. Select Without Narration to export without it.

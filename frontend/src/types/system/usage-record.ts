@@ -51,6 +51,14 @@ export interface UsageRecordInputImage {
 }
 
 export interface UsageRecordDetail extends UsageRecord {
+  requested_frames?: number | null;
+  requested_fps?: number | null;
+  generated_frames?: number | null;
+  generated_fps?: number | null;
+  generated_size?: string | null;
+  generated_seconds?: number | null;
+  exported_seconds?: number | null;
+  exported_size?: string | null;
   prompt: string | null;
   inputs: {
     reference_images?: UsageRecordInputImage[];
@@ -65,6 +73,7 @@ export interface UsageRecordDetail extends UsageRecord {
 }
 
 export interface UsageRecordPage {
+  task_summary?: UsageStatsBlock & { pending: number };
   items: UsageRecord[];
   next_cursor: string | null;
   total: number;
@@ -92,10 +101,7 @@ export interface UsageDailyBucket {
   success: number;
   failed: number;
   cancelled: number;
-  subscription_calls: number;
-  unpriced_calls: number;
-  /** 只列有主币种报价的媒体类型，0 表示实际零价。 */
-  cost_by_media_type: Partial<Record<CallType, number>>;
+  cost_by_media_type: Record<string, number>;
 }
 
 export interface UsageProjectRow extends UsageStatsBlock {

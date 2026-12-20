@@ -4,7 +4,7 @@ import json
 import threading
 
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from httpx2 import ASGITransport, AsyncClient
 
 from lib.artifacts.artifact_activation import register_current_artifact, register_current_resource_artifact
@@ -12,18 +12,16 @@ from lib.artifacts.artifact_manifest import ArtifactKey
 from lib.artifacts.version_manager import MANUAL_UPLOAD_VERSION_SOURCE, VersionManager
 from lib.edit_timeline import EditTimelineService
 from lib.generation.generation_queue import GenerationQueue
-from lib.project.focus import WindowSource, WorkerSource
 from lib.project.project_change_hints import (
-    change_origin,
     emit_project_change_batch,
     emit_project_change_hint,
     project_change_source,
 )
 from lib.project.project_manager import ProjectManager
-from server.agent_toolset.edit_timelines import CREATE_TIMELINE
-from server.http.dependencies import bind_window_origin, require_project_migration_ok
-from server.routers.assets import characters
-from server.routers.generation import generate
+from lib.workflow.workflow_plan import WorkflowPlanRequest
+from lib.workflow.workflow_state import WorkflowStateService, workflow_finished
+from server.agent_toolset.edit_timelines import MANAGE_TIMELINE
+from server.http.dependencies import require_project_migration_ok
 from server.routers.projects import edit_timelines
 from server.services.project.project_events import (
     PROJECT_DELETED_EVENT,
@@ -31,9 +29,9 @@ from server.services.project.project_events import (
     read_project_state,
 )
 from server.services.project.project_state_projection import ProjectState
-from tests.auth_deps import AUTH_DEPENDENCIES, override_auth
+from server.services.project.workflow_planner import WorkflowPlanner
+from tests.auth_deps import override_auth
 from tests.factories import make_test_video
-from tests.fakes import bind_session_factory, use_generation_queue, use_project_manager
 from tests.integration.server.agent_tool_support import ToolHarness, run_declared_tool
 
 
@@ -67,6 +65,7 @@ def _terminal_task_change(task_id: str) -> dict:
         "action": "task_succeeded",
         "entity_id": task_id,
         "label": task_id,
+        "focus": None,
         "important": False,
         "task_type": "video",
     }
@@ -88,7 +87,7 @@ async def _next_event(stream, *, timeout: float) -> tuple[str, dict]:  # noqa: A
 
 
 @pytest.mark.parametrize("entry", ["agent", "http"])
-async def test_timeline_creation_refreshes_project_events(tmp_path, db_factory, entry):
+async def test_timeline_creation_refreshes_project_events_and_completes_workflow(tmp_path, db_factory, entry):
     pm = ProjectManager(tmp_path / "projects")
     pm.create_project("demo")
     pm.create_project_metadata(
@@ -128,6 +127,12 @@ async def test_timeline_creation_refreshes_project_events(tmp_path, db_factory, 
         project_path, resource_type="reference_videos", resource_id="E1U01", script_file="scripts/episode_1.json"
     )
     queue = GenerationQueue(session_factory=db_factory, project_manager=pm)
+    planner = WorkflowPlanner(pm)
+    request = WorkflowPlanRequest(episode_id=1)
+    before = await planner.get_plan("demo", request, queue=queue)
+    assert before.next_action.type == "create_edit_timeline"
+    assert before.steps[-1].state == "ready"
+
     service = ProjectEventService(tmp_path, poll_interval=30)
     await service.start()
     try:
@@ -136,22 +141,23 @@ async def test_timeline_creation_refreshes_project_events(tmp_path, db_factory, 
             with project_change_source("worker") if entry == "agent" else contextlib.nullcontext():
                 if entry == "agent":
                     created = await run_declared_tool(
-                        CREATE_TIMELINE,
+                        MANAGE_TIMELINE,
                         ToolHarness("demo", tmp_path / "projects", pm, queue=queue),
-                        {"episode": 1, "name": "完整版"},
+                        {"action": "create", "from": "script", "episode": 1, "name": "完整版"},
                     )
                     assert created.problem is None
                 else:
-                    app = FastAPI(dependencies=[Depends(bind_window_origin)])
+                    app = FastAPI()
                     override_auth(app)
                     app.dependency_overrides[require_project_migration_ok] = lambda: None
                     app.dependency_overrides[edit_timelines.get_edit_timeline_service] = lambda: EditTimelineService(pm)
+                    app.dependency_overrides[edit_timelines.get_workflow_state_service] = lambda: WorkflowStateService(
+                        pm
+                    )
                     app.include_router(edit_timelines.router)
                     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                         response = await client.post(
-                            "/projects/demo/episodes/1/edit-timelines",
-                            headers={"X-ArcReel-Window-Id": "tab-2"},
-                            json={"from": "script", "name": "完整版"},
+                            "/projects/demo/episodes/1/edit-timelines", json={"from": "script", "name": "完整版"}
                         )
                     assert response.status_code == 201
             event_name, payload = await _next_event(stream, timeout=1)
@@ -159,12 +165,10 @@ async def test_timeline_creation_refreshes_project_events(tmp_path, db_factory, 
             assert payload["source"] == ("worker" if entry == "agent" else "webui")
             assert payload["changes"][0]["entity_type"] == "episode"
             assert payload["changes"][0]["episode"] == 1
-            target = payload["changes"][0]["target"]
-            assert target["kind"] == "timeline"
-            assert target["episode_id"] == 1
-            assert target["version"] == 1
-            if entry == "http":
-                assert payload["origin"] == {"kind": "webui", "window_id": "tab-2"}
+            after = await planner.get_plan("demo", request, queue=queue)
+            assert after.next_action.type == "none"
+            assert workflow_finished(after.status)
+            assert after.steps[-1].state == "completed"
     finally:
         await service.shutdown()
 
@@ -192,6 +196,7 @@ class TestProjectEventService:
                         "action": "storyboard_ready",
                         "entity_id": "E1S01",
                         "label": "分镜「E1S01」",
+                        "focus": None,
                         "important": True,
                     }
                 ],
@@ -332,6 +337,7 @@ class TestProjectEventService:
                             "action": "storyboard_ready",
                             "entity_id": "E1S01",
                             "label": "分镜「E1S01」",
+                            "focus": None,
                             "important": True,
                             "script_file": "episode_1.json",
                             "episode": 1,
@@ -358,272 +364,6 @@ class TestProjectEventService:
                     if change["action"] == "storyboard_ready" and change["entity_id"] == "E1S01"
                 ]
                 assert len(ready) == 1
-        finally:
-            await service.shutdown()
-
-    @pytest.mark.parametrize("entry", ["http", "agent"])
-    @pytest.mark.parametrize("deferred", [False, True])
-    @pytest.mark.parametrize("edit_description", [False, True])
-    async def test_voice_sample_batch_only_covers_audio_fields(
-        self, tmp_path, monkeypatch, db_factory, entry, deferred, edit_description
-    ):
-        pm = ProjectManager(tmp_path / "projects")
-        pm.create_project("demo")
-        pm.create_project_metadata("demo", "Demo")
-        pm.add_character("demo", "林夕", "旧描述")
-        (pm.get_project_path("demo") / "sample.wav").write_bytes(b"sample")
-        queue = GenerationQueue(session_factory=db_factory, project_manager=pm)
-        bind_session_factory(monkeypatch, db_factory)
-        use_project_manager(monkeypatch, pm)
-        use_generation_queue(monkeypatch, queue)
-        task = await queue.enqueue_task(
-            project_name="demo", task_type="voice_sample", media_type="audio", resource_id="林夕"
-        )
-        await queue.claim_next_task(media_type="audio")
-        await queue.mark_task_succeeded(task["task_id"], result={"file_path": "sample.wav"})
-        app = FastAPI(dependencies=[Depends(bind_window_origin), *AUTH_DEPENDENCIES])
-        override_auth(app)
-        app.include_router(generate.router)
-        app.include_router(characters.router)
-        reader = _ControlledReader(pm)
-        service = ProjectEventService(tmp_path, poll_interval=30, read_state=reader)
-        loop = asyncio.get_running_loop()
-        scanning, failed = asyncio.Event(), asyncio.Event()
-        release = threading.Event()
-
-        def fail_once(read):
-            reader.hook = None
-            loop.call_soon_threadsafe(failed.set)
-            raise OSError("transient read failure")
-
-        def hold_scan(read):
-            # 延迟分支先读旧盘面，让下一次显式重建失败；在途分支等两次写入完成才读。
-            old = read() if deferred else None
-            reader.hook = fail_once if deferred else None
-            loop.call_soon_threadsafe(scanning.set)
-            assert release.wait(5)
-            return old if old is not None else read()
-
-        await service.start()
-        try:
-            async with (
-                service.stream_events("demo") as stream,
-                AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
-            ):
-                assert (await anext(stream))[0] == "snapshot"
-                reader.hook = hold_scan
-                emit_project_change_hint("demo")
-                await asyncio.wait_for(scanning.wait(), timeout=2)
-                path = "/projects/demo/characters/林夕"
-                if entry == "http":
-                    response = await client.post(
-                        f"{path}/voice-sample/confirm",
-                        json={"task_id": task["task_id"]},
-                        headers={"X-ArcReel-Window-Id": "A"},
-                    )
-                    assert response.status_code == 200, response.text
-                    origin = {"kind": "webui", "window_id": "A"}
-                else:
-                    result = await run_declared_tool(
-                        "confirm_character_voice_sample",
-                        ToolHarness("demo", tmp_path / "projects", pm, queue=queue),
-                        {"character_name": "林夕", "task_id": task["task_id"]},
-                    )
-                    assert result.problem is None
-                    origin = {"kind": "worker"}
-                if deferred:
-                    release.set()
-                    await asyncio.wait_for(failed.wait(), timeout=2)
-                if edit_description:
-                    # 另一个字段已落盘但没有来源。B 回传相同值，不能把这个字段算到 B 名下。
-                    def write_without_hint():
-                        with pm.file_lock(pm.get_project_path("demo") / pm.PROJECT_FILE):
-                            pm.update_project_locked(
-                                "demo", lambda p: p["characters"]["林夕"].update(voice_style="轻柔")
-                            )
-
-                    await asyncio.to_thread(write_without_hint)
-                    response = await client.patch(
-                        path,
-                        json={"description": "新描述", "voice_style": "轻柔"},
-                        headers={"X-ArcReel-Window-Id": "B"},
-                    )
-                    assert response.status_code == 200, response.text
-                elif deferred:
-                    emit_project_change_hint("demo")
-                release.set()
-
-                _, first = await _next_event(stream, timeout=2)
-                # 等下一批到达，避免用短超时判断有没有多余的音频通知。
-                emit_project_change_batch("demo", [_terminal_task_change("end")], source="worker")
-                events = [first]
-                while True:
-                    _, event = await _next_event(stream, timeout=2)
-                    if event["changes"] == [_terminal_task_change("end")]:
-                        break
-                    events.append(event)
-                (audio,) = [event for event in events if event["origin"] == origin]
-                (change,) = audio["changes"]
-                assert not change["important"]
-                assert change["fields"] == ["reference_audio", "voice_updated_at"]
-                assert list(change["asset_fingerprints"]) == ["characters/refs_audio/林夕.wav"]
-                assert len(events) == (3 if edit_description else 1)
-                if edit_description:
-                    (edited,) = [e for e in events if e["origin"] == {"kind": "webui", "window_id": "B"}]
-                    (swept,) = [e for e in events if e["origin"] == {"kind": "unknown"}]
-                    for event, field in [(edited, "description"), (swept, "voice_style")]:
-                        (extra,) = event["changes"]
-                        assert (extra["entity_id"], extra["fields"], extra["important"]) == ("林夕", [field], True)
-        finally:
-            release.set()
-            await service.shutdown()
-
-    @pytest.mark.parametrize("recovery", ["poll", "hint", "batch"])
-    async def test_scan_covered_batch_survives_failed_explicit_rebuild(self, tmp_path, recovery):
-        """扫描已读到 B 并把广播让给在途批次，显式重建失败也不能丢失 B 或改写其来源。"""
-        pm = ProjectManager(tmp_path / "projects")
-        pm.create_project("demo")
-        pm.create_project_metadata("demo", "Demo", "Anime", "narration")
-        reader = _ControlledReader(pm)
-        service = ProjectEventService(tmp_path, poll_interval=0.1 if recovery == "poll" else 30, read_state=reader)
-        loop = asyncio.get_running_loop()
-        failed = asyncio.Event()
-        change = {
-            "entity_type": "character",
-            "action": "created",
-            "entity_id": "林夕",
-            "label": "窗口 B 新建角色",
-            "important": True,
-            "fields": ["description"],
-        }
-
-        def fail_once(read):
-            reader.hook = None
-            loop.call_soon_threadsafe(failed.set)
-            raise OSError("transient read failure")
-
-        def emit_before_scan_returns(read):
-            state = read()
-            reader.hook = fail_once
-            # 批次先于本次读盘结果投递给事件循环，重建需等本轮扫描释放锁。
-            with change_origin(WindowSource(window_id="B")):
-                emit_project_change_batch("demo", [change], source="webui")
-            return state
-
-        def write_without_hint():
-            with pm.file_lock(pm.get_project_path("demo") / pm.PROJECT_FILE):
-                pm.update_project_locked("demo", lambda project: project["characters"].update({"林夕": {}}))
-
-        await service.start()
-        try:
-            async with service.stream_events("demo") as stream:
-                _, initial = await anext(stream)
-                reader.hook = emit_before_scan_returns
-                await asyncio.to_thread(write_without_hint)
-                if recovery != "poll":
-                    emit_project_change_hint("demo", source="webui")
-                await asyncio.wait_for(failed.wait(), timeout=2)
-                if recovery == "hint":
-                    emit_project_change_hint("demo")
-                elif recovery == "batch":
-                    emit_project_change_batch("demo", [_terminal_task_change("task-1")], source="worker")
-
-                name, payload = await _next_event(stream, timeout=2)
-                assert name == "changes"
-                assert payload["fingerprint"] != initial["fingerprint"]
-                assert payload["changes"] == [
-                    {**change, "target": {"kind": "asset", "asset_type": "character", "asset_id": "林夕"}}
-                ]
-                assert payload["source"] == "webui"
-                assert payload["origin"] == {"kind": "webui", "window_id": "B"}
-                if recovery == "batch":
-                    _, task = await _next_event(stream, timeout=2)
-                    assert task["changes"] == [_terminal_task_change("task-1")]
-                    assert task["source"] == "worker"
-                    assert task["origin"] == {"kind": "worker"}
-
-                await asyncio.to_thread(pm.update_project, "demo", lambda project: project.update(style="水彩"))
-                _, following = await _next_event(stream, timeout=2)
-                assert [item["entity_type"] for item in following["changes"]] == ["project"]
-        finally:
-            await service.shutdown()
-
-    @pytest.mark.parametrize("delete_project", [False, True])
-    async def test_failed_batch_does_not_follow_a_new_subscription(self, tmp_path, delete_project):
-        """原通道退订或项目删除后，同名项目的新订阅不应接到旧批次。"""
-        pm = ProjectManager(tmp_path / "projects")
-        pm.create_project("demo")
-        pm.create_project_metadata("demo", "Demo", "Anime", "narration")
-        reader = _ControlledReader(pm)
-        service = ProjectEventService(tmp_path, poll_interval=30, read_state=reader)
-        loop = asyncio.get_running_loop()
-        failed = asyncio.Event()
-
-        def fail_read(read):
-            loop.call_soon_threadsafe(failed.set)
-            raise OSError("persistent read failure")
-
-        await service.start()
-        try:
-            async with service.stream_events("demo") as stream:
-                assert (await anext(stream))[0] == "snapshot"
-                reader.hook = fail_read
-                emit_project_change_batch("demo", [_terminal_task_change("old")], source="worker")
-                await asyncio.wait_for(failed.wait(), timeout=2)
-                if delete_project:
-                    await asyncio.to_thread(pm.delete_project_directory, "demo")
-                    emit_project_change_hint("demo")
-                    assert (await _next_event(stream, timeout=2))[0] == PROJECT_DELETED_EVENT
-
-            if delete_project:
-                pm.create_project("demo")
-                pm.create_project_metadata("demo", "Demo Reborn", "Anime", "narration")
-            reader.hook = None
-            async with service.stream_events("demo") as stream:
-                assert (await anext(stream))[0] == "snapshot"
-                emit_project_change_batch("demo", [_terminal_task_change("new")], source="worker")
-                _, payload = await _next_event(stream, timeout=2)
-                assert payload["changes"] == [_terminal_task_change("new")]
-        finally:
-            await service.shutdown()
-
-    @pytest.mark.parametrize("swept", [False, True])
-    async def test_scan_does_not_assign_an_unannounced_write_to_the_only_hint_window(self, tmp_path, swept):
-        """A 的 hint 已到，扫描读到 B 刚写完、还没发 hint 的角色变更。A 也必须收到通知。"""
-        pm = ProjectManager(tmp_path / "projects")
-        pm.create_project("demo")
-        pm.create_project_metadata("demo", "Demo", "Anime", "narration")
-        reader = _ControlledReader(pm)
-        service = ProjectEventService(tmp_path, poll_interval=30, read_state=reader)
-
-        def write_before_read(read):
-            reader.hook = None
-            with (
-                change_origin(WindowSource(window_id="B")),
-                pm.file_lock(pm.get_project_path("demo") / pm.PROJECT_FILE),
-            ):
-                pm.update_project_locked("demo", lambda project: project["characters"].update({"林夕": {}}))
-            return read()
-
-        await service.start()
-        try:
-            async with service.stream_events("demo") as stream:
-                assert (await anext(stream))[0] == "snapshot"
-                reader.hook = write_before_read
-                if swept:
-                    emit_project_change_batch("demo", [_terminal_task_change("task-1")], source="worker")
-                with change_origin(WindowSource(window_id="A")):
-                    emit_project_change_hint("demo", source="webui", changed_paths=[pm.PROJECT_FILE])
-
-                if swept:
-                    _, explicit = await _next_event(stream, timeout=2)
-                    assert explicit["origin"] == {"kind": "worker"}
-                    assert [change["entity_id"] for change in explicit["changes"]] == ["task-1"]
-                name, payload = await _next_event(stream, timeout=2)
-                assert name == "changes"
-                assert [(change["entity_id"], change["important"]) for change in payload["changes"]] == [("林夕", True)]
-                assert payload["source"] == "webui"
-                assert payload["origin"] == {"kind": "unknown"}
         finally:
             await service.shutdown()
 
@@ -827,13 +567,14 @@ class TestProjectEventService:
 
             service._apply_emitted_batch(
                 "demo",
-                WorkerSource(),
+                "worker",
                 (
                     {
                         "entity_type": "segment",
                         "action": "storyboard_ready",
                         "entity_id": "E1S01",
                         "label": "分镜「E1S01」",
+                        "focus": None,
                         "important": True,
                     },
                 ),
@@ -912,3 +653,108 @@ async def test_shutdown_ends_first_snapshot_wait_and_late_project_stream(tmp_pat
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
             await service.shutdown()
+
+
+async def test_script_plan_manifest_registration_after_mid_transaction_scan_emits_refresh(tmp_path):
+    """正文与条目高水位落盘后、产物清单登记前若已触发扫描并读到 none，登记完成后须再次发出刷新事件。"""
+    from lib.artifacts.artifact_provenance import build_script_plan_request
+    from lib.script import script_review
+    from lib.script.item_ids import raise_item_id_high_water
+
+    pm = ProjectManager(tmp_path / "projects")
+    pm.create_project("demo")
+    pm.create_project_metadata("demo", "Demo", "", "narration", extras={"generation_mode": "reference_video"})
+    pm.add_episode("demo", 1, "第一集", "")
+    project_path = pm.get_project_path("demo")
+    source_path = project_path / "source" / "episode_1.txt"
+    source_path.parent.mkdir(parents=True, exist_ok=True)
+    source_path.write_text("山雨初歇，林夕推开茶馆木窗。", encoding="utf-8")
+    project = pm.load_project("demo")
+    plan_path = script_review.official_reference_script_plan_path(project_path, 1)
+    _, basis = build_script_plan_request(
+        "山雨初歇，林夕推开茶馆木窗。",
+        episode=1,
+        project=project,
+        expected_variant="reference_video",
+    )
+    content = {
+        "units": [
+            {
+                "unit_id": "E1U1",
+                "duration_seconds": 4,
+                "source_text": "山雨初歇，林夕推开茶馆木窗。",
+                "text": "林夕推开茶馆木窗。",
+            }
+        ]
+    }
+
+    entered_before_register = threading.Event()
+    allow_register = threading.Event()
+    writer_error: list[BaseException] = []
+
+    def before_register() -> None:
+        entered_before_register.set()
+        assert allow_register.wait(timeout=5.0), "timed out waiting to release manifest registration"
+
+    def write_plan() -> None:
+        try:
+            with script_review.formal_script_plan_lock(project_path, 1, plan_path):
+                script_review.write_formal_script_plan_locked(
+                    project_path,
+                    1,
+                    plan_path,
+                    content,
+                    expected_fingerprint=None,
+                    basis=basis,
+                    project_update=lambda current: raise_item_id_high_water(current["episodes"][0], 2),
+                    before_register=before_register,
+                )
+        except BaseException as exc:
+            writer_error.append(exc)
+
+    service = ProjectEventService(tmp_path, poll_interval=30.0)
+    await service.start()
+    writer = threading.Thread(target=write_plan, daemon=True)
+    try:
+        async with service.stream_events("demo", idle_timeout=0.1) as stream:
+            assert (await anext(stream))[0] == "snapshot"
+
+            writer.start()
+            assert await asyncio.to_thread(entered_before_register.wait, 5.0)
+
+            emit_project_change_hint("demo")
+            event_name, mid_payload = await _next_event(stream, timeout=2.0)
+            assert event_name == "changes"
+            assert any(c["entity_type"] == "episode" and c.get("episode") == 1 for c in mid_payload["changes"])
+
+            mid_summary = await asyncio.to_thread(
+                WorkflowStateService(pm).get_project_summary,
+                "demo",
+                currency="registered",
+                workspace=True,
+                episode_numbers=[1],
+            )
+            assert mid_summary.episodes[0].script_status == "none"
+
+            allow_register.set()
+            await asyncio.to_thread(writer.join, 5.0)
+            assert not writer.is_alive()
+            assert not writer_error
+
+            event_name, post_payload = await _next_event(stream, timeout=2.0)
+            assert event_name == "changes"
+            assert any(c["entity_type"] == "script_plan" and c.get("episode") == 1 for c in post_payload["changes"])
+
+            post_summary = await asyncio.to_thread(
+                WorkflowStateService(pm).get_project_summary,
+                "demo",
+                currency="registered",
+                workspace=True,
+                episode_numbers=[1],
+            )
+            assert post_summary.episodes[0].script_status == "segmented"
+    finally:
+        allow_register.set()
+        if writer.is_alive():
+            await asyncio.to_thread(writer.join, 5.0)
+        await service.shutdown()

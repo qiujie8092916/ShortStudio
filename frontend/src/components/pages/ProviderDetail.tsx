@@ -1,3 +1,5 @@
+import { FormLabel } from "@/components/shared/page-shell/FormSurface";
+import { SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -13,9 +15,11 @@ import { SaveBar } from "@/components/shared/edit-unit/SaveBar";
 import { PartialSaveError, useEditUnit } from "@/components/shared/edit-unit/useEditUnit";
 import { FieldHint } from "@/components/pages/settings/CustomProviderFieldRow";
 import { ProviderModelList } from "@/components/pages/settings/ProviderModelList";
+import type { ProviderChannelOption } from "@/components/pages/settings/providerGroups";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { ProviderConfigDetail, ProviderField, ProviderMultiplierInfo } from "@/types";
 import { parseMultiplier } from "@/utils/providers/multiplier";
 
@@ -84,16 +88,60 @@ function isMultiplierValid(text: string): boolean {
   return !text.trim() || parseMultiplier(text) !== undefined;
 }
 
-function ProviderDetailHeader({ providerId, detail }: { providerId: string; detail: ProviderConfigDetail }) {
+interface ChannelTabsProps {
+  providerId: string;
+  channels?: ProviderChannelOption[];
+  onSelectChannel?: (providerId: string) => void;
+}
+
+function ProviderChannelTabs({ providerId, channels, onSelectChannel }: ChannelTabsProps) {
+  const { t } = useTranslation("dashboard");
+  if (!channels || channels.length <= 1 || !onSelectChannel) return null;
+  return (
+    <div className="relative flex min-w-0 overflow-x-auto scroll-fade-x">
+      <Tabs value={providerId} onValueChange={(nextId: string) => onSelectChannel(nextId)} className="shrink-0">
+        <TabsList aria-label={t("provider_channels_aria")}>
+          {channels.map((channel) => (
+            <TabsTrigger key={channel.providerId} value={channel.providerId}>
+              {channel.tabLabel}
+              {channel.credentialCount > 0 && (
+                <>
+                  <span aria-hidden className="size-1.5 rounded-full bg-good" />
+                  <span className="sr-only">
+                    {" "}
+                    {t("provider_credential_count", { count: channel.credentialCount })}
+                  </span>
+                </>
+              )}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
+    </div>
+  );
+}
+
+function ProviderDetailHeader({
+  providerId,
+  detail,
+  channels,
+  onSelectChannel,
+}: {
+  providerId: string;
+  detail: ProviderConfigDetail;
+  channels?: ProviderChannelOption[];
+  onSelectChannel?: (providerId: string) => void;
+}) {
   const { t } = useTranslation("dashboard");
   const mediaTypes = [...(detail.media_types ?? [])].sort((a, b) => mediaTypeRank(a) - mediaTypeRank(b));
   const policyNotice = PROVIDER_POLICY_NOTICES[providerId];
   return (
     <div className="flex flex-col gap-3">
+      <ProviderChannelTabs providerId={providerId} channels={channels} onSelectChannel={onSelectChannel} />
       <div className="flex items-start gap-3">
         <ProviderIcon providerId={providerId} className="mt-0.5 size-7 shrink-0" />
         <div className="flex min-w-0 flex-col gap-1.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <h2 className="text-lg font-medium">{detail.display_name}</h2>
             <Badge variant={detail.status === "ready" ? "secondary" : "outline"}>
               {t(STATUS_LABEL_KEY[detail.status])}
@@ -123,10 +171,12 @@ function ProviderDetailHeader({ providerId, detail }: { providerId: string; deta
 interface Props {
   providerId: string;
   initialModelId?: string;
+  channels?: ProviderChannelOption[];
+  onSelectChannel?: (providerId: string) => void;
   onSaved?: () => void;
 }
 
-export function ProviderDetail({ providerId, initialModelId, onSaved }: Props) {
+export function ProviderDetail({ providerId, initialModelId, channels, onSelectChannel, onSaved }: Props) {
   const { t, i18n } = useTranslation(["dashboard", "common"]);
   const [detail, setDetail] = useState<ProviderConfigDetail | null>(null);
   const [multiplier, setMultiplier] = useState<ProviderMultiplierInfo | null>(null);
@@ -137,8 +187,7 @@ export function ProviderDetail({ providerId, initialModelId, onSaved }: Props) {
   const detailRef = useRef<ProviderConfigDetail | null>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
   const advancedHeadingId = useId();
-  const [subscription, setSubscription] = useState<boolean>();
-  const [connectionVersion, setConnectionVersion] = useState(0);
+  const billingHeadingId = useId();
   const multiplierInputId = useId();
 
   const applyDetail = useCallback((next: ProviderConfigDetail) => {
@@ -192,7 +241,6 @@ export function ProviderDetail({ providerId, initialModelId, onSaved }: Props) {
   }, [providerId, applyDetail, startDetailRequest]);
 
   const handleCredentialChanged = useCallback(() => {
-    setConnectionVersion((version) => version + 1);
     onSaved?.();
     voidCall(
       refetchDetail().catch((err: unknown) => {
@@ -241,9 +289,14 @@ export function ProviderDetail({ providerId, initialModelId, onSaved }: Props) {
   );
   const unit = useEditUnit({ source, save });
 
+  const channelSwitcher = (
+    <ProviderChannelTabs providerId={providerId} channels={channels} onSelectChannel={onSelectChannel} />
+  );
+  const hasChannelSwitcher = Boolean(channels && channels.length > 1 && onSelectChannel);
+
   if (loadError) {
     return (
-      <DetailPane>
+      <DetailPane header={hasChannelSwitcher ? channelSwitcher : undefined}>
         <div role="alert" className="flex flex-col items-start gap-3 p-6">
           <p className="text-sm font-medium text-warn">{t("common:load_failed")}</p>
           <p className="text-sm text-subtle-foreground">{loadError}</p>
@@ -265,7 +318,7 @@ export function ProviderDetail({ providerId, initialModelId, onSaved }: Props) {
 
   if (!detail || !multiplier) {
     return (
-      <DetailPane>
+      <DetailPane header={hasChannelSwitcher ? channelSwitcher : undefined}>
         <p className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
           <Loader2 aria-hidden className="size-4 animate-spin text-primary" />
           {t("common:loading")}
@@ -278,10 +331,17 @@ export function ProviderDetail({ providerId, initialModelId, onSaved }: Props) {
 
   return (
     <DetailPane
-      footer={<SaveBar unit={unit} className="max-w-178" />}
+      header={
+        <ProviderDetailHeader
+          providerId={providerId}
+          detail={detail}
+          channels={channels}
+          onSelectChannel={onSelectChannel}
+        />
+      }
+      footer={<SaveBar unit={unit} className="w-full" />}
     >
-      <div className="flex max-w-190 flex-col gap-6 px-6 py-5">
-        <ProviderDetailHeader providerId={providerId} detail={detail} />
+      <div className="st-detail-stack flex flex-col gap-5">
         <CredentialList
           providerId={providerId}
           supportsBaseUrl={detail.supports_base_url}
@@ -291,22 +351,12 @@ export function ProviderDetail({ providerId, initialModelId, onSaved }: Props) {
           secretFields={detail.secret_fields}
           secretFieldGroups={detail.secret_field_groups}
           onChanged={handleCredentialChanged}
-          onBillingChange={setSubscription}
         />
 
-        <ProviderModelList
-          providerId={providerId}
-          providerName={detail.display_name}
-          connectionVersion={connectionVersion}
-          initialModelId={initialModelId}
-          onModelsChanged={onSaved}
-          providerMultiplier={multiplier.multiplier}
-          subscription={subscription ?? detail.default_billing_mode === "subscription"}
-          mediaTypes={detail.media_types}
-        />
-
-        <section aria-labelledby={advancedHeadingId} className="flex flex-col gap-3 border-t border-border pt-5">
-          <h3 id={advancedHeadingId} className="text-base font-medium">{t("advanced_config")}</h3>
+        <section aria-labelledby={billingHeadingId} className="st-panel flex flex-col gap-1.5">
+          <h3 id={billingHeadingId} className="st-panel-caption text-sm font-semibold">
+            {t("cp_billing_heading")}
+          </h3>
           <label htmlFor={multiplierInputId} className="text-sm font-medium">
             {t("pm_multiplier_label")}
           </label>
@@ -322,50 +372,67 @@ export function ProviderDetail({ providerId, initialModelId, onSaved }: Props) {
                 unit.setValue((prev) => ({ ...prev, multiplier: next }));
               }}
               placeholder={t("cp_provider_multiplier_placeholder", { value: multiplier.default })}
-              disabled={subscription && multiplierValid}
               aria-invalid={!multiplierValid}
               aria-describedby={`${multiplierInputId}-help`}
             />
             <p id={`${multiplierInputId}-help`} className="text-sm text-muted-foreground">
-              {subscription ? t("provider_included") : t("pm_multiplier_help")}
+              {multiplier.default === 0 ? t("pm_multiplier_help_subscription") : t("pm_multiplier_help")}
             </p>
           </div>
           {!multiplierValid && <FieldHint tone="warn">{t("cp_multiplier_invalid")}</FieldHint>}
-          {detail.fields.length > 0 && (
-            <p className="text-sm text-muted-foreground">{t("advanced_config_hint")}</p>
-          )}
-          {detail.fields.map((field) => {
-            const id = `provider-field-${field.key}`;
-            const hintKey = FIELD_HINT_KEY[field.key];
-            const hintId = hintKey ? `${id}-hint` : undefined;
-            return (
-              <div key={field.key} className="flex flex-col gap-1.5">
-                <label htmlFor={id} className="text-sm font-medium">
-                  {fieldLabel(t, field)}
-                </label>
-                <Input
-                  id={id}
-                  name={field.key}
-                  autoComplete="off"
-                  type={field.type === "number" ? "number" : field.type === "url" ? "url" : "text"}
-                  className={field.type === "number" ? "w-32" : undefined}
-                  value={unit.value.advanced[field.key] ?? ""}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    unit.setValue((prev) => ({ ...prev, advanced: { ...prev.advanced, [field.key]: next } }));
-                  }}
-                  placeholder={fieldPlaceholder(t, field)}
-                  aria-describedby={hintId}
-                />
-                {hintKey && (
-                  <p id={hintId} className="text-sm text-muted-foreground">
-                    {t(hintKey)}
-                  </p>
-                )}
-              </div>
-            );
-          })}
         </section>
+
+        <ProviderModelList
+          providerId={providerId}
+          providerName={detail.display_name}
+          needsCredential={detail.status === "unconfigured"}
+          initialModelId={initialModelId}
+          onModelsChanged={onSaved}
+          providerMultiplier={multiplier.multiplier}
+          mediaTypes={detail.media_types}
+        />
+
+        {detail.fields.length > 0 && (
+          <section aria-labelledby={advancedHeadingId} className="st-panel flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <FormLabel icon={SlidersHorizontal} id={advancedHeadingId} className="text-base font-medium">
+                {t("advanced_config")}
+              </FormLabel>
+              <p className="text-sm text-muted-foreground">{t("advanced_config_hint")}</p>
+            </div>
+            {detail.fields.map((field) => {
+              const id = `provider-field-${field.key}`;
+              const hintKey = FIELD_HINT_KEY[field.key];
+              const hintId = hintKey ? `${id}-hint` : undefined;
+              return (
+                <div key={field.key} className="flex flex-col gap-1.5">
+                  <label htmlFor={id} className="text-sm font-medium">
+                    {fieldLabel(t, field)}
+                  </label>
+                  <Input
+                    id={id}
+                    name={field.key}
+                    autoComplete="off"
+                    type={field.type === "number" ? "number" : field.type === "url" ? "url" : "text"}
+                    className={field.type === "number" ? "w-32" : undefined}
+                    value={unit.value.advanced[field.key] ?? ""}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      unit.setValue((prev) => ({ ...prev, advanced: { ...prev.advanced, [field.key]: next } }));
+                    }}
+                    placeholder={fieldPlaceholder(t, field)}
+                    aria-describedby={hintId}
+                  />
+                  {hintKey && (
+                    <p id={hintId} className="text-sm text-muted-foreground">
+                      {t(hintKey)}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        )}
       </div>
     </DetailPane>
   );

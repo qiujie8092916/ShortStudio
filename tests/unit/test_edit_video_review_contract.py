@@ -10,9 +10,9 @@ from server.services.media.videos import GenerateVideosRequest
 REPO = Path(__file__).resolve().parents[2]
 SKILL = REPO / "agent_runtime_profile/.agents/skills/edit-video/SKILL.md"
 FOOTAGE_REVIEW_REFERENCE = REPO / "agent_runtime_profile/.agents/skills/edit-video/references/footage-review.md"
-APP_LINK = REPO / "frontend/src/utils/app-link.test.ts"
+APP_LINK = REPO / "frontend/src/utils/app-link.ts"
 
-_LINK_TEMPLATE = re.compile(r"`(/app/studio/\{项目名\}/episodes/[^`]+)`")
+_LINK_TEMPLATE = re.compile(r"`(/app/projects/\{项目名\}/episodes/[^`]+)`")
 _CHECKLIST_CATEGORY = re.compile(r"^\s*- \*\*([^*]+)\*\*", re.MULTILINE)
 
 
@@ -37,15 +37,14 @@ def test_edit_video_dispatches_review_role_for_footage_review() -> None:
 
 
 def test_jump_links_in_the_delivery_use_the_formats_the_app_parses() -> None:
-    """将技能模板填成前端实际测试的两条审片链接。"""
+    """交付里的两种「跳到这里看」链接逐字取自前端解析器文件头的格式说明。"""
 
     delivery = _section(SKILL.read_text(encoding="utf-8"), "一轮结束的交付")
-    cases = APP_LINK.read_text(encoding="utf-8")
-    templates = set(_LINK_TEMPLATE.findall(delivery))
-    assert len(templates) == 2
-    for template in templates:
-        path = template.format_map({"项目名": "p", "集 ID": 1, "剪辑时间线ID": "tl1", "镜头ID": "E1S04", "秒": 2.25})
-        assert f'"{path}"' in cases
+    app_formats = set(_LINK_TEMPLATE.findall(APP_LINK.read_text(encoding="utf-8")))
+    skill_formats = set(_LINK_TEMPLATE.findall(delivery))
+
+    assert len(app_formats) == 2
+    assert skill_formats == app_formats
 
 
 def test_checklist_is_asked_through_a_registered_multi_select_question() -> None:
@@ -65,20 +64,29 @@ def test_every_checklist_category_has_an_execution_rule() -> None:
 
     assert offered, "交付一节没有勾选清单类目，断言失去意义"
     assert offered == executed
-    for tool in ("submit_video_generation", "generate_narration_audio"):
+    for tool in ("generate_videos", "generate_narration_audio"):
         assert re.search(rf"`(?:mcp__arcreel__)?{tool}`", execution), tool
 
 
-def test_regeneration_quotes_before_submitting_the_selected_targets() -> None:
+def test_paid_regeneration_option_quotes_the_previewed_cost() -> None:
+    delivery = _section(SKILL.read_text(encoding="utf-8"), "一轮结束的交付")
+    paid = [line for line in delivery.splitlines() if _CHECKLIST_CATEGORY.match(line) and "generate_videos" in line]
+
+    assert len(paid) == 1
+    assert "`preview: true`" in paid[0]
+    assert "费用" in paid[0]
+
+
+def test_preview_and_submission_name_real_generate_videos_parameters() -> None:
     skill = SKILL.read_text(encoding="utf-8")
-    delivery = _section(skill, "一轮结束的交付")
+    fields = set(GenerateVideosRequest.model_fields)
+    preview = _section(skill, "一轮结束的交付")
     submit = _section(skill, "执行勾选项")
 
-    assert "mcp__arcreel__preview_video_generation" in delivery
-    assert "mcp__arcreel__submit_video_generation" not in delivery
-    assert "费用" in delivery
-    assert {"target", "force", "confirmed_request_durations"} <= set(GenerateVideosRequest.model_fields)
+    assert {"preview", "target", "force"} <= fields
+    assert "`preview: true`" in preview
     assert "`force: true`" in submit
+    assert "confirmed_request_durations" in fields
     assert "`confirmed_request_durations`" in submit
     assert "segment_ids" in GenerateNarrationAudioRequest.model_fields
     assert "`segment_ids`" in submit

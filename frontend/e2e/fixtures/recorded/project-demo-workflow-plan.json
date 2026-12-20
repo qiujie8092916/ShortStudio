@@ -1,0 +1,542 @@
+{
+  "method": "POST",
+  "path": "/api/v1/projects/demo/workflow-plan",
+  "status": 200,
+  "body": {
+    "schema_version": 3,
+    "status": {
+      "schema_version": 3,
+      "project_revision": "sha256-v1:<project-revision>",
+      "source_revision": null,
+      "project": {
+        "content_mode": "ad",
+        "generation_mode": "reference_video",
+        "grid_storyboard": false
+      },
+      "target": {
+        "episode": 1,
+        "script": "scripts/episode_1.json",
+        "script_filename": "episode_1.json",
+        "source": "source/episode_1.txt"
+      },
+      "blockers": [],
+      "issues": [],
+      "content": {
+        "episode_count": 1,
+        "whole_source": "not_applicable",
+        "source_remaining": false,
+        "ad_inputs": "absent",
+        "products_without_selling_points": [],
+        "episode_source": "not_applicable",
+        "episode_plan_stale": false,
+        "expected_stale_script_plan_revision": null,
+        "formal_script": "present",
+        "script_item_count": 1,
+        "pending_authoring_ids": [],
+        "needs_replan_ids": [],
+        "referenced_assets_without_sheet": [],
+        "unregistered_references": [],
+        "referenced_asset_sheets_stale": [],
+        "referenced_assets_without_description": [],
+        "episode_complete": false,
+        "project_complete": false
+      },
+      "operations": {
+        "plan_episodes": {
+          "state": "not_applicable",
+          "reason": "operation_not_applicable"
+        },
+        "create_edit_timeline": {
+          "state": "refused",
+          "reason": "no_available_video"
+        },
+        "prepare_script_plan": {
+          "state": "not_applicable",
+          "reason": "operation_not_applicable"
+        },
+        "generate_script": {
+          "state": "refused",
+          "reason": "ad_brief_and_products_missing"
+        },
+        "author_prompts": {
+          "state": "refused",
+          "reason": "no_pending_authoring"
+        }
+      },
+      "gates": {
+        "script_plan_review": {
+          "state": "not_applicable",
+          "revision": null
+        }
+      },
+      "artifacts": {
+        "asset_sheets": {
+          "character": {
+            "current_ids": [],
+            "missing_ids": [],
+            "stale_ids": []
+          },
+          "scene": {
+            "current_ids": [],
+            "missing_ids": [],
+            "stale_ids": []
+          },
+          "prop": {
+            "current_ids": [],
+            "missing_ids": [],
+            "stale_ids": []
+          },
+          "product": {
+            "current_ids": [],
+            "missing_ids": [],
+            "stale_ids": []
+          }
+        },
+        "script_plan": {
+          "state": "not_applicable"
+        },
+        "script": {
+          "state": "current",
+          "path": "scripts/episode_1.json"
+        },
+        "storyboards": {
+          "state": "not_applicable",
+          "current_ids": [],
+          "missing_ids": [],
+          "stale_ids": []
+        },
+        "videos": {
+          "current_ids": [],
+          "missing_ids": [
+            "E1U1"
+          ],
+          "stale_ids": []
+        },
+        "audio": {
+          "state": "not_applicable",
+          "current_ids": [],
+          "missing_ids": [],
+          "stale_ids": []
+        },
+        "edit_timelines": {
+          "timeline_ids": []
+        }
+      },
+      "next_action": {
+        "type": "generate_videos",
+        "args": {
+          "episode_id": 1
+        },
+        "requested_ids": [
+          "E1U1"
+        ],
+        "requires_confirmation": false,
+        "reason": "video clips are missing"
+      },
+      "next_alternatives": [],
+      "migration_report": null
+    },
+    "steps": [
+      {
+        "id": "project_input",
+        "state": "pending",
+        "required": true,
+        "action": null,
+        "requested_ids": [],
+        "artifacts": {},
+        "problems": [],
+        "tasks": [],
+        "admission": null,
+        "contracts": {
+          "script_edit": null,
+          "batch_admission": null
+        }
+      },
+      {
+        "id": "selling_points",
+        "state": "completed",
+        "required": true,
+        "action": null,
+        "requested_ids": [],
+        "artifacts": {},
+        "problems": [],
+        "tasks": [],
+        "admission": null,
+        "contracts": {
+          "script_edit": null,
+          "batch_admission": null
+        }
+      },
+      {
+        "id": "episode_plan",
+        "state": "skipped",
+        "required": false,
+        "action": null,
+        "requested_ids": [],
+        "artifacts": {},
+        "problems": [],
+        "tasks": [],
+        "admission": null,
+        "contracts": {
+          "script_edit": null,
+          "batch_admission": null
+        }
+      },
+      {
+        "id": "script_plan_content",
+        "state": "skipped",
+        "required": false,
+        "action": null,
+        "requested_ids": [],
+        "artifacts": {
+          "state": "not_applicable"
+        },
+        "problems": [],
+        "tasks": [],
+        "admission": null,
+        "contracts": {
+          "script_edit": null,
+          "batch_admission": null
+        }
+      },
+      {
+        "id": "script_plan_review",
+        "state": "skipped",
+        "required": false,
+        "action": null,
+        "requested_ids": [],
+        "artifacts": {
+          "state": "not_applicable"
+        },
+        "problems": [],
+        "tasks": [],
+        "admission": null,
+        "contracts": {
+          "script_edit": null,
+          "batch_admission": null
+        }
+      },
+      {
+        "id": "final_script",
+        "state": "completed",
+        "required": true,
+        "action": null,
+        "requested_ids": [],
+        "artifacts": {
+          "state": "current",
+          "path": "scripts/episode_1.json"
+        },
+        "problems": [],
+        "tasks": [],
+        "admission": null,
+        "contracts": {
+          "script_edit": null,
+          "batch_admission": null
+        }
+      },
+      {
+        "id": "asset_sheets",
+        "state": "completed",
+        "required": true,
+        "action": null,
+        "requested_ids": [],
+        "artifacts": {
+          "character": {
+            "current_ids": [],
+            "missing_ids": [],
+            "stale_ids": []
+          },
+          "scene": {
+            "current_ids": [],
+            "missing_ids": [],
+            "stale_ids": []
+          },
+          "prop": {
+            "current_ids": [],
+            "missing_ids": [],
+            "stale_ids": []
+          },
+          "product": {
+            "current_ids": [],
+            "missing_ids": [],
+            "stale_ids": []
+          }
+        },
+        "problems": [],
+        "tasks": [],
+        "admission": null,
+        "contracts": {
+          "script_edit": null,
+          "batch_admission": null
+        }
+      },
+      {
+        "id": "script_structure",
+        "state": "completed",
+        "required": true,
+        "action": null,
+        "requested_ids": [],
+        "artifacts": {},
+        "problems": [],
+        "tasks": [],
+        "admission": null,
+        "contracts": {
+          "script_edit": "script_batch_edit/v1",
+          "batch_admission": null
+        }
+      },
+      {
+        "id": "storyboard",
+        "state": "skipped",
+        "required": false,
+        "action": null,
+        "requested_ids": [],
+        "artifacts": {
+          "state": "not_applicable",
+          "current_ids": [],
+          "missing_ids": [],
+          "stale_ids": []
+        },
+        "problems": [],
+        "tasks": [],
+        "admission": null,
+        "contracts": {
+          "script_edit": null,
+          "batch_admission": null
+        }
+      },
+      {
+        "id": "video",
+        "state": "blocked",
+        "required": true,
+        "action": {
+          "type": "configure_provider",
+          "args": {
+            "admission": {
+              "decision": "blocked",
+              "operation": "generate_videos",
+              "selection": "missing_only",
+              "units": [
+                {
+                  "unit_id": "E1U1",
+                  "admitted": false,
+                  "request_duration_seconds": null,
+                  "request_cost": null,
+                  "problems": [
+                    {
+                      "code": "reference_capability_unavailable",
+                      "detail": "reference_capability_unavailable",
+                      "action": "configure_provider",
+                      "params": {
+                        "capability": "i2v"
+                      }
+                    }
+                  ],
+                  "projection": {
+                    "allowed": false,
+                    "kind": "reference_request_projection",
+                    "advisory": true,
+                    "unit_id": "E1U1",
+                    "declared_capability": "i2v",
+                    "hydrated_capability": "i2v",
+                    "provider_id": null,
+                    "model_id": null,
+                    "planned_duration": 5,
+                    "duration_input": 5,
+                    "request_duration": null,
+                    "problems": [
+                      {
+                        "code": "reference_capability_unavailable",
+                        "blocking": true,
+                        "unit_id": "E1U1",
+                        "locations": [
+                          {
+                            "path": [
+                              "text"
+                            ],
+                            "line": null
+                          }
+                        ],
+                        "params": {
+                          "capability": "i2v"
+                        },
+                        "action": "configure_video_model"
+                      }
+                    ]
+                  },
+                  "withheld": false
+                }
+              ],
+              "confirmation": null
+            }
+          },
+          "requested_ids": [
+            "E1U1"
+          ],
+          "requires_confirmation": false,
+          "reason": "reference_capability_unavailable"
+        },
+        "requested_ids": [
+          "E1U1"
+        ],
+        "artifacts": {
+          "current_ids": [],
+          "missing_ids": [
+            "E1U1"
+          ],
+          "stale_ids": []
+        },
+        "problems": [],
+        "tasks": [],
+        "admission": {
+          "decision": "blocked",
+          "operation": "generate_videos",
+          "selection": "missing_only",
+          "units": [
+            {
+              "unit_id": "E1U1",
+              "admitted": false,
+              "request_duration_seconds": null,
+              "request_cost": null,
+              "problems": [
+                {
+                  "code": "reference_capability_unavailable",
+                  "detail": "reference_capability_unavailable",
+                  "action": "configure_provider",
+                  "params": {
+                    "capability": "i2v"
+                  }
+                }
+              ],
+              "projection": {
+                "allowed": false,
+                "kind": "reference_request_projection",
+                "advisory": true,
+                "unit_id": "E1U1",
+                "declared_capability": "i2v",
+                "hydrated_capability": "i2v",
+                "provider_id": null,
+                "model_id": null,
+                "planned_duration": 5,
+                "duration_input": 5,
+                "request_duration": null,
+                "problems": [
+                  {
+                    "code": "reference_capability_unavailable",
+                    "blocking": true,
+                    "unit_id": "E1U1",
+                    "locations": [
+                      {
+                        "path": [
+                          "text"
+                        ],
+                        "line": null
+                      }
+                    ],
+                    "params": {
+                      "capability": "i2v"
+                    },
+                    "action": "configure_video_model"
+                  }
+                ]
+              },
+              "withheld": false
+            }
+          ],
+          "confirmation": null
+        },
+        "contracts": {
+          "script_edit": null,
+          "batch_admission": "video_batch_admission/v1"
+        }
+      },
+      {
+        "id": "edit",
+        "state": "pending",
+        "required": true,
+        "action": null,
+        "requested_ids": [],
+        "artifacts": {
+          "timeline_ids": []
+        },
+        "problems": [],
+        "tasks": [],
+        "admission": null,
+        "contracts": {
+          "script_edit": null,
+          "batch_admission": null
+        }
+      }
+    ],
+    "blockers": [],
+    "problems": [],
+    "next_action": {
+      "type": "configure_provider",
+      "args": {
+        "admission": {
+          "decision": "blocked",
+          "operation": "generate_videos",
+          "selection": "missing_only",
+          "units": [
+            {
+              "unit_id": "E1U1",
+              "admitted": false,
+              "request_duration_seconds": null,
+              "request_cost": null,
+              "problems": [
+                {
+                  "code": "reference_capability_unavailable",
+                  "detail": "reference_capability_unavailable",
+                  "action": "configure_provider",
+                  "params": {
+                    "capability": "i2v"
+                  }
+                }
+              ],
+              "projection": {
+                "allowed": false,
+                "kind": "reference_request_projection",
+                "advisory": true,
+                "unit_id": "E1U1",
+                "declared_capability": "i2v",
+                "hydrated_capability": "i2v",
+                "provider_id": null,
+                "model_id": null,
+                "planned_duration": 5,
+                "duration_input": 5,
+                "request_duration": null,
+                "problems": [
+                  {
+                    "code": "reference_capability_unavailable",
+                    "blocking": true,
+                    "unit_id": "E1U1",
+                    "locations": [
+                      {
+                        "path": [
+                          "text"
+                        ],
+                        "line": null
+                      }
+                    ],
+                    "params": {
+                      "capability": "i2v"
+                    },
+                    "action": "configure_video_model"
+                  }
+                ]
+              },
+              "withheld": false
+            }
+          ],
+          "confirmation": null
+        }
+      },
+      "requested_ids": [
+        "E1U1"
+      ],
+      "requires_confirmation": false,
+      "reason": "reference_capability_unavailable"
+    },
+    "next_alternatives": []
+  }
+}

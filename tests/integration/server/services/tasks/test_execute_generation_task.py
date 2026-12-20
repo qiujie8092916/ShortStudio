@@ -47,6 +47,11 @@ class TestGenerationTasks:
             "payload": payload,
         }
 
+        if task_type == "storyboard":
+            with pytest.raises(ValueError, match="unsupported task_type: storyboard"):
+                await generation_tasks.execute_generation_task(task)
+            return
+
         if drifted:
             with pytest.raises(DispatchProviderChanged) as caught:
                 await generation_tasks.execute_generation_task(task, claimed_provider_id=claimed)
@@ -72,26 +77,25 @@ class TestGenerationTasks:
         use_generation_context(monkeypatch, fake_resolve_ctx(fake_generator))
         monkeypatch.setattr(generation_tasks, "emit_project_change_batch", _fail_emit)
         task = {
-            "task_id": "storyboard-task",
-            "task_type": "storyboard",
+            "task_id": "character-task",
+            "task_type": "character",
             "project_name": "demo",
-            "resource_id": "E1S01",
-            "payload": {"script_file": "episode_1.json", "prompt": "direct prompt"},
+            "resource_id": "Alice",
+            "payload": {},
         }
 
         if isinstance(failure, Exception):
             result = await generation_tasks.execute_generation_task(task)
-            assert result["resource_type"] == "storyboards"
-            assert result["resource_id"] == "E1S01"
+            assert result["resource_type"] == "characters"
+            assert result["resource_id"] == "Alice"
         else:
             with pytest.raises(type(failure)):
                 await generation_tasks.execute_generation_task(task)
 
         assert emit_attempts == ["demo"]
-        assert (project_path / "storyboards" / "scene_E1S01.png").read_bytes() == b"png"
-        assert fake_generator.get_current_version("storyboards", "E1S01") == 1
-        persisted_script = pm.load_script("demo", "episode_1.json")
-        assert persisted_script["segments"][0]["generated_assets"]["storyboard_image"] == "storyboards/scene_E1S01.png"
-        entry = ProjectArtifactManifestAdapter(project_path).get_entry(ArtifactKey.episode_storyboard(1, "E1S01"))
+        assert (project_path / "characters" / "Alice.png").read_bytes() == b"png"
+        assert fake_generator.get_current_version("characters", "Alice") == 1
+        assert pm.load_project("demo")["characters"]["Alice"]["character_sheet"] == "characters/Alice.png"
+        entry = ProjectArtifactManifestAdapter(project_path).get_entry(ArtifactKey.asset_sheet("character", "Alice"))
         assert entry is not None
-        assert entry.artifact_path == "storyboards/scene_E1S01.png"
+        assert entry.artifact_path == "characters/Alice.png"

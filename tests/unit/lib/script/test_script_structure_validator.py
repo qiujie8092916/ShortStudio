@@ -13,8 +13,11 @@ def _segment(segment_id: str = "E1S01", duration: int = 4) -> dict:
         "duration_seconds": duration,
         "novel_text": "原文",
         "characters_in_segment": ["角色A"],
-        "image_prompt": "场景描述",
-        "video_prompt": "转身",
+        "image_prompt": {
+            "scene": "场景描述",
+            "composition": {"shot_type": "Medium Shot", "lighting": "暖光", "ambiance": "薄雾"},
+        },
+        "video_prompt": {"action": "转身", "camera_motion": "Static", "ambiance_audio": "风声"},
     }
 
 
@@ -32,8 +35,11 @@ def _scene(scene_id: str = "E1S01", duration: int = 8) -> dict:
         "scene_id": scene_id,
         "duration_seconds": duration,
         "characters_in_scene": ["角色A"],
-        "image_prompt": "场景描述",
-        "video_prompt": "转身",
+        "image_prompt": {
+            "scene": "场景描述",
+            "composition": {"shot_type": "Medium Shot", "lighting": "暖光", "ambiance": "薄雾"},
+        },
+        "video_prompt": {"action": "转身", "camera_motion": "Static", "ambiance_audio": "风声"},
     }
 
 
@@ -146,6 +152,10 @@ class TestInvalidNarration:
         result = validate_script_structure(_narration([_segment(duration=0)]))
         assert not result.valid
 
+    def test_duration_above_range(self):
+        result = validate_script_structure(_narration([_segment(duration=61)]))
+        assert not result.valid
+
     def test_video_prompt_wrong_shape(self):
         seg = _segment()
         seg["video_prompt"] = 123
@@ -160,21 +170,26 @@ class TestInvalidNarration:
         assert not result.valid
         assert any("video_prompt" in e for e in result.errors)
 
-    def test_image_prompt_rejects_object(self):
+    def test_image_prompt_missing_composition(self):
         seg = _segment()
         seg["image_prompt"] = {"scene": "只有 scene"}
         result = validate_script_structure(_narration([seg]))
         assert not result.valid
-        assert any("image_prompt" in e for e in result.errors)
+        assert any("composition" in e for e in result.errors)
 
 
 class TestInvalidReferenceVideo:
+    def test_duration_out_of_structural_range_rejected(self):
+        result = validate_script_structure(_reference([_unit(duration=9999)]))
+        assert not result.valid
+        assert any("duration" in e.lower() for e in result.errors)
+
     def test_duration_independent_of_text_length(self):
         assert validate_script_structure(_reference([_unit(duration=12)])).valid
         assert validate_script_structure(_reference([_unit(text="一行", duration=12)])).valid
 
-    def test_empty_draft_and_replan_shell(self):
-        assert validate_script_structure(_reference([_unit(text="", duration=8)])).valid
+    def test_empty_text_rejected_unless_replan_shell(self):
+        assert not validate_script_structure(_reference([_unit(text="", duration=8)])).valid
         assert validate_script_structure(_reference([_unit(text="", duration=0, needs_replan=True)])).valid
 
     def test_legacy_shot_fields_rejected(self):
@@ -188,8 +203,11 @@ def _ad_shot(shot_id: str = "E1S01", duration: int = 3) -> dict:
         "section": "hook",
         "duration_seconds": duration,
         "voiceover_text": "口播文案",
-        "image_prompt": "场景描述",
-        "video_prompt": "转身",
+        "image_prompt": {
+            "scene": "场景描述",
+            "composition": {"shot_type": "Medium Shot", "lighting": "暖光", "ambiance": "薄雾"},
+        },
+        "video_prompt": {"action": "转身", "camera_motion": "Static", "ambiance_audio": "风声"},
     }
 
 

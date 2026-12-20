@@ -1,4 +1,4 @@
-import type { ImagePayload, Turn } from "@/types";
+import type { ImagePayload, SessionStatus, Turn } from "@/types";
 
 
 export const TERMINAL_SESSION_STATUSES = new Set(["completed", "error", "interrupted"]);
@@ -36,6 +36,7 @@ export function turnImageAttachments(turn: Turn): ImagePayload[] {
 export function canEditUserTurn(
   turn: Turn,
   context: {
+    sessionStatus: SessionStatus | null;
     hasPendingQuestion: boolean;
     isSending: boolean;
     hasQueuedMessages: boolean;
@@ -45,6 +46,7 @@ export function canEditUserTurn(
   if (!turn.uuid) return false;
   if ((turn.content ?? []).some((block) => block.type === "question_answer")) return false;
   if (!turnPlainText(turn).trim() && turnImageAttachments(turn).length === 0) return false;
+  if (context.sessionStatus === "running") return false;
   if (context.hasPendingQuestion) return false;
   if (context.isSending) return false;
   if (context.hasQueuedMessages) return false;

@@ -32,11 +32,23 @@ ASSET_MIX = (12, 10, 8)
 ENDPOINTS = (
     "workspace",
     "project",
+    "cost",
+    "wf_status",
+    "wf_ep_status",
+    "wf_plan",
+    "wf_ep_plan",
+    "wf_episodes",
     "units",
 )
 COMPUTE_MARKERS = {
-    "workspace": ("lib.project.project_summary", "ProjectSummaryService", "get_project_summary"),
-    "project": ("lib.project.project_summary", "ProjectSummaryService", "get_project_summary"),
+    "workspace": ("lib.workflow.workflow_state", "WorkflowStateService", "get_project_summary"),
+    "project": ("lib.workflow.workflow_state", "WorkflowStateService", "get_project_summary"),
+    "cost": ("server.services.admission.cost_estimation", "CostEstimationService", "compute"),
+    "wf_status": ("lib.workflow.workflow_state", "WorkflowStateService", "read_status"),
+    "wf_ep_status": ("lib.workflow.workflow_state", "WorkflowStateService", "read_status"),
+    "wf_plan": ("server.services.project.workflow_planner", "WorkflowPlanner", "_compute"),
+    "wf_ep_plan": ("server.services.project.workflow_planner", "WorkflowPlanner", "_compute"),
+    "wf_episodes": ("lib.workflow.workflow_state", "WorkflowStateService", "read_episode_next_steps"),
 }
 # 与 lib.infra.content_digest.FILE_DIGEST_RACY_WINDOW_NS 对齐，多留半秒余量。
 FILE_DIGEST_RACY_WINDOW_S = 3.5
@@ -176,12 +188,15 @@ def build(
 
     from lib.artifacts.artifact_activation import activate_artifact_target_state
     from lib.artifacts.artifact_manifest import ArtifactKey
-    from lib.artifacts.artifact_registration import register_current_artifact
+    from lib.artifacts.artifact_registration import register_current_artifact, register_current_artifact_if_provable
     from lib.edit_timeline.model import RevisionAuthor
     from lib.edit_timeline.service import EditTimelineService
+    from lib.episode.episode_ledger import SOURCE_FINGERPRINTS_KEY, compute_source_fingerprints
     from lib.episode.episode_source_commands import register_whole_source_file
+    from lib.episode.episode_sources import discover_sources
     from lib.infra.json_io import atomic_write_json
     from lib.project.project_manager import ProjectManager
+    from lib.script import script_review
 
     history: dict[str, Any] = {}
     rnd = random.Random(7)
@@ -222,12 +237,16 @@ def build(
                 "episode": n,
                 "title": f"第{n}集",
                 "script_file": f"scripts/episode_{n}.json",
-                "source_origin": "own",
-                "source_kind": "novel",
+                "ledger_status": "consumed",
+                "source_range": {
+                    "source_file": "source/novel.txt",
+                    "start": per * (n - 1),
+                    "end": per * n if n < episodes else len(novel),
+                },
             }
             for n in range(1, episodes + 1)
         ]
-        project["split_position"] = {"source_file": "source/novel.txt", "offset": len(novel)}
+        project[SOURCE_FINGERPRINTS_KEY] = compute_source_fingerprints(discover_sources(path, project))
 
     pm.update_project(PROJECT, _plan)
     for (kind, _folder, _key), names in buckets.items():
@@ -237,14 +256,15 @@ def build(
     chars, scenes, props = (list(names) for names in buckets.values())
     t0 = time.perf_counter()
     for n in range(1, episodes + 1):
-        (path / "source" / f"episode_{n}.txt").write_text(
-            novel[per * (n - 1) : per * n if n < episodes else len(novel)], encoding="utf-8"
-        )
-        video_units = []
+        draft = path / "drafts" / f"episode_{n}"
+        draft.mkdir(parents=True, exist_ok=True)
+        (path / "source" / f"episode_{n}.txt").write_text(novel[per * (n - 1) : per * n], encoding="utf-8")
+        plan_units, video_units = [], []
         filmed: dict[str, str] = {}
         for u in range(1, units + 1):
             uid = f"E{n}U{u}"
             text = _unit_text(rnd, chars, scenes, props)
+            plan_units.append({"unit_id": uid, "text": text, "duration_seconds": 8})
             assets_done: dict[str, str] = {}
             sample = rnd.random()
             if distribution == "mixed":
@@ -267,13 +287,14 @@ def build(
                     "generated_assets": assets_done,
                 }
             )
+        atomic_write_json(draft / "script_plan_reference_units.json", {"units": plan_units})
         script = {"episode": n, "title": f"第{n}集", "content_mode": "drama", "video_units": video_units}
         atomic_write_json(path / "scripts" / f"episode_{n}.json", script)
+        register_current_artifact_if_provable(path, ArtifactKey.episode_script_plan(n))
         register_current_artifact(path, ArtifactKey.episode_script(n))
         if len(filmed) == units and (episodes >= 300 or distribution != "mixed"):
-            # 合成项目在写入本地视频之前装配，尚无需要回取的远端版本。
             EditTimelineService(pm)._create_from_script_sync(
-                PROJECT, n, "剪辑", RevisionAuthor(kind="creator"), pending=None
+                PROJECT, n, "剪辑", RevisionAuthor(kind="creator"), available_only=False, unit_ids=None
             )
         for uid, prompt in filmed.items():
             if episodes >= 300:
@@ -296,6 +317,17 @@ def build(
         batch = store.resources(())
         batch.update(versions)
         store.save(batch)
+    revisions = {
+        n: script_review.content_fingerprint(path / "drafts" / f"episode_{n}" / "script_plan_reference_units.json")
+        for n in range(1, episodes + 1)
+    }
+
+    def _confirm(project: dict[str, Any]) -> None:
+        for n, rev in revisions.items():
+            assert rev is not None
+            script_review.apply_confirmation(project, n, rev, "2026-10-01T00:00:00Z")
+
+    pm.update_project(PROJECT, _confirm)
     activate_artifact_target_state(path, bump_schema=False)
 
 
@@ -439,14 +471,14 @@ def build_app():
 
     from server.http.auth import get_current_user
     from server.http.error_handlers import register_error_handlers
-    from server.routers.generation import reference_videos
+    from server.routers.generation import cost_estimation, reference_videos
     from server.routers.projects import files, projects
     from server.routers.system import auth
 
     app = FastAPI()
     register_error_handlers(app)
     guarded = [Depends(get_current_user)]
-    for router in (projects.router, reference_videos.router, auth.router):
+    for router in (projects.router, cost_estimation.router, reference_videos.router, auth.router):
         app.include_router(router, prefix=API, dependencies=guarded)
     app.include_router(files.public_router, prefix=API)
     return app
@@ -463,6 +495,12 @@ def endpoint(name: str, episode: int) -> tuple[str, str, dict[str, Any] | None]:
     return {
         "workspace": ("GET", f"{base}/workspace", None),
         "project": ("GET", base, None),
+        "cost": ("GET", f"{base}/cost-estimate", None),
+        "wf_status": ("GET", f"{base}/workflow-status", None),
+        "wf_ep_status": ("GET", f"{base}/workflow-status?episode={episode}", None),
+        "wf_plan": ("POST", f"{base}/workflow-plan", {}),
+        "wf_ep_plan": ("POST", f"{base}/workflow-plan", {"episode_id": episode}),
+        "wf_episodes": ("GET", f"{base}/workflow-status/episodes", None),
         "units": ("GET", f"{base}/reference-videos/episodes/{episode}/units", None),
     }[name]
 

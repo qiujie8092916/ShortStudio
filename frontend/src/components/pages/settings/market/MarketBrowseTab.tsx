@@ -159,7 +159,7 @@ export function MarketBrowseTab({
               {available.length === 0 ? t("market_no_entries") : t("market_no_matching_entries")}
             </p>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3">
+            <div className="grid auto-rows-fr grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))] gap-3">
               {visible.map((entry) => {
                 const source = sourcesById.get(entry.source_id);
                 return (

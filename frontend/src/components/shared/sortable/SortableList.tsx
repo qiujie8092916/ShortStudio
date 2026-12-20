@@ -13,7 +13,6 @@ import {
 import {
   SortableContext,
   horizontalListSortingStrategy,
-  rectSortingStrategy,
   sortableKeyboardCoordinates,
   useSortable,
   verticalListSortingStrategy,
@@ -63,7 +62,7 @@ interface SortableListProps<Id extends UniqueIdentifier> {
   onMove: (move: SortableMove<Id>) => void;
   canMove?: (move: SortableMove<Id>) => boolean;
   getName: (id: Id) => string;
-  orientation?: "vertical" | "horizontal" | "grid";
+  orientation?: "vertical" | "horizontal";
   disabled?: boolean;
   children: ReactNode;
 }
@@ -137,13 +136,13 @@ export function SortableList<Id extends UniqueIdentifier>({
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
-        modifiers={orientation === "grid" ? [] : [orientation === "vertical" ? lockToVertical : lockToHorizontal]}
+        modifiers={[orientation === "vertical" ? lockToVertical : lockToHorizontal]}
         accessibility={{ announcements, screenReaderInstructions: { draggable: t("sortable_instructions") } }}
         onDragEnd={handleDragEnd}
       >
         <SortableContext
           items={[...ids]}
-          strategy={orientation === "grid" ? rectSortingStrategy : orientation === "vertical" ? verticalListSortingStrategy : horizontalListSortingStrategy}
+          strategy={orientation === "vertical" ? verticalListSortingStrategy : horizontalListSortingStrategy}
           disabled={disabled}
         >
           {children}

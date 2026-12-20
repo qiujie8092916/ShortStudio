@@ -16,7 +16,6 @@ const DOM_TESTS = [
   "src/onboarding/tour.test.ts",
   "src/stores/app-store.test.ts",
   "src/stores/tasks-store.test.ts",
-  "src/studio-glass.test.ts",
   "src/theme.test.ts",
   "src/utils/download.test.ts",
   "src/utils/safe-url.test.ts",

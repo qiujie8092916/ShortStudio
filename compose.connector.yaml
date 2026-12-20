@@ -1,0 +1,12 @@
+# Optional overlay. The database stays on the creator's computer.
+services:
+  studio:
+    environment:
+      SHORT_CC_ORIGIN: ${SHORT_CC_ORIGIN:?Set the exact studio origin without a trailing slash}
+      SHORT_CC_PORT: ${SHORT_CC_PORT:-18769}
+      SHORT_CC_KEY_FILE: /run/secrets/cc_reader
+    secrets:
+      - cc_reader
+secrets:
+  cc_reader:
+    file: ${SHORT_CC_KEY:?Choose the private 32-byte key file}

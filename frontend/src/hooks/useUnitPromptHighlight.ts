@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+
 import type { MentionKind } from "@/utils/asset-colors";
 import {
   LINE_BREAK_RE,
@@ -73,10 +73,6 @@ function pushMentionTokens(out: Token[], text: string, lookup: MentionLookup): v
   if (lastIdx < text.length) {
     out.push({ kind: "text", text: text.slice(lastIdx) });
   }
-}
-
-export function useUnitPromptHighlight(text: string, lookup: MentionLookup): Token[] {
-  return useMemo(() => tokenizePrompt(text, lookup), [text, lookup]);
 }
 
 export type ScriptLine =

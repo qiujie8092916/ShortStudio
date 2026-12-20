@@ -12,7 +12,7 @@ from sqlalchemy.util import await_only
 from lib.db.models.mcp_server import McpServer
 from lib.db.repositories.agent_connection_repo import AgentConnectionRepository
 from lib.db.repositories.wakeup_delivery_repo import WakeupDeliveryRepository
-from server.agent_runtime.driver import DriverRegistry, EngineCLINotFoundError
+from server.agent_runtime.driver import ApprovalRequest, ApprovalResolution, DriverRegistry, EngineCLINotFoundError
 from server.agent_runtime.event_log import EventLogStore
 from server.agent_runtime.fake_driver import FakeEngineDriver
 from server.agent_runtime.keyed_locks import KeyedLocks
@@ -377,31 +377,6 @@ async def test_receipt_committed_after_reconcile_read_wins(runtime):
         assert (await WakeupDeliveryRepository(db).get(delivery_id)).status == "acknowledged"
 
 
-async def test_unknown_delivery_remains_visible_without_blocking_later_turns(runtime):
-    driver, _, service, _ = runtime
-    turns = asyncio.Queue()
-    driver.turn_handler = turns.put
-    manager = service.session_manager
-    async with asyncio.timeout(5):
-        sid = (await service.send_or_create("demo", "first"))["session_id"]
-        await turns.get()
-        driver.accept_inputs = False
-        queued = await service.send_or_create("demo", "uncertain", session_id=sid)
-        await service.send_queued_message_now("demo", sid, queued["queued_message"]["id"])
-        await manager.close_session(sid)
-        driver.accept_inputs = True
-        [unknown] = await manager.get_queued_messages_snapshot(sid)
-        assert unknown["state"] == "unknown"
-        await service.update_session_config("demo", sid, model_provided=True, model="claude-opus-4-6")
-        assert (await service.send_or_create("demo", "follow", session_id=sid))["status"] == "accepted"
-        follow = await turns.get()
-        assert (await service.send_or_create("demo", "next", session_id=sid))["status"] == "queued"
-        for state in ("running", "idle"):
-            follow.emit({"type": "system", "subtype": "session_state_changed", "state": state})
-        assert (await turns.get()).content == "next"
-        assert [msg["content"] for msg in follow.handle.sent_messages] == ["follow", "next"]
-
-
 @pytest.mark.parametrize("lost", ["dropped", "exit"])
 async def test_lost_wakeup_schedules_passive_presentation(runtime, lost):
     driver, factory, service, _ = runtime
@@ -421,7 +396,35 @@ async def test_lost_wakeup_schedules_passive_presentation(runtime, lost):
             ):
                 break
     await service.wakeup_coordinator.drain()
-    assert not await manager.get_queued_messages_snapshot(sid)
+    assert not manager.get_queued_messages_snapshot(sid)
+
+
+async def test_parallel_permanent_approvals_merge_in_database(runtime):
+    driver, _, service, _ = runtime
+    manager = service.session_manager
+
+    async def request(spec, tool, category):
+        return await spec.on_approval(
+            ApprovalRequest(session_id=spec.session_id, approval_id=tool, category=category, tool_name=tool)
+        )
+
+    tools = [("Bash", "command"), ("Write", "file_write")]
+    sid = await _completed_session(service)
+    async with manager.stream_messages(sid) as stream, asyncio.timeout(5):
+        pending = [asyncio.create_task(request(driver.opened_specs[-1], *tool)) for tool in tools]
+        registered = set()
+        async for event in stream:
+            if isinstance(event, LiveMessage) and event.message.get("type") == "approval":
+                registered.add(event.message["approval"]["approval_id"])
+                if registered == {"Bash", "Write"}:
+                    break
+        await asyncio.gather(
+            *(manager.respond_approval(sid, tool, ApprovalResolution(decision="allow_always")) for tool in registered)
+        )
+        await asyncio.gather(*pending)
+        await _completed_session(service)
+        resolved = await asyncio.gather(*(request(driver.opened_specs[-1], *tool) for tool in tools))
+        assert [decision.decision for decision in resolved] == ["allow_once", "allow_once"]
 
 
 async def test_delegated_eof_reports_partial_answer_as_failure(runtime):

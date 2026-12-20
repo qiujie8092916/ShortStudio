@@ -1,4 +1,5 @@
-import { useEffect, useMemo, type ReactNode } from "react";
+import { ChannelPanel } from "@/components/shared/page-shell/FormSurface";
+import { useEffect, useMemo } from "react";
 import { cn } from "cn";
 import { useTranslation } from "react-i18next";
 import { RotateCcw } from "lucide-react";
@@ -9,10 +10,7 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { InlineWarning } from "@/components/shared/InlineWarning";
 import { TruncatedText } from "@/components/shared/TruncatedText";
-import {
-  durationOutOfRangeReason,
-  useModelCapabilities,
-} from "@/hooks/useModelCapabilities";
+import { durationOutOfRangeReason, useModelCapabilities } from "@/hooks/useModelCapabilities";
 import {
   catalogDurations,
   lookupCatalogVideoAudio,
@@ -24,8 +22,17 @@ import {
 } from "@/utils/providers/provider-models";
 import { isContinuousIntegerRange } from "@/utils/duration_format";
 import { ResolutionPicker } from "./ResolutionPicker";
-import { LayeredModelFields, useGenerationTypeBucketLabels, type LayeredSubField } from "./LayeredModelFields";
-import { degradeSubFieldsToSaved, effectiveModel, executingImageModel, executingVideoModel } from "./model-layers";
+import {
+  LayeredModelFields,
+  useGenerationTypeBucketLabels,
+  type LayeredSubField,
+} from "./LayeredModelFields";
+import {
+  degradeSubFieldsToSaved,
+  effectiveModel,
+  executingImageModel,
+  executingVideoModel,
+} from "./model-layers";
 import { TextTierFields } from "./TextTierFields";
 import {
   CHANNEL_MODEL_FIELDS,
@@ -86,18 +93,6 @@ export interface ModelConfigSectionProps {
     text?: boolean;
     duration?: boolean;
   };
-}
-
-function ChannelCard({ title, source, children }: { title: string; source?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-      <div className="flex min-w-0 items-center justify-between gap-3">
-        <h3 className="shrink-0 text-sm font-medium">{title}</h3>
-        {source}
-      </div>
-      {children}
-    </section>
-  );
 }
 
 function FieldTitle({ children }: { children: React.ReactNode }) {
@@ -200,61 +195,76 @@ export function ModelConfigSection({
   };
 
   const videoSubFields: LayeredSubField[] | undefined = showSubFields
-    ? degradeSubFieldsToSaved([
-        {
-          key: "i2v",
-          ...bucketLabels.i2v,
-          bucket: "i2v",
-          value: value.videoProviderI2V,
-          options: mediaCandidates?.video.buckets.i2v ?? [],
-          filtered: mediaCandidates?.video.filtered.i2v,
-          effective: effectiveModel(value.videoBackend, globalDefaults.videoI2V, globalDefaults.video),
-          auto: globalDefaults.auto?.i2v,
-          onChange: (next: string) => applyVideoLayer({ videoProviderI2V: next }),
-        },
-        {
-          key: "r2v",
-          ...bucketLabels.r2v,
-          bucket: "r2v",
-          value: value.videoProviderR2V,
-          options: mediaCandidates?.video.buckets.r2v ?? [],
-          filtered: mediaCandidates?.video.filtered.r2v,
-          effective: effectiveModel(value.videoBackend, globalDefaults.videoR2V, globalDefaults.video),
-          auto: globalDefaults.auto?.r2v,
-          onChange: (next: string) => applyVideoLayer({ videoProviderR2V: next }),
-        },
-      ], !!mediaCandidates)
+    ? degradeSubFieldsToSaved(
+        [
+          {
+            key: "i2v",
+            ...bucketLabels.i2v,
+            bucket: "i2v",
+            value: value.videoProviderI2V,
+            options: mediaCandidates?.video.buckets.i2v ?? [],
+            filtered: mediaCandidates?.video.filtered.i2v,
+            effective: effectiveModel(value.videoBackend, globalDefaults.videoI2V, globalDefaults.video),
+            auto: globalDefaults.auto?.i2v,
+            onChange: (next: string) => applyVideoLayer({ videoProviderI2V: next }),
+          },
+          {
+            key: "r2v",
+            ...bucketLabels.r2v,
+            bucket: "r2v",
+            value: value.videoProviderR2V,
+            options: mediaCandidates?.video.buckets.r2v ?? [],
+            filtered: mediaCandidates?.video.filtered.r2v,
+            effective: effectiveModel(value.videoBackend, globalDefaults.videoR2V, globalDefaults.video),
+            auto: globalDefaults.auto?.r2v,
+            onChange: (next: string) => applyVideoLayer({ videoProviderR2V: next }),
+          },
+        ],
+        !!mediaCandidates,
+      )
     : undefined;
 
   const imageSubFields: LayeredSubField[] | undefined = showSubFields
-    ? degradeSubFieldsToSaved([
-        {
-          key: "t2i",
-          ...bucketLabels.t2i,
-          bucket: "t2i",
-          value: value.imageBackendT2I,
-          options: mediaCandidates?.image.buckets.t2i ?? [],
-          filtered: mediaCandidates?.image.filtered.t2i,
-          effective: effectiveModel(value.imageBackendDefault, globalDefaults.imageT2I, globalDefaults.image),
-          auto: globalDefaults.auto?.t2i,
-          onChange: (next: string) => applyImageLayer({ imageBackendT2I: next }),
-        },
-        {
-          key: "i2i",
-          ...bucketLabels.i2i,
-          bucket: "i2i",
-          value: value.imageBackendI2I,
-          options: mediaCandidates?.image.buckets.i2i ?? [],
-          filtered: mediaCandidates?.image.filtered.i2i,
-          effective: effectiveModel(value.imageBackendDefault, globalDefaults.imageI2I, globalDefaults.image),
-          auto: globalDefaults.auto?.i2i,
-          onChange: (next: string) => applyImageLayer({ imageBackendI2I: next }),
-        },
-      ], !!mediaCandidates)
+    ? degradeSubFieldsToSaved(
+        [
+          {
+            key: "t2i",
+            ...bucketLabels.t2i,
+            bucket: "t2i",
+            value: value.imageBackendT2I,
+            options: mediaCandidates?.image.buckets.t2i ?? [],
+            filtered: mediaCandidates?.image.filtered.t2i,
+            effective: effectiveModel(
+              value.imageBackendDefault,
+              globalDefaults.imageT2I,
+              globalDefaults.image,
+            ),
+            auto: globalDefaults.auto?.t2i,
+            onChange: (next: string) => applyImageLayer({ imageBackendT2I: next }),
+          },
+          {
+            key: "i2i",
+            ...bucketLabels.i2i,
+            bucket: "i2i",
+            value: value.imageBackendI2I,
+            options: mediaCandidates?.image.buckets.i2i ?? [],
+            filtered: mediaCandidates?.image.filtered.i2i,
+            effective: effectiveModel(
+              value.imageBackendDefault,
+              globalDefaults.imageI2I,
+              globalDefaults.image,
+            ),
+            auto: globalDefaults.auto?.i2i,
+            onChange: (next: string) => applyImageLayer({ imageBackendI2I: next }),
+          },
+        ],
+        !!mediaCandidates,
+      )
     : undefined;
 
   const capabilities = useModelCapabilities({
     projectName,
+    enabled: showVideo && Boolean(executingVideo || options.videoBackends.length),
     videoBackend: executingVideo,
     videoResolution: value.videoResolution,
     usesReferenceImages,
@@ -264,7 +274,11 @@ export function ModelConfigSection({
     videoBackend: executingI2V,
     videoResolution: value.videoResolutions?.[executingI2V] ?? null,
     usesReferenceImages: false,
-    enabled: !!usesReferenceImages && !!value.videoResolutions,
+    enabled:
+      showVideo &&
+      !!usesReferenceImages &&
+      !!value.videoResolutions &&
+      Boolean(executingI2V || options.videoBackends.length),
   });
   const videoModelError = (bucketReference: string, error: string | null) => {
     const reference = bucketReference ? (showSubFields ? bucketReference : "") : value.videoBackend;
@@ -283,11 +297,14 @@ export function ModelConfigSection({
     ? voiceConsistency
     : (lookupCatalogVideoAudio(providers, executingVideo, customProviders)?.voiceConsistency ?? null);
 
-  const audioControl = lookupVideoAudioControl(providers, executingVideo, usesReferenceImages ? "r2v" : "i2v", customProviders);
+  const audioControl = lookupVideoAudioControl(
+    providers,
+    executingVideo,
+    usesReferenceImages ? "r2v" : "i2v",
+    customProviders,
+  );
   const audioLocked = audioControl === "always_on" || audioControl === "always_off";
-  const audioDisplayValue = audioLocked
-    ? audioControl === "always_on"
-    : (videoGenerateAudio ?? null);
+  const audioDisplayValue = audioLocked ? audioControl === "always_on" : (videoGenerateAudio ?? null);
   const audioLockedHint = audioLocked
     ? t(
         audioControl === "always_on"
@@ -299,7 +316,8 @@ export function ModelConfigSection({
     audioControl === "always_on" && (videoGenerateAudio ?? globalVideoGenerateAudio) === false;
 
   const videoDurationNotDriven =
-    lookupEndpointConstraints(executingVideo, customProviders, endpointConstraints)?.durationTierEmpty ?? false;
+    lookupEndpointConstraints(executingVideo, customProviders, endpointConstraints)?.durationTierEmpty ??
+    false;
 
   const videoResolutionOptions = lookupResolutions(
     providers,
@@ -414,7 +432,10 @@ export function ModelConfigSection({
     return options.modelNames?.[fullValue] || fullValue.slice(idx + 1);
   };
   const globalChannelModel: Record<ModelChannel, string | undefined> = {
-    video: effectiveModel(usesReferenceImages ? globalDefaults.videoR2V : globalDefaults.videoI2V, globalDefaults.video),
+    video: effectiveModel(
+      usesReferenceImages ? globalDefaults.videoR2V : globalDefaults.videoI2V,
+      globalDefaults.video,
+    ),
     image: effectiveModel(globalDefaults.imageT2I, globalDefaults.image),
     text: effectiveModel(globalDefaults.textDefault),
   };
@@ -428,7 +449,9 @@ export function ModelConfigSection({
     if (model) return namedModel(model);
     const auto = channelAuto[channel];
     if (auto === null) return t("dashboard:auto_select_unavailable");
-    return auto ? t("dashboard:auto_select_current", { model: namedModel(auto) }) : t("dashboard:auto_select");
+    return auto
+      ? t("dashboard:auto_select_current", { model: namedModel(auto) })
+      : t("dashboard:auto_select");
   };
 
   const channelSource = (channel: ModelChannel, title: string) => {
@@ -457,17 +480,12 @@ export function ModelConfigSection({
   };
 
   const splitImageResolution = Boolean(
-    value.imageResolutions &&
-      executingImage &&
-      executingImageI2I &&
-      executingImage !== executingImageI2I,
+    value.imageResolutions && executingImage && executingImageI2I && executingImage !== executingImageI2I,
   );
   const t2iResolution = value.imageResolutions
     ? (value.imageResolutions[executingImage] ?? null)
     : value.imageResolution;
-  const i2iResolution = value.imageResolutions
-    ? (value.imageResolutions[executingImageI2I] ?? null)
-    : null;
+  const i2iResolution = value.imageResolutions ? (value.imageResolutions[executingImageI2I] ?? null) : null;
   const setImageResolution = (model: string, next: string | null) =>
     onChange(
       value.imageResolutions
@@ -500,7 +518,11 @@ export function ModelConfigSection({
       )}
 
       {showVideo && (
-        <ChannelCard title={t("model_video")} source={channelSource("video", t("model_video"))}>
+        <ChannelPanel
+          channel="video"
+          title={t("model_video")}
+          source={channelSource("video", t("model_video"))}
+        >
           <LayeredModelFields
             defaultLabel={t("model_video_default")}
             defaultValue={value.videoBackend}
@@ -508,9 +530,7 @@ export function ModelConfigSection({
             onDefaultChange={handleVideoChange}
             emptyLabel={t("use_global_default")}
             emptyHint={
-              globalDefaults.video
-                ? t("current_global_default", { value: globalDefaults.video })
-                : undefined
+              globalDefaults.video ? t("current_global_default", { value: globalDefaults.video }) : undefined
             }
             defaultEffective={globalDefaults.video || undefined}
             defaultAuto={channelAuto.video}
@@ -521,114 +541,128 @@ export function ModelConfigSection({
             subFieldsError={mediaCandidatesError}
             lifecycle={candidates?.lifecycle}
           >
-          {executingVideo && (
-            <VideoModelSpecBar
-              durations={rawDurations}
-              resolutions={videoResolutionOptions}
-              tier={videoSpecTier}
-            />
-          )}
+            {executingVideo && (
+              <VideoModelSpecBar
+                durations={rawDurations}
+                resolutions={videoResolutionOptions}
+                tier={videoSpecTier}
+              />
+            )}
 
-          {usesReferenceImages && value.videoResolutions && renderResolutionField(
-            executingI2V,
-            value.videoResolutions[executingI2V] ?? null,
-            (v) => onChange({ ...value, videoResolutions: { ...value.videoResolutions, [executingI2V]: v } }),
-            `${bucketLabels.i2v.label} · ${t("resolution_label")}`,
-          )}
-          {usesReferenceImages && executingI2VError && <InlineWarning message={executingI2VError} />}
-          {renderResolutionField(
-            executingVideo,
-            value.videoResolution,
-            (v) => onChange(value.videoResolutions
-              ? { ...value, videoResolutions: { ...value.videoResolutions, [executingVideo]: v } }
-              : { ...value, videoResolution: v }),
-            usesReferenceImages && value.videoResolutions
-              ? `${bucketLabels.r2v.label} · ${t("resolution_label")}`
-              : t("resolution_label"),
-          )}
-          {executingVideoError && <InlineWarning message={executingVideoError} />}
-
-          {showDuration && supportedDurations?.length === 0 && videoDurationNotDriven && (
-            <div className="flex flex-col gap-2">
-              <FieldTitle>{t("duration_label")}</FieldTitle>
-              <p className="text-xs text-muted-foreground">{t("duration_not_driven_notice")}</p>
-            </div>
-          )}
-
-          {showDuration && supportedDurations && supportedDurations.length > 0 && (
-            <div className="flex flex-col gap-2">
-              <FieldTitle>{t("duration_label")}</FieldTitle>
-              {isContinuousIntegerRange(supportedDurations) && supportedDurations.length >= 5 ? (
-                <DurationSlider
-                  options={supportedDurations}
-                  value={value.defaultDuration}
-                  onChange={handleDurationClick}
-                  ariaLabel={t("duration_label")}
-                  autoLabel={t("duration_auto")}
-                  disabled={durationStale}
-                />
-              ) : (
-                <DurationButtonGroup
-                  options={supportedDurations}
-                  value={value.defaultDuration}
-                  onChange={handleDurationClick}
-                  ariaLabel={t("duration_label")}
-                  autoLabel={t("duration_auto")}
-                  disabled={durationStale}
-                />
+            {usesReferenceImages &&
+              value.videoResolutions &&
+              renderResolutionField(
+                executingI2V,
+                value.videoResolutions[executingI2V] ?? null,
+                (v) =>
+                  onChange({ ...value, videoResolutions: { ...value.videoResolutions, [executingI2V]: v } }),
+                `${bucketLabels.i2v.label} · ${t("resolution_label")}`,
               )}
-              {durationNoticeKey && (
-                <InlineWarning
-                  message={t(durationNoticeKey, { value: value.defaultDuration })}
-                  action={{
-                    label: t("duration_reset_auto"),
-                    onClick: () => handleDurationClick(null),
-                  }}
-                />
-              )}
-            </div>
-          )}
+            {usesReferenceImages && executingI2VError && executingI2VError !== executingVideoError && (
+              <InlineWarning message={executingI2VError} />
+            )}
+            {renderResolutionField(
+              executingVideo,
+              value.videoResolution,
+              (v) =>
+                onChange(
+                  value.videoResolutions
+                    ? { ...value, videoResolutions: { ...value.videoResolutions, [executingVideo]: v } }
+                    : { ...value, videoResolution: v },
+                ),
+              usesReferenceImages && value.videoResolutions
+                ? `${bucketLabels.r2v.label} · ${t("resolution_label")}`
+                : t("resolution_label"),
+            )}
+            {executingVideoError && <InlineWarning message={executingVideoError} />}
 
-          {onVideoGenerateAudioChange && (
-            <div className="flex flex-col gap-2">
-              <FieldTitle>{t("dashboard:generate_audio_label")}</FieldTitle>
-              <RadioGroup
-                aria-label={t("dashboard:audio_settings_sr_label")}
-                value={String(audioDisplayValue)}
-                onValueChange={(next) => onVideoGenerateAudioChange(next === "null" ? null : next === "true")}
-                disabled={audioLocked}
-              >
-                {(
-                  [
-                    [null, t("dashboard:follow_global_default")],
-                    [true, t("dashboard:enabled_label")],
-                    [false, t("dashboard:disabled_label")],
-                  ] as const
-                ).map(([val, label]) => (
-                  <Label key={String(val)}>
-                    <RadioGroupItem value={String(val)} />
-                    {label}
-                  </Label>
-                ))}
-              </RadioGroup>
-              {audioLockedHint && <p className="text-xs text-muted-foreground">{audioLockedHint}</p>}
-              {audioConflict && (
-                <InlineWarning
-                  message={t("dashboard:audio_switch_conflict_notice")}
-                  action={{
-                    label: t("dashboard:audio_switch_conflict_action"),
-                    onClick: () => onVideoGenerateAudioChange(true),
-                  }}
-                />
-              )}
-            </div>
-          )}
+            {showDuration && supportedDurations?.length === 0 && videoDurationNotDriven && (
+              <div className="flex flex-col gap-2">
+                <FieldTitle>{t("duration_label")}</FieldTitle>
+                <p className="text-xs text-muted-foreground">{t("duration_not_driven_notice")}</p>
+              </div>
+            )}
+
+            {showDuration && supportedDurations && supportedDurations.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <FieldTitle>{t("duration_label")}</FieldTitle>
+                {isContinuousIntegerRange(supportedDurations) && supportedDurations.length >= 5 ? (
+                  <DurationSlider
+                    options={supportedDurations}
+                    value={value.defaultDuration}
+                    onChange={handleDurationClick}
+                    ariaLabel={t("duration_label")}
+                    autoLabel={t("duration_auto")}
+                    disabled={durationStale}
+                  />
+                ) : (
+                  <DurationButtonGroup
+                    options={supportedDurations}
+                    value={value.defaultDuration}
+                    onChange={handleDurationClick}
+                    ariaLabel={t("duration_label")}
+                    autoLabel={t("duration_auto")}
+                    disabled={durationStale}
+                  />
+                )}
+                {durationNoticeKey && (
+                  <InlineWarning
+                    message={t(durationNoticeKey, { value: value.defaultDuration })}
+                    action={{
+                      label: t("duration_reset_auto"),
+                      onClick: () => handleDurationClick(null),
+                    }}
+                  />
+                )}
+              </div>
+            )}
+
+            {onVideoGenerateAudioChange && (
+              <div className="flex flex-col gap-2">
+                <FieldTitle>{t("dashboard:generate_audio_label")}</FieldTitle>
+                <RadioGroup
+                  aria-label={t("dashboard:audio_settings_sr_label")}
+                  value={String(audioDisplayValue)}
+                  onValueChange={(next) =>
+                    onVideoGenerateAudioChange(next === "null" ? null : next === "true")
+                  }
+                  disabled={audioLocked}
+                >
+                  {(
+                    [
+                      [null, t("dashboard:follow_global_default")],
+                      [true, t("dashboard:enabled_label")],
+                      [false, t("dashboard:disabled_label")],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <Label key={String(val)}>
+                      <RadioGroupItem value={String(val)} />
+                      {label}
+                    </Label>
+                  ))}
+                </RadioGroup>
+                {audioLockedHint && <p className="text-xs text-muted-foreground">{audioLockedHint}</p>}
+                {audioConflict && (
+                  <InlineWarning
+                    message={t("dashboard:audio_switch_conflict_notice")}
+                    action={{
+                      label: t("dashboard:audio_switch_conflict_action"),
+                      onClick: () => onVideoGenerateAudioChange(true),
+                    }}
+                  />
+                )}
+              </div>
+            )}
           </LayeredModelFields>
-        </ChannelCard>
+        </ChannelPanel>
       )}
 
       {showImage && (
-        <ChannelCard title={t("model_image")} source={channelSource("image", t("model_image"))}>
+        <ChannelPanel
+          channel="image"
+          title={t("model_image")}
+          source={channelSource("image", t("model_image"))}
+        >
           <LayeredModelFields
             defaultLabel={t("model_image_default")}
             defaultValue={value.imageBackendDefault}
@@ -636,9 +670,7 @@ export function ModelConfigSection({
             onDefaultChange={handleImageChange}
             emptyLabel={t("use_global_default")}
             emptyHint={
-              globalDefaults.image
-                ? t("current_global_default", { value: globalDefaults.image })
-                : undefined
+              globalDefaults.image ? t("current_global_default", { value: globalDefaults.image }) : undefined
             }
             defaultEffective={globalDefaults.image || undefined}
             defaultAuto={channelAuto.image}
@@ -686,11 +718,11 @@ export function ModelConfigSection({
             )}
             {renderImageQualityField()}
           </LayeredModelFields>
-        </ChannelCard>
+        </ChannelPanel>
       )}
 
       {showText && (
-        <ChannelCard title={t("model_text")} source={channelSource("text", t("model_text"))}>
+        <ChannelPanel channel="text" title={t("model_text")} source={channelSource("text", t("model_text"))}>
           <TextTierFields
             value={{
               default: value.textBackendDefault,
@@ -736,12 +768,11 @@ export function ModelConfigSection({
             }}
             planRiskProviders={planRiskProviders}
           />
-        </ChannelCard>
+        </ChannelPanel>
       )}
     </div>
   );
 }
-
 
 function storedValue(stored: string | null): string | null {
   const trimmed = stored?.trim();
@@ -752,8 +783,6 @@ function resolutionStale(stored: string | null, options: readonly string[]): boo
   const value = storedValue(stored)?.toLowerCase();
   return value !== undefined && !options.some((option) => option.trim().toLowerCase() === value);
 }
-
-
 
 function DurationOption({
   checked,
@@ -882,9 +911,7 @@ function DurationSlider({
         onChange={(e) => onChange(parseInt(e.target.value, 10))}
         className="min-w-30 flex-1 accent-primary"
       />
-      <span className="min-w-10 text-right text-xs tabular-nums text-subtle-foreground">
-        {valueText}
-      </span>
+      <span className="min-w-10 text-right text-xs tabular-nums text-subtle-foreground">{valueText}</span>
     </div>
   );
 }

@@ -56,7 +56,7 @@ def narration_segment(segment_id: str, text: str) -> dict[str, Any]:
         "segment_id": segment_id,
         "duration_seconds": 4,
         "novel_text": text,
-        "video_prompt": "Clouds move",
+        "video_prompt": {"action": "Clouds move", "camera_motion": "Static"},
         "generated_assets": {
             "storyboard_image": f"storyboards/scene_{segment_id}.png",
             "video_clip": f"videos/scene_{segment_id}.mp4",
@@ -192,7 +192,7 @@ def _append_revision(pm: ProjectManager, timeline_id: str, content: EditTimeline
             created_at=datetime.now(UTC).isoformat(),
             content=content,
         )
-        store.write(document.model_copy(update={"latest": revision}))
+        store.write(document.model_copy(update={"revisions": (*document.revisions, revision)}))
 
 
 async def edited_timeline(pm: ProjectManager) -> str:

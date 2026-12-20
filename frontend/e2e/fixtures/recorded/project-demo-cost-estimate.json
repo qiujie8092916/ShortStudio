@@ -1,0 +1,104 @@
+{
+  "method": "GET",
+  "path": "/api/v1/projects/demo/cost-estimate",
+  "status": 200,
+  "body": {
+    "project_name": "demo",
+    "models": {
+      "image": {
+        "provider": "unknown",
+        "model": "unknown"
+      },
+      "video": {
+        "provider": "unknown",
+        "model": "unknown"
+      },
+      "audio": {
+        "provider": "unknown",
+        "model": "unknown"
+      }
+    },
+    "episodes": [
+      {
+        "episode": 1,
+        "title": "",
+        "segments": [
+          {
+            "segment_id": "E1U1",
+            "duration_seconds": 5,
+            "request_projection": {
+              "allowed": false,
+              "kind": "reference_request_projection",
+              "advisory": true,
+              "unit_id": "E1U1",
+              "declared_capability": "i2v",
+              "hydrated_capability": "i2v",
+              "provider_id": null,
+              "model_id": null,
+              "planned_duration": 5,
+              "duration_input": 5,
+              "request_duration": null,
+              "problems": [
+                {
+                  "code": "reference_capability_unavailable",
+                  "blocking": true,
+                  "unit_id": "E1U1",
+                  "locations": [
+                    {
+                      "path": [
+                        "text"
+                      ],
+                      "line": null
+                    }
+                  ],
+                  "params": {
+                    "capability": "i2v"
+                  },
+                  "action": "configure_video_model"
+                }
+              ],
+              "capability": "i2v"
+            },
+            "estimate": {
+              "image": {},
+              "video": {},
+              "audio": {}
+            },
+            "actual": {
+              "image": {},
+              "video": {},
+              "audio": {}
+            }
+          }
+        ],
+        "totals": {
+          "estimate": {
+            "video": {}
+          },
+          "actual": {
+            "image": {},
+            "video": {},
+            "audio": {}
+          }
+        }
+      }
+    ],
+    "project_totals": {
+      "estimate": {
+        "image": {},
+        "video": {},
+        "audio": {}
+      },
+      "actual": {
+        "image": {},
+        "video": {},
+        "audio": {}
+      }
+    },
+    "unpriced": {
+      "estimate": [],
+      "actual": []
+    },
+    "missing_local_calls": false
+  }
+}

@@ -35,13 +35,12 @@ vertex_keys/
 !.env.example
 CLAUDE.local.md
 
-**/.codex/*
-!/.codex/config.toml
+.codex/
 
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
-frontend/test-results/
+frontend/test-results*/
 frontend/playwright-report/
 *.tsbuildinfo
 
@@ -77,3 +76,19 @@ deploy/production/claude_data/
 deploy/production/pgdata/
 
 docs/verification-reports/
+
+# Private studio state
+*.env
+*.key
+*.p12
+*.pfx
+*.pem
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+/studio-data/
+/studio-backups/
+frontend/playwright-report*/
+frontend/blob-report/
+frontend/.playwright/

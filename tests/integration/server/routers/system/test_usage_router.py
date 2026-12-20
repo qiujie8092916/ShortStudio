@@ -161,3 +161,112 @@ class TestUsageRecordsList:
         ).decode()
 
         assert records_client.get(f"/api/v1/usage/records?cursor={cursor}").status_code == 422
+
+
+def test_include_real_pending_calls(records_client):
+    params = {"status": "pending", "include_task_pending": "true"}
+    data = records_client.get("/api/v1/usage/records", params=params).json()
+    assert {row["task_id"] for row in data["items"]} == {"t-1", None}
+    assert "task_summary" not in data
+
+
+async def test_task_totals_span_retries_and_pages(db_factory, usage_app):
+    async with db_factory() as session:
+        session.add_all(
+            [
+                make_call(task_id="a", status=CallStatus.FAILED, cost_amount=0.25),
+                make_call(task_id="a", status=CallStatus.CANCELLED, cost_amount=0.5),
+                make_call(task_id="a", currency="CNY", cost_amount=3),
+                make_call(task_id="a", cost_amount=null(), unpriced_reason="missing_rate"),
+                make_call(task_id="a", billing_mode="subscription", api_equivalent_cost=4),
+                make_call(task_id="a", status=CallStatus.PENDING, cost_amount=10),
+                make_call(task_id="b", cost_amount=20),
+            ]
+        )
+        await session.commit()
+    client = TestClient(usage_app(db_factory))
+    params = {"task_id": "a", "limit": 2}
+    ids = set()
+    for _ in range(3):
+        page = client.get("/api/v1/usage/records", params=params).json()
+        assert page["total"] == 6
+        assert {row["task_id"] for row in page["items"]} == {"a"}
+        ids.update(row["id"] for row in page["items"])
+        stats = page["task_summary"]
+        assert stats["calls"] == 5
+        assert stats["pending"] == 1
+        assert stats["failed"] == stats["cancelled"] == stats["unpriced_calls"] == stats["subscription_calls"] == 1
+        assert stats["cost"] == {"CNY": 3, "USD": 0.75}
+        params["cursor"] = page["next_cursor"]
+    assert len(ids) == 6
+    assert params["cursor"] is None
+    assert client.get("/api/v1/usage/records?task_id=none").json()["total"] == 0
+
+
+@pytest.mark.parametrize("sort", ["record", "-duration", "model", "status", "time", "-cost"])
+def test_sorted_calls_span_pages(records_client, sort):
+    params = {"sort": sort, "limit": 2}
+    page = None
+    items = []
+    for _ in range(5):
+        page = records_client.get("/api/v1/usage/records", params=params).json()
+        items.extend(page["items"])
+        if not page["next_cursor"]:
+            break
+        params["cursor"] = page["next_cursor"]
+    assert page is not None
+    assert len(items) == len({i["id"] for i in items}) == page["total"]
+    key = {"record": "id", "time": "started_at"}.get(sort, sort)
+    if not key.startswith("-"):
+        values = [item[key] for item in items]
+        assert values == sorted(values)
+
+
+async def test_queue_task_counts_and_page_order(db_factory):
+    from lib.db.repositories.task_repo import TaskRepository
+    from lib.db.repositories.usage_repo import UsageRepository
+
+    async with db_factory() as session:
+        for key in ("one", "two", "empty"):
+            session.add(
+                Task(
+                    task_id=key,
+                    project_name="demo",
+                    task_type="video",
+                    media_type="video",
+                    resource_id=key,
+                    status="succeeded",
+                    queued_at=BASE_TIME,
+                    updated_at=BASE_TIME,
+                )
+            )
+        session.add_all(
+            [
+                make_call(task_id="one", cost_amount=2),
+                make_call(task_id="two", status=CallStatus.PENDING, cost_amount=100),
+                make_call(task_id="two", cost_amount=null()),
+                make_call(task_id="two", billing_mode="subscription", cost_amount=42),
+                make_call(task_id="two", status=CallStatus.FAILED, cost_amount=0.004),
+                make_call(task_id="two", currency="CNY", cost_amount=3),
+            ]
+        )
+        await session.commit()
+        results = await UsageRepository(session).task_usage(["one", "two", "empty"])
+        assert results["two"].pop("model")
+        assert results["two"] == {
+            "calls": 5,
+            "pending": 1,
+            "unpriced_calls": 1,
+            "subscription_calls": 1,
+            "cost": {"CNY": 3, "USD": 0.004},
+        }
+        assert results["empty"]["calls"] == 0
+        assert results["one"]["cost"] == {"USD": 2}
+        queue = TaskRepository(session)
+        for rate, expected in [(7, "one"), (1, "two")]:
+            by_cost = await queue.list_tasks(page_size=1, sort="-cost", usd_cny=rate)
+            assert by_cost["items"][0]["task_id"] == expected
+        head = await queue.list_tasks(page_size=1, sort="-calls")
+        tail = await queue.list_tasks(page=2, page_size=1, sort="-calls")
+        assert head["items"][0]["task_id"] == "two"
+        assert tail["items"][0]["task_id"] == "one"

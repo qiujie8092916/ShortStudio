@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/api/v1/shorts/engine/local/status",
+  "status": 200,
+  "body": {
+    "ready": true,
+    "adapter": "tela"
+  }
+}

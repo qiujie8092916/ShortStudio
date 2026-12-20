@@ -1,0 +1,53 @@
+{
+  "method": "GET",
+  "path": "/api/v1/shorts/demo",
+  "status": 200,
+  "body": {
+    "shots": [
+      {
+        "unit_id": "E1U1",
+        "text": "海边日落",
+        "duration_seconds": 5,
+        "note": null,
+        "generated_assets": {},
+        "episode": 1,
+        "edit_revision": "30449541ef131fc8399afcbe42b4b1865aff27b537ec6f59ccc1f5500f407de1"
+      }
+    ],
+    "drafts": {
+      "E1U1": {
+        "plan": {
+          "episode": 1,
+          "unit": "E1U1",
+          "prompt": "海边日落",
+          "engine": "local",
+          "size": "720x1280",
+          "frames": 120,
+          "fps": 24,
+          "seed": 42,
+          "steps": 0,
+          "cfg": 1,
+          "extra_views": [],
+          "images": [],
+          "slots": {},
+          "actor": "",
+          "motion": "",
+          "voice": "",
+          "audio": "none",
+          "markers": "",
+          "source": "",
+          "scene": ""
+        },
+        "text": "海边日落"
+      }
+    },
+    "media": [],
+    "media_names": {},
+    "actors": {},
+    "episodes": [
+      1
+    ],
+    "single": true,
+    "aspect": "9:16"
+  }
+}

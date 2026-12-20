@@ -1,13 +1,13 @@
 
 import type { VoiceConsistencyTier } from "@/types/providers/provider";
-import type { NarrationDelivery, WorkflowMigrationReport } from "@/types/workflow";
+import type { NarrationDelivery } from "@/types/workflow";
 import type { GenerationRoute } from "@/utils/generation-mode";
 
 export interface ProjectOverview {
-  synopsis?: string;
-  genre?: string;
-  theme?: string;
-  world_setting?: string;
+  synopsis: string;
+  genre: string;
+  theme: string;
+  world_setting: string;
   generated_at?: string;
 }
 
@@ -15,6 +15,11 @@ export interface CharacterDerivative {
   description: string;
   character_sheet?: string;
   referenced?: boolean | null;
+}
+
+export interface CharacterDerivativeStatus extends CharacterDerivative {
+  stale: boolean;
+  artifact_status?: "current" | "stale" | "missing" | "blocked";
 }
 
 export interface Character {
@@ -99,7 +104,6 @@ export interface WorkspaceSummary extends Omit<ProjectStatus, "episodes_summary"
 export interface WorkspaceResponse {
   project: ProjectData;
   summary: WorkspaceSummary;
-  migration_report?: WorkflowMigrationReport;
   asset_fingerprints?: Record<string, number>;
 }
 
@@ -130,10 +134,10 @@ export interface EpisodeMeta {
   title: string;
   script_file: string;
   hook?: string;
-  cut_from?: string;
-  source_revision?: string;
-  source_origin?: "own" | "none";
+  source_range?: { source_file?: string; start?: number; end?: number; end_file?: string };
+  source_origin?: "whole_source" | "own" | "none";
   source_kind?: "novel" | "screenplay";
+  ledger_status?: "planned" | "consumed" | "stale";
   stale_script_plan_revision?: string | null;
   stale_script_plan_rebuilt_revision?: string | null;
   outline?: { story_beats?: string[]; next_episode_teaser?: string };
@@ -158,6 +162,8 @@ export interface ModelSettingEntry {
 }
 
 export interface ProjectData {
+  cut_short_edge?: 720 | 1080;
+  cut_fps?: 24 | 25 | 30;
   title: string;
   content_mode: "narration" | "drama" | "ad";
   style: string;
@@ -169,9 +175,8 @@ export interface ProjectData {
   default_duration?: number | null;
   episode_target_duration?: number | null;
   target_duration?: number;
+  brief?: string;
   schema_version?: number;
-  story_initialized?: boolean;
-  split_position?: { source_file: string; offset: number };
   whole_source_files?: { source_file: string; source_kind?: "novel" | "screenplay" }[];
   episodes: EpisodeMeta[];
   characters: Record<string, Character>;

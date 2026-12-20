@@ -1,6 +1,7 @@
 import type { StoreApi } from "zustand";
 import { API } from "@/api";
 import { ApiRequestError } from "@/api/errors";
+import { isDemoProject } from "@/onboarding/demo-project";
 import type { ArtifactCount, EpisodeScript, ProjectData, WorkspaceResponse } from "@/types";
 import { hasEpisodeDraft } from "@/utils/episode-display";
 import { useAppStore } from "../app-store";
@@ -20,7 +21,7 @@ export type CommitCurrentProjectFn = (
   fingerprints: Record<string, number> | undefined,
   scope: ProjectRefreshScope | undefined,
   rotateOnChange: boolean,
-  projection?: { previewAssets?: Record<string, ArtifactCount>; migrationReport?: WorkspaceResponse["migration_report"] },
+  previewAssets?: Record<string, ArtifactCount> | null,
 ) => void;
 
 export interface WorkspaceRefreshCoordinator {
@@ -148,9 +149,7 @@ export function createWorkspaceRefreshCoordinator(deps: {
           const fingerprints = partial
             ? { ...get().assetFingerprints, ...res.asset_fingerprints }
             : res.asset_fingerprints;
-          commitCurrentProject(curName, merged, undefined, fingerprints, curScope, false, {
-            migrationReport: res.migration_report,
-          });
+          commitCurrentProject(curName, merged, undefined, fingerprints, curScope, false);
           result = await reconcileActiveEpisode(curName, merged, wasInitialLoad, curScope, reportError);
           if (result === "cancelled") result = "script-cancelled";
           if (curKeys.length > 0 && !signal.aborted) {
@@ -200,7 +199,7 @@ export function createWorkspaceRefreshCoordinator(deps: {
     episode: number,
     options?: { onError?: (err: unknown) => void },
   ): Promise<RefreshProjectResult> => {
-    if (!projectName) return "cancelled";
+    if (!projectName || isDemoProject(projectName)) return "cancelled";
     const previewSignal = rotatePreviewScope();
     const signal = AbortSignal.any([projectScope.signal, previewSignal]);
     try {
@@ -215,9 +214,7 @@ export function createWorkspaceRefreshCoordinator(deps: {
       }
       const merged = mergeWorkspaceProject(response, state.currentProjectData);
       const fingerprints = { ...state.assetFingerprints, ...response.asset_fingerprints };
-      commitCurrentProject(projectName, merged, undefined, fingerprints, { episodes: [episode] }, false, {
-        migrationReport: response.migration_report,
-      });
+      commitCurrentProject(projectName, merged, undefined, fingerprints, { episodes: [episode] }, false);
       return "success";
     } catch (error) {
       if (signal.aborted) return "cancelled";
@@ -230,7 +227,7 @@ export function createWorkspaceRefreshCoordinator(deps: {
     projectName: string,
     options?: { onError?: (err: unknown) => void },
   ): Promise<RefreshProjectResult> => {
-    if (!projectName) return "cancelled";
+    if (!projectName || isDemoProject(projectName)) return "cancelled";
     const previewSignal = rotatePreviewScope();
     const signal = AbortSignal.any([projectScope.signal, previewSignal]);
     try {
@@ -249,7 +246,7 @@ export function createWorkspaceRefreshCoordinator(deps: {
         fingerprints,
         { projectWide: false },
         false,
-        { previewAssets: response.summary.assets, migrationReport: response.migration_report },
+        response.summary.assets,
       );
       return "success";
     } catch (error) {
@@ -261,6 +258,7 @@ export function createWorkspaceRefreshCoordinator(deps: {
 
   const refreshProject = (name: string, options?: RefreshProjectOptions): Promise<RefreshProjectResult> => {
     if (!name) return Promise.resolve("cancelled");
+    if (isDemoProject(name)) return Promise.resolve("success");
     const invalidateKeys = options?.invalidateKeys ?? [];
     return new Promise<WorkspaceRefreshResult>((resolve) => {
       if (refreshRunning) {

@@ -129,7 +129,6 @@ describe("ProviderModelSheet", () => {
     );
     const update = vi.spyOn(API, "updateProviderModel").mockResolvedValue(unmatchedVideo());
     renderSheet();
-    await openAdvanced();
 
     expect(await screen.findByRole("button", { name: "请求路径 /api/videos" })).toBeInTheDocument();
     await user.click(screen.getByRole("combobox", { name: "调用端点" }));
@@ -159,7 +158,6 @@ describe("ProviderModelSheet", () => {
     vi.spyOn(API, "getProviderModel").mockResolvedValue(customDetail);
     const update = vi.spyOn(API, "updateProviderModel").mockResolvedValue(customDetail);
     renderSheet();
-    await openAdvanced();
 
     await user.click(await screen.findByRole("combobox", { name: "调用端点" }));
     await user.click(await screen.findByRole("option", { name: /xAI Video/ }));
@@ -182,7 +180,6 @@ describe("ProviderModelSheet", () => {
     vi.spyOn(API, "getProviderModel").mockResolvedValue(builtinDetail);
     const update = vi.spyOn(API, "updateProviderModel").mockResolvedValue(builtinDetail);
     renderSheet({ providerId: "minimax", providerName: "MiniMax", custom: undefined, open: { modelId: "acme-video", key: 1 } });
-    await openAdvanced();
 
     await user.click(await screen.findByRole("combobox", { name: "调用端点" }));
     await user.click(await screen.findByRole("option", { name: "MiniMax H3" }));
@@ -195,7 +192,6 @@ describe("ProviderModelSheet", () => {
     vi.spyOn(API, "getProviderModel").mockResolvedValue(veoDetail());
     const update = vi.spyOn(API, "updateProviderModel").mockResolvedValue(veoDetail());
     renderSheet();
-    await openAdvanced();
 
     const info = await infoSection();
     expect(within(info).getByText("不填价格时，调用费用记为未定价。")).toBeInTheDocument();
@@ -240,7 +236,6 @@ describe("ProviderModelSheet", () => {
       const user = userEvent.setup();
       vi.spyOn(API, "getProviderModel").mockResolvedValue(veoDetail());
       renderSheet();
-      await openAdvanced();
 
       const info = await infoSection();
       await user.click(within(info).getByRole("button", { name: "关联其他模型" }));
@@ -279,8 +274,4 @@ function veoDetail(entry: Partial<NonNullable<ProviderModelDetail["entry"]>> = {
 
 async function infoSection() {
   return (await screen.findByRole("heading", { name: "模型信息" })).closest("section")!;
-}
-
-async function openAdvanced() {
-  fireEvent.click(await screen.findByRole("button", { name: /高级/ }));
 }

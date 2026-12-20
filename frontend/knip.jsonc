@@ -2,7 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
   "entry": ["e2e/build-artifact.ts"],
   "project": ["src/**/*.{ts,tsx,css}", "e2e/**/*.ts", "*.{ts,js}"],
-  "ignoreBinaries": ["uv"],
+  "ignoreBinaries": ["uv", "taskkill.exe"],
   "ignoreExportsUsedInFile": true,
   // shadcn 原语模块按成套 API 导出子组件（如 TooltipTrigger、DialogFooter），暂无调用方也要保留，
   // 否则下次 `shadcn add --diff` 合并上游时会被当作本地删改。只豁免导出类问题；

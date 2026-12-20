@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/api/v1/shorts/personal/categories/product",
+  "status": 200,
+  "body": {
+    "revision": 0,
+    "groups": []
+  }
+}

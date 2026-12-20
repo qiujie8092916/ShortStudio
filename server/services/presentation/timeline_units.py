@@ -5,16 +5,19 @@
 
 import asyncio
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from lib.artifacts.version_manager import VersionManager
 from lib.edit_timeline import EditTimelineError
 from lib.edit_timeline.model import EditTimelineContent
+from lib.edit_timeline.takes import take_file
 from lib.final_cut.basis import video_resource_type_for
 from lib.jianying_draft.basis import DraftNarration, DraftUnitBasis, draft_unit_ids, effective_unit_variant
 from lib.jianying_draft.placement import UnitCue, UnitMaterial, UnitMaterials, UnitMaterialUnavailableError
 from lib.project.project_manager import ProjectManager
 from lib.script.script_editor import resolve_items
+from lib.speech.audio_utils import probe_existing_video_duration_seconds
 from lib.speech.speech_artifact_provenance import RenditionVariant
 from lib.speech.speech_composition import admit_script_unit
 from server.services.presentation.presentation_read_model import (
@@ -113,10 +116,38 @@ class TimelineUnitMaterials:
                     variant=effective,
                 )
             except PresentationUnavailableError as exc:
+                if all(c.take for c in content.clips if c.unit_id == unit_id):
+                    bases.append(DraftUnitBasis(unit_id, unavailable=True))
+                    continue
                 raise UnitMaterialUnavailableError(unit_id, str(exc)) from exc
             material, basis = unit_material_and_basis(presented)
             materials[unit_id] = material
             bases.append(basis)
+        for clip in content.clips:
+            if not clip.take or clip.unit_id not in items or clip.media_key in materials:
+                continue
+            video = await asyncio.to_thread(take_file, project_dir, episode, clip.unit_id, clip.take)
+            if not video or resource_type != "reference_videos":
+                raise UnitMaterialUnavailableError(clip.unit_id, "该版本不可用")
+            version, path = video
+            duration = await probe_existing_video_duration_seconds(path)
+            if not duration:
+                raise UnitMaterialUnavailableError(clip.unit_id, "无法读取视频时长")
+            base = materials.get(clip.unit_id) or UnitMaterial(
+                unit_id=clip.unit_id,
+                video_path="",
+                video_version=version,
+                video_duration_us=0,
+                source_gain=1.0,
+                subtitles=(),
+            )
+            materials[clip.media_key] = replace(
+                base,
+                video_path=path.relative_to(project_dir).as_posix(),
+                video_duration_us=round(duration * 1_000_000),
+                video_version=version,
+                source_gain=1.0,
+            )
         return UnitMaterials(materials=materials, bases=tuple(bases))
 
 

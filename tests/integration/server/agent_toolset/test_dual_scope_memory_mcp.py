@@ -10,12 +10,11 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 
 from lib.project.project_manager import ProjectManager
-from server.agent_runtime.authorization import SessionPermissions
 from server.mcp.remote_mcp import build_remote_mcp_server, remote_mcp_app
 from server.mcp.session_mcp import SESSION_MCP_PATH, SessionMCPHost, SessionMCPTokenRegistry
+from server.services.project.workflow_planner import WorkflowPlanner
 from server.services.runtime import Services
 from tests.fakes import FakeConfigResolver
-from tests.integration.server.agent_tool_support import allow_once
 
 pytestmark = pytest.mark.usefixtures("bound_db_factory")
 
@@ -54,16 +53,10 @@ async def test_dual_scope_memory_works_across_session_mcp_and_external_mcp_with_
         monkeypatch.delenv(env_key, raising=False)
 
     pm = _seed_projects(tmp_path)
-    services = Services(projects=pm, capabilities=FakeConfigResolver())
+    services = Services(projects=pm, workflow_planner=WorkflowPlanner(pm), capabilities=FakeConfigResolver())
     registry = SessionMCPTokenRegistry()
     session_host = SessionMCPHost(registry=registry, services_factory=lambda _grant: services)
-    tok_a = registry.issue(
-        session_id="sess-a",
-        project_name="proj-a",
-        data_root=pm.data_root,
-        role="main",
-        permissions=SessionPermissions(prompt=allow_once),
-    )
+    tok_a = registry.issue(session_id="sess-a", project_name="proj-a", data_root=pm.data_root, role="main")
     tok_b = registry.issue(session_id="sess-b", project_name="proj-b", data_root=pm.data_root, role="main")
     tok_review = registry.issue(
         session_id="sess-review",

@@ -1,6 +1,6 @@
 """资产合并的纯函数层：引用改指保留方、衍生去留规划与影响报告。
 
-合并把同一身份被登记成的两个同类型资产并成一个（见 ADR 0006）：
+合并把同一身份被登记成的两个同类型资产并成一个（见 ``docs/adr/0057``、``docs/adr/0092``）：
 被并方的全部引用改指保留方，保留方原样不动，只追加别名或衍生。它不是「重命名到已有名字」，
 重命名遇到同名一律拒绝。
 
@@ -8,7 +8,7 @@
 
 - **并为本体**：被并方的名字与别名追加进保留方的别名；``被并方/衍生`` 改指 ``保留方/衍生``。
 - **并为衍生**（仅角色）：被并方成为保留方的一个衍生，衍生名就是被并方的名字，不记为别名。
-  画面引用改指 ``保留方/被并方``，说话人只承载本体名（见 ADR 0006），改指保留方。
+  画面引用改指 ``保留方/被并方``，说话人只承载本体名（见 ``docs/adr/0072``），改指保留方。
 
 两种并法里，衍生与保留方已有衍生同名（按 :func:`find_derivative_name`，只差大小写也算）时并入
 已有的那个，引用改写到它的名字。
@@ -76,11 +76,12 @@ class ReferenceChanges:
 class AssetMergeEpisodeImpact:
     """合并对一集的影响：各处改写的引用数，以及将从现行转为过期的分镜图与视频数。
 
-    ``script`` 只数引用数组，``draft`` 为旧工作台保留零值，说话人与记号
+    ``script_plan`` / ``script`` / ``draft`` 只数引用数组（按所在文件分），说话人与记号
     不分文件，分别计入 ``speaker`` 与 ``prompt_text``，各项之和即这一集的引用改写总数。
     """
 
     episode: int
+    script_plan: int = 0
     script: int = 0
     draft: int = 0
     prompt_text: int = 0
@@ -90,7 +91,7 @@ class AssetMergeEpisodeImpact:
 
     @property
     def references(self) -> int:
-        return self.script + self.draft + self.prompt_text + self.speaker
+        return self.script_plan + self.script + self.draft + self.prompt_text + self.speaker
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,7 +177,7 @@ def merge_payload_references(
     as_derivative: bool = False,
     derivatives: DerivativeMergePlan,
 ) -> ReferenceChanges:
-    """就地把剧本载荷里指向被并方的引用改指保留方，返回各落点的改写数。
+    """就地把剧本 / 草稿载荷里指向被并方的引用改指保留方，返回各落点的改写数。
 
     落点与重命名同一份（:func:`lib.script.script_references.iter_reference_sites`）。与重命名不同的是
     保留方本来就可能写在同一个引用数组里，改写后按比对坐标去重，只留第一次出现的那个。旧式剧本内嵌
@@ -220,7 +221,7 @@ def merge_payload_references(
             source,
             target,
             as_derivative=as_derivative,
-            speaker=kind == "speaker",
+            speaker=kind in ("speaker", "target"),
             derivatives=derivatives,
         )
         if merged is None:
@@ -265,7 +266,8 @@ def visual_reference_signature(item: Mapping[str, Any], asset_type: str) -> tupl
     lists = tuple(
         tuple(item.get(name) or ()) for name in spec.reference_list_fields if isinstance(item.get(name), list)
     )
-    scene = item.get("image_prompt")
+    image_prompt = item.get("image_prompt")
+    scene = image_prompt.get("scene") if isinstance(image_prompt, Mapping) else image_prompt
     text = item.get("text")
     text_mentions = tuple(extract_mentions(text)) if isinstance(text, str) else ()
     return (lists, scene if isinstance(scene, str) else None, text_mentions)
@@ -294,7 +296,8 @@ def storyboard_reference_signature(
                 identities.get(asset_name_comparison_key(value), value) if isinstance(value, str) else value
                 for value in names
             ]
-    scene = item.get("image_prompt")
+    image_prompt = item.get("image_prompt")
+    scene = image_prompt.get("scene") if isinstance(image_prompt, Mapping) else image_prompt
     if isinstance(scene, str):
         remapped["image_prompt"] = remap_mentions(
             scene, lambda name, _speaker: f"@[{selected[name]}]" if name in selected else None
@@ -425,7 +428,8 @@ def grid_merge_references(
 
 def grid_storyboard_reference_signature(item: Mapping[str, Any], reference_names: Sequence[str]) -> str | None:
     """合并只改写本格画面提示词中的 mention；它按整组冻结参考图编号，不按本格引用数组编号。"""
-    scene = item.get("image_prompt")
+    image_prompt = item.get("image_prompt")
+    scene = image_prompt.get("scene") if isinstance(image_prompt, Mapping) else image_prompt
     if not isinstance(scene, str):
         return None
     labels: dict[str, str] = {}

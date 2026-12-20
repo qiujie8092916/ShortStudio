@@ -13,7 +13,7 @@ from fastapi import Request
 from fastapi.sse import ServerSentEvent
 
 from lib.agent.agent_profile import agent_profile_dir
-from lib.agent.permissions import DEFAULT_PERMISSION_MODE, permission_fallback_reason
+from lib.agent.permissions import DEFAULT_PERMISSION_MODE
 from lib.agent.profile_frontmatter import FrontmatterError, parse_profile_metadata
 from lib.agent.profile_manifest import VALID_CONTENT_MODES
 from lib.agent.session_config import (
@@ -31,9 +31,10 @@ from lib.db.repositories.wakeup_delivery_repo import WakeupDeliveryRepository
 from lib.generation.generation_queue import get_generation_queue
 from lib.i18n import DEFAULT_LOCALE, _
 from lib.infra.data_root_layout import DataRootLayout
-from lib.project.project_manager import ProjectManager, find_episode
+from lib.project.project_manager import ProjectManager
 from server.agent_runtime.driver import (
     ApprovalResolution,
+    CapabilityUnsupportedError,
     DriverRegistry,
     EngineAccountMismatchError,
 )
@@ -45,13 +46,13 @@ from server.agent_runtime.event_log import (
 )
 from server.agent_runtime.keyed_locks import KeyedLocks
 from server.agent_runtime.models import (
-    ActiveSession,
     ContextUsageSnapshot,
     Heartbeat,
     LiveMessage,
     SessionMeta,
     SessionStatus,
     SubscriptionReady,
+    WithdrawalIntent,
 )
 from server.agent_runtime.session_branch import (
     BranchAnchorError,
@@ -198,7 +199,7 @@ class AssistantService:
 
             if receipt.accepted_by_engine:
                 return "acknowledged"
-            return "queued_unconfirmed" if receipt.queued else "unconfirmed"
+            return "queued_unconfirmed"
 
     async def startup(self) -> None:
         if self._startup_done:
@@ -207,7 +208,6 @@ class AssistantService:
             if self._startup_done:
                 return
             await self._interrupt_stale_running_sessions()
-            await self.session_manager.reconcile_inputs()
             self.wakeup_coordinator.attach(global_queue=True)
             try:
                 await self.wakeup_coordinator.reconcile_on_startup()
@@ -224,7 +224,7 @@ class AssistantService:
         return getattr(self.meta_store, "_session_factory", None)
 
     async def _ensure_session_config_initialized(self, meta: SessionMeta) -> SessionMeta:
-        if meta.archived_readonly or meta.superseded_by:
+        if meta.archived_readonly:
             return meta
         if (
             meta.connection_id is not None
@@ -239,7 +239,7 @@ class AssistantService:
         resident = self.session_manager.sessions.get(meta.id)
         if resident is not None and (
             resident.status == "running"
-            or resident.awaiting_receipts
+            or resident.queued_messages
             or resident.pending_questions
             or resident.pending_approvals
         ):
@@ -363,13 +363,7 @@ class AssistantService:
             missing = missing_map.get(meta.id, False)
             account_changed = self._account_changed(meta, conn)
             driver = self.session_manager.drivers.get(conn.engine_kind if conn is not None else meta.engine_kind)
-            resident = self.session_manager.sessions.get(meta.id)
-            capabilities = resident.handle.capabilities if resident else driver.capabilities if driver else None
-            mode = (
-                capabilities.display_permission_mode(meta.permission_mode)
-                if capabilities and not meta.archived_readonly
-                else meta.permission_mode
-            )
+            capabilities = driver.capabilities if driver is not None else None
             cap = evaluate_agent_model_capability(
                 provider_id=None if missing else meta.provider_id,
                 model=None if missing else meta.model,
@@ -378,14 +372,12 @@ class AssistantService:
             enriched.append(
                 meta.model_copy(
                     update={
-                        "archived_readonly": meta.archived_readonly or bool(meta.superseded_by),
                         "connection_missing": missing,
                         "account_changed": account_changed,
                         "capabilities": capabilities,
-                        "permission_mode": resident.permission_mode if resident else mode,
-                        "permission_fallback_reason": resident.permissions.fallback_reason
-                        if resident
-                        else permission_fallback_reason(meta.permission_mode, mode),
+                        "permission_mode": capabilities.display_permission_mode(meta.permission_mode)
+                        if capabilities is not None and not meta.archived_readonly
+                        else meta.permission_mode,
                         "reasoning_efforts_known": False if missing else cap.reasoning_efforts_known,
                         "allowed_reasoning_efforts": list(cap.allowed_reasoning_efforts),
                         "hide_reasoning_effort": False if missing else cap.hide_reasoning_effort,
@@ -406,57 +398,9 @@ class AssistantService:
         for meta in sessions:
             resident = self.session_manager.sessions.get(meta.id)
             if resident is not None:
-                meta = meta.model_copy(update={"status": resident.status, "attention": resident.attention()})
+                meta = meta.model_copy(update={"status": resident.status})
             updated.append(meta)
         return await self._enrich_sessions(updated)
-
-    async def list_active_sessions(self, user_id: str) -> list[ActiveSession]:
-        """以驻留会话为准。落库的 running 可能来自上次启动。"""
-        candidates = {
-            sid: managed
-            for sid, managed in self.session_manager.sessions.items()
-            if managed.status in {"running", "error"} or managed.attention()
-        }
-        sessions = await self.meta_store.active_candidates(user_id, list(candidates))
-        # 删除会把数据库记录转到墓碑名。先核对归属，不能把墓碑名当项目目录或跟到同名新项目。
-        names = {s.project_name for s in sessions if s.project_name == candidates[s.id].project_name}
-        if not names:
-            return []
-
-        def read_projects() -> dict[str, dict]:
-            projects = {}
-            for name in names:
-                try:
-                    projects[name] = self.pm.load_project(name)
-                except OSError, ValueError:
-                    # 列表刷新时项目可能已移走或暂时不可读，不影响其他项目。
-                    continue
-            return projects
-
-        existing = await asyncio.to_thread(read_projects)
-        # 读取目录期间项目可能已删除并同名重建，按原候选 ID 重新核对当前用户和项目归属。
-        session_ids = [s.id for s in sessions if s.project_name in existing]
-        active = []
-        for meta in await self.meta_store.active_candidates(user_id, session_ids):
-            managed = candidates[meta.id]
-            if self.session_manager.sessions.get(meta.id) is not managed or managed.project_name != meta.project_name:
-                continue
-            attention = managed.attention()
-            if meta.project_name in existing and (managed.status in {"running", "error"} or attention):
-                active.append(
-                    ActiveSession(
-                        id=meta.id,
-                        project_name=meta.project_name,
-                        title=meta.title,
-                        updated_at=meta.updated_at,
-                        status=managed.status,
-                        attention=attention,
-                        episode_id=managed.active_episode
-                        if find_episode(existing[meta.project_name], managed.active_episode)
-                        else None,
-                    )
-                )
-        return active
 
     async def get_session(self, session_id: str) -> SessionMeta | None:
         meta = await self.meta_store.get(session_id)
@@ -476,7 +420,7 @@ class AssistantService:
                 meta = await self._ensure_session_config_initialized(meta)
         if session_id in self.session_manager.sessions:
             managed = self.session_manager.sessions[session_id]
-            meta = meta.model_copy(update={"status": managed.status, "attention": managed.attention()})
+            meta = meta.model_copy(update={"status": managed.status})
         return (await self._enrich_sessions([meta]))[0]
 
     async def delete_session(self, session_id: str) -> bool:
@@ -533,7 +477,6 @@ class AssistantService:
         images: list[ImageAttachment] | None = None,
         locale: str = DEFAULT_LOCALE,
         client_key: str | None = None,
-        episode_id: int | None = None,
         source_kind_provided: bool = False,
         source_kind: str | None = None,
         connection_id_provided: bool = False,
@@ -576,13 +519,11 @@ class AssistantService:
                     meta=meta,
                     locale=locale,
                     user_entry=self._build_user_log_entry(prompt),
-                    episode_id=episode_id,
                     client_key=client_key,
                 )
             return self._accepted_response(session_id, accepted)
 
         new_session_kwargs: dict[str, Any] = {
-            "episode_id": episode_id,
             "source_kind_provided": source_kind_provided,
             "source_kind": source_kind,
             "connection_id_provided": connection_id_provided,
@@ -735,7 +676,6 @@ class AssistantService:
         locale: str,
         client_key: str | None,
         *,
-        episode_id: int | None = None,
         source_kind_provided: bool = False,
         source_kind: str | None = None,
         connection_id_provided: bool = False,
@@ -777,7 +717,6 @@ class AssistantService:
             prompt,
             locale=locale,
             user_entry=self._build_user_log_entry(prompt),
-            episode_id=episode_id,
             client_key=client_key,
             source_kind=config.source_kind,
             connection_id=config.connection_id,
@@ -797,9 +736,8 @@ class AssistantService:
 
     @staticmethod
     def _accepted_response(session_id: str, accepted: dict[str, Any], **extra: Any) -> dict[str, Any]:
-        queued = accepted.get("queued_message")
         return {
-            "status": queued["state"] if queued else "accepted",
+            "status": "accepted",
             "session_id": session_id,
             **extra,
             "entry": accepted.get("entry"),
@@ -860,6 +798,10 @@ class AssistantService:
         if meta.archived_readonly:
             raise SessionArchivedError(session_id)
 
+        driver = self.session_manager.drivers.get(meta.engine_kind)
+        if driver is None or not driver.capabilities.supports_native_fork:
+            raise CapabilityUnsupportedError(engine_kind=meta.engine_kind, capability="native_fork")
+
         if meta.superseded_by is not None:
             replay = await self._replay_rewrite(meta.superseded_by, client_key)
             if replay is not None:
@@ -886,7 +828,7 @@ class AssistantService:
                 )
             meta = await self._ensure_session_config_initialized(meta)
             await self._require_session_connection_exists(meta)
-            if await self.session_manager.active_inputs(session_id):
+            if self.session_manager.get_queued_messages_snapshot(session_id):
                 raise QueuedMessagesPendingError(f"session {session_id} has queued messages")
 
             try:
@@ -902,16 +844,9 @@ class AssistantService:
         try:
             new_meta = await self.meta_store.get(new_session_id)
             assert new_meta is not None
-            engine_prompt = prompt
-            if not branched.resumable:
-                prefix = await self.event_log.list_entries(new_session_id)
-                if prefix:
-                    engine_prompt = self._prepare_content(
-                        self._handoff_text(prefix, session_id, content, locale), images
-                    )
             accepted = await self.session_manager.send_message(
                 new_session_id,
-                engine_prompt,
+                prompt,
                 meta=new_meta,
                 locale=locale,
                 user_entry=self._build_user_log_entry(prompt),
@@ -921,19 +856,11 @@ class AssistantService:
                 fork_anchor_uuid=branched.fork_anchor_uuid,
             )
         except BaseException:
-            # Once dispatched, losing the response must not permit a second branch.
-            if client_key and await self.event_log_store.find_by_client_key(new_session_id, client_key):
-                await self._retire_parent(meta)
-                raise
             await self._discard_branch(session_id, new_session_id)
             raise
 
-        await self._retire_parent(meta)
+        await self._suppress_session_wakeups(session_id, reason="session_superseded")
         return self._accepted_response(new_session_id, accepted, origin_session_id=session_id)
-
-    async def _retire_parent(self, meta: SessionMeta) -> None:
-        await self._suppress_session_wakeups(meta.id, reason="session_superseded")
-        await self.session_manager.retire_session(meta)
 
     async def branch_session_from_summary(
         self,
@@ -979,11 +906,40 @@ class AssistantService:
             self._record_new_session_client_key(client_key, result["session_id"])
             return result
 
-    def _handoff_text(self, selected: list[dict[str, Any]], session_id: str, content: str, locale: str) -> str:
+    async def _start_summary_branch(
+        self,
+        project_name: str,
+        session_id: str,
+        *,
+        content: str,
+        anchor_entry_uuid: str | None,
+        images: list[ImageAttachment] | None,
+        locale: str,
+        client_key: str | None,
+    ) -> dict[str, Any]:
+        meta = await self.meta_store.get(session_id)
+        if meta is None or meta.project_name != project_name:
+            raise FileNotFoundError(f"session not found: {session_id}")
+        if meta.archived_readonly:
+            raise SessionArchivedError(session_id)
+        meta = await self._ensure_session_config_initialized(meta)
+        await self._require_session_connection_exists(meta)
+
+        entries = await self.event_log.list_entries(session_id)
+        selected: list[dict[str, Any]] = []
+        anchor_found = anchor_entry_uuid is None
+        for entry in entries:
+            if anchor_entry_uuid and entry.get("uuid") == anchor_entry_uuid:
+                anchor_found = True
+                break
+            selected.append(entry)
+        if not anchor_found:
+            raise RewriteAnchorError(f"anchor {anchor_entry_uuid} is not an entry of session {session_id}")
+
         summary_lines: list[str] = []
         for entry in selected:
             etype = entry.get("type")
-            if etype not in ("user", "assistant") or entry.get("parent_tool_use_id") or entry.get("subtype"):
+            if etype not in ("user", "assistant") or entry.get("parent_tool_use_id"):
                 continue
             raw_content = entry.get("content")
             text_parts: list[str] = []
@@ -1010,39 +966,7 @@ class AssistantService:
         summary_body = "\n".join(summary_lines) if summary_lines else _("summary_branch_empty", locale=locale)
         user_text = content.strip() or _("summary_branch_continue", locale=locale)
         prefix = f"{_('summary_branch_header', locale=locale, session_id=session_id)}\n{summary_body}"
-        return f"{prefix}\n\n{user_text}"
-
-    async def _start_summary_branch(
-        self,
-        project_name: str,
-        session_id: str,
-        *,
-        content: str,
-        anchor_entry_uuid: str | None,
-        images: list[ImageAttachment] | None,
-        locale: str,
-        client_key: str | None,
-    ) -> dict[str, Any]:
-        meta = await self.meta_store.get(session_id)
-        if meta is None or meta.project_name != project_name:
-            raise FileNotFoundError(f"session not found: {session_id}")
-        if meta.archived_readonly or meta.superseded_by:
-            raise SessionArchivedError(session_id)
-        meta = await self._ensure_session_config_initialized(meta)
-        await self._require_session_connection_exists(meta)
-
-        entries = await self.event_log.list_entries(session_id)
-        selected: list[dict[str, Any]] = []
-        anchor_found = anchor_entry_uuid is None
-        for entry in entries:
-            if anchor_entry_uuid and entry.get("uuid") == anchor_entry_uuid:
-                anchor_found = True
-                break
-            selected.append(entry)
-        if not anchor_found:
-            raise RewriteAnchorError(f"anchor {anchor_entry_uuid} is not an entry of session {session_id}")
-
-        combined_text = self._handoff_text(selected, session_id, content, locale)
+        combined_text = f"{prefix}\n\n{user_text}"
         prompt = self._prepare_content(combined_text, images)
         display_title = (meta.title or _("summary_branch_default_title", locale=locale))[:72]
 
@@ -1081,9 +1005,12 @@ class AssistantService:
     async def _replay_rewrite(self, new_session_id: str, client_key: str | None) -> dict[str, Any] | None:
         if not client_key:
             return None
-        accepted = await self.session_manager.find_accepted_message(new_session_id, client_key)
+        accepted = self.session_manager.find_queued_message_by_client_key(new_session_id, client_key)
         if accepted is None:
-            return None
+            entry = await self.event_log_store.find_by_client_key(new_session_id, client_key)
+            if entry is None:
+                return None
+            accepted = {"entry": entry}
         meta = await self.meta_store.get(new_session_id)
         return self._accepted_response(
             new_session_id,
@@ -1104,14 +1031,7 @@ class AssistantService:
 
     async def _branch_or_reject(self, session_id: str, anchor_entry_uuid: str) -> BranchedSession:
         try:
-            meta = await self.meta_store.get(session_id)
-            assert meta is not None
-            resident = self.session_manager.sessions.get(session_id)
-            driver = self.session_manager.drivers.get(meta.engine_kind)
-            caps = resident.handle.capabilities if resident else driver.capabilities if driver else None
-            return await self.session_branch.branch(
-                session_id, anchor_entry_uuid, native=bool(caps and caps.supports_native_fork)
-            )
+            return await self.session_branch.branch(session_id, anchor_entry_uuid)
         except BranchAnchorError as exc:
             raise RewriteAnchorError(
                 f"anchor {anchor_entry_uuid} is not a forkable user message of session {session_id}"
@@ -1181,38 +1101,32 @@ class AssistantService:
             "decision": resolution.decision,
         }
 
-    async def _queue_owner(self, project_name: str, session_id: str) -> SessionMeta:
+    async def withdraw_queued_message(
+        self, project_name: str, session_id: str, message_id: str, *, intent: WithdrawalIntent
+    ) -> dict[str, Any]:
         meta = await self.meta_store.get(session_id)
         if meta is None or meta.project_name != project_name:
             raise FileNotFoundError(f"session not found: {session_id}")
-        if meta.archived_readonly or meta.superseded_by:
-            raise SessionArchivedError(session_id)
-        return meta
+        async with self._admission_locks.lock_for(session_id):
+            outcome, queued = await self.session_manager.withdraw_queued_message(session_id, message_id, intent)
+        return {
+            "session_id": session_id,
+            "id": message_id,
+            "outcome": outcome,
+            "message": queued.to_payload() if queued is not None and intent == "edit" else None,
+        }
 
-    async def change_queued_message(
-        self,
-        project_name: str,
-        session_id: str,
-        message_id: str,
-        *,
-        text: str | None = None,
-        images: list[ImageAttachment] | None = None,
-        position: int | None = None,
-        delete: bool = False,
-        revision: int | None = None,
+    async def resend_queued_message(
+        self, project_name: str, session_id: str, message_id: str, *, locale: str = DEFAULT_LOCALE
     ) -> dict[str, Any]:
         async with self._admission_locks.lock_for(session_id):
-            await self._queue_owner(project_name, session_id)
-            blocks = None
-            if text is not None:
-                blocks = self._build_user_log_entry(self._prepare_content(text, images))["content"]
-            await self.session_manager.inputs.change(
-                session_id, message_id, blocks=blocks, position=position, remove=delete, revision=revision
-            )
-            if delete and (managed := self.session_manager.sessions.get(session_id)):
-                managed.queued_episodes.pop(message_id, None)
-            await self.session_manager.publish_queue(session_id)
-            return {"session_id": session_id, "id": message_id}
+            meta = await self.meta_store.get(session_id)
+            if meta is None or meta.project_name != project_name:
+                raise FileNotFoundError(f"session not found: {session_id}")
+            meta = await self._ensure_session_config_initialized(meta)
+            await self._require_session_connection_exists(meta)
+            queued = await self.session_manager.resend_queued_message(session_id, message_id, meta=meta, locale=locale)
+        return {"session_id": session_id, "id": message_id, "queued_message": queued.to_payload()}
 
     async def update_session_config(
         self,
@@ -1251,7 +1165,7 @@ class AssistantService:
             live_status = await self.session_manager.get_status(session_id) or meta.status
             if live_status == "running":
                 raise SessionBusyError(f"session {session_id} is running")
-            if await self.session_manager.active_inputs(session_id):
+            if self.session_manager.get_queued_messages_snapshot(session_id):
                 raise SessionBusyError(f"session {session_id} has queued messages")
             if await self.session_manager.get_pending_questions_snapshot(session_id):
                 raise SessionBusyError(f"session {session_id} has pending questions")
@@ -1373,11 +1287,7 @@ class AssistantService:
                     **extra_broadcast,
                     "account_changed": self._account_changed(updated, resolved.connection),
                     "status": resident.status if resident is not None else updated.status,
-                    "capabilities": resident.handle.capabilities if resident else driver.capabilities,
-                    "permission_mode": resident.permission_mode if resident else updated.permission_mode,
-                    "permission_fallback_reason": resident.permissions.fallback_reason
-                    if resident
-                    else permission_fallback_reason(resolved.config.permission_mode, updated.permission_mode),
+                    "capabilities": driver.capabilities,
                 }
             )
         return {
@@ -1392,19 +1302,23 @@ class AssistantService:
             "reasoning_effort_reset_from": resolved.reasoning_effort_reset_from,
         }
 
-    async def send_queued_message_now(
-        self,
-        project_name: str,
-        session_id: str,
-        message_id: str,
-        *,
-        revision: int | None = None,
-        locale: str = DEFAULT_LOCALE,
-    ) -> dict[str, Any]:
+    async def send_queued_message_now(self, project_name: str, session_id: str, message_id: str) -> dict[str, Any]:
+        meta = await self.meta_store.get(session_id)
+        if meta is None or meta.project_name != project_name:
+            raise FileNotFoundError(f"session not found: {session_id}")
         async with self._admission_locks.lock_for(session_id):
-            meta = await self._queue_owner(project_name, session_id)
-            await self._require_session_connection_exists(meta)
-            outcome = await self.session_manager.send_queued_message_now(meta, message_id, revision, locale)
+
+            async def _prepare_redelivery() -> SessionMeta:
+                fresh_meta = await self.meta_store.get(session_id)
+                if fresh_meta is None or fresh_meta.project_name != project_name:
+                    raise FileNotFoundError(f"session not found: {session_id}")
+                initialized = await self._ensure_session_config_initialized(fresh_meta)
+                await self._require_session_connection_exists(initialized)
+                return initialized
+
+            outcome = await self.session_manager.send_queued_message_now(
+                session_id, message_id, before_deliver=_prepare_redelivery
+            )
         return {"session_id": session_id, "id": message_id, "outcome": outcome}
 
     async def interrupt_session(self, session_id: str, *, meta: SessionMeta | None = None) -> dict[str, Any]:
@@ -1477,17 +1391,11 @@ class AssistantService:
                 await asyncio.gather(history, stopping, return_exceptions=True)
             if stopped.is_set():
                 return
-            # Subscription starts before the history read. Queued frames buffered
-            # in that interval can predate a user entry already replayed below.
-            replayed_users: set[str] = set()
             for entry in history.result():
                 if stopped.is_set():
                     return
-                if entry.get("type") == "user" and entry.get("uuid"):
-                    replayed_users.add(entry["uuid"])
                 last_seq = max(last_seq, self._entry_seq(entry))
                 yield self._entry_sse_event(entry)
-            del history
 
             if stopped.is_set():
                 return
@@ -1495,10 +1403,7 @@ class AssistantService:
 
             yield self._sse_event(
                 "queue",
-                {
-                    "session_id": session_id,
-                    "messages": await self.session_manager.get_queued_messages_snapshot(session_id),
-                },
+                {"session_id": session_id, "messages": self.session_manager.get_queued_messages_snapshot(session_id)},
             )
 
             for question in await self.session_manager.get_pending_questions_snapshot(session_id):
@@ -1527,7 +1432,27 @@ class AssistantService:
                     "session_id": session_id,
                     "config_epoch": config_epoch,
                     "config_revision": config_revision,
-                    **enriched_meta.config_payload(),
+                    "source_kind": enriched_meta.source_kind,
+                    "engine_kind": enriched_meta.engine_kind,
+                    "connection_id": enriched_meta.connection_id,
+                    "provider_id": enriched_meta.provider_id,
+                    "credential_type": enriched_meta.credential_type,
+                    "credential_id": enriched_meta.credential_id,
+                    "wire_protocol": enriched_meta.wire_protocol,
+                    "model": enriched_meta.model,
+                    "reasoning_effort": enriched_meta.reasoning_effort,
+                    "permission_mode": enriched_meta.permission_mode,
+                    "connection_missing": enriched_meta.connection_missing,
+                    "account_changed": enriched_meta.account_changed,
+                    "archived_readonly": enriched_meta.archived_readonly,
+                    "capabilities": (
+                        enriched_meta.capabilities.model_dump(mode="json")
+                        if enriched_meta.capabilities is not None
+                        else None
+                    ),
+                    "reasoning_efforts_known": enriched_meta.reasoning_efforts_known,
+                    "allowed_reasoning_efforts": list(enriched_meta.allowed_reasoning_efforts),
+                    "hide_reasoning_effort": enriched_meta.hide_reasoning_effort,
                 },
             )
 
@@ -1576,7 +1501,6 @@ class AssistantService:
                     if isinstance(entry, dict):
                         seq = self._entry_seq(entry)
                         if seq > last_seq:
-                            replayed_users.clear()
                             last_seq = seq
                             yield self._entry_sse_event(entry)
                     continue
@@ -1587,13 +1511,11 @@ class AssistantService:
 
                 if msg_type == "queued_message":
                     if message.get("op") == "remove":
-                        yield self._sse_event("queue_remove", {"session_id": session_id, "id": message["id"]})
+                        removed = {k: v for k, v in message.items() if k in ("id", "withdrawn", "message")}
+                        yield self._sse_event("queue_remove", {"session_id": session_id, **removed})
                     elif message.get("op") == "reorder":
-                        messages = message["messages"]
-                        if replayed_users:
-                            messages = [item for item in messages if item["id"] not in replayed_users]
-                        yield self._sse_event("queue", {"session_id": session_id, "messages": messages})
-                    elif message["message"]["id"] not in replayed_users:
+                        yield self._sse_event("queue", {"session_id": session_id, "messages": message.get("messages")})
+                    else:
                         yield self._sse_event(
                             "queue_upsert", {"session_id": session_id, "message": message.get("message")}
                         )
@@ -1723,11 +1645,11 @@ class AssistantService:
         await self.session_manager.shutdown_gracefully()
 
     _SKILL_ICONS: ClassVar[dict[str, str]] = {
-        "generate-script": "file-text",
+        "video-workflow": "clapperboard",
+        "generate-video": "film",
+        "generate-narration-audio": "audio-lines",
         "generate-assets": "users",
-        "generate-storyboard": "images",
         "edit-video": "scissors",
-        "manage-project": "sliders-horizontal",
     }
 
     def list_available_skills(self, project_name: str | None = None) -> list[dict[str, str]]:

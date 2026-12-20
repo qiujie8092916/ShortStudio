@@ -50,19 +50,7 @@ class ArtifactKind(StrEnum):
     EPISODE_PRESENTATION = "episode-presentation"
     EPISODE_FINAL_CUT = "episode-final-cut"
     EPISODE_JIANYING_DRAFT = "episode-jianying-draft"
-    EPISODE_STORYBOARD_EXPORT = "episode-storyboard-export"
     PROJECT_BGM = "project-bgm"
-
-
-class StoryboardFormat(StrEnum):
-    IMAGES = "images"
-    PDF = "pdf"
-    ANIMATIC = "animatic"
-
-
-TIMELINE_ARTIFACT_KINDS = frozenset(
-    {ArtifactKind.EPISODE_FINAL_CUT, ArtifactKind.EPISODE_JIANYING_DRAFT, ArtifactKind.EPISODE_STORYBOARD_EXPORT}
-)
 
 
 PROJECT_LEVEL_ARTIFACT_KINDS = frozenset({ArtifactKind.ASSET_SHEET, ArtifactKind.PROJECT_BGM})
@@ -485,18 +473,14 @@ class ArtifactKey:
                 and narration in NARRATION_VERSIONS
                 and subtitles in FINAL_CUT_SUBTITLE_MODES
             )
-        elif (
-            self.kind in {ArtifactKind.EPISODE_JIANYING_DRAFT, ArtifactKind.EPISODE_STORYBOARD_EXPORT}
-            and len(self.components) == 3
-        ):
-            episode, timeline_id, variant = self.components
+        elif self.kind is ArtifactKind.EPISODE_JIANYING_DRAFT and len(self.components) == 3:
+            episode, timeline_id, narration = self.components
             valid = (
                 type(episode) is int
                 and episode > 0
                 and isinstance(timeline_id, str)
                 and _EDIT_TIMELINE_ID_RE.fullmatch(timeline_id) is not None
-                and variant
-                in (StoryboardFormat if self.kind is ArtifactKind.EPISODE_STORYBOARD_EXPORT else NARRATION_VERSIONS)
+                and narration in NARRATION_VERSIONS
             )
         elif self.kind is ArtifactKind.PROJECT_BGM and len(self.components) == 1:
             bgm_id = self.components[0]
@@ -985,7 +969,6 @@ __all__ = [
     "MANIFEST_SCHEMA_VERSION",
     "O_NOFOLLOW",
     "PROJECT_LEVEL_ARTIFACT_KINDS",
-    "TIMELINE_ARTIFACT_KINDS",
     "ArtifactBasis",
     "ArtifactBasisDescriptor",
     "ArtifactBlocker",
@@ -1004,7 +987,6 @@ __all__ = [
     "ArtifactRegistrationError",
     "ArtifactStatus",
     "RuntimeFileReplacedError",
-    "StoryboardFormat",
     "_coerce_artifact_basis_descriptor",
     "_coerce_optional_artifact_basis_descriptor",
     "_normalize_artifact_path",

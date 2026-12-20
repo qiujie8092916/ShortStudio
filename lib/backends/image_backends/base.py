@@ -35,9 +35,9 @@ async def save_image_from_response_item(item, output_path: Path) -> None:
 
     优先 ``b64_json``；为空降级到 ``url`` 下载；两者皆空抛 ``ValueError``。
 
-    供应商响应已到手，解码与写盘属于落账段（见 ADR 0011 与 lib/infra/async_thread.py）：
+    供应商响应已到手，解码与写盘属 docs/standards/backend.md「供应商返回之后的落账段不可中断」：
     取消落在写盘期间时线程照常写完，取消随之消失，调用方后续的转码与产物提交照常执行。
-    URL 路径的网络取件仍可中断，最终改名不可中断。
+    复用本助手即满足该规则。URL 路径的网络取件仍可中断，最终改名不可中断，见规范中的说明。
     """
     b64 = item.get("b64_json") if isinstance(item, dict) else getattr(item, "b64_json", None)
     if b64:
@@ -116,7 +116,7 @@ ImageUsageEstimator = Callable[[ImageRequestFacts], Usage]
 class ImageGenerationResult:
     """通用图片生成结果。
 
-    ``usage`` 是调用通道按用量契约上报的这次请求的计量项与选择维度（ADR 0016）：选择维度取自真正发给供应商
+    ``usage`` 是调用通道按用量契约上报的这次请求的计量项与选择维度（docs/adr/0100）：选择维度取自真正发给供应商
     的请求字段，计量项只报实际发生的。内置调用通道都上报；自定义供应商的包装层在被包装的通道不报时按通用口径补上（见 :mod:`lib.custom_provider.metering`）。
     """
 

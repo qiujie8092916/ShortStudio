@@ -18,10 +18,17 @@ from pydantic import ValidationError
 
 from arcreel_market_core.validation_messages import MessageJoin, MessagePart, MessageRef, ValidationMessage
 from lib.agent.profile_manifest import VALID_CONTENT_MODES as _VALID_CONTENT_MODES
+from lib.episode.episode_ledger import (
+    LEDGER_STATUSES,
+    EpisodeOutline,
+    SourceRange,
+    parse_positive_episode_num,
+)
 from lib.episode.episode_sources import (
     SOURCE_ORIGIN_FIELD,
     SOURCE_ORIGINS,
     WHOLE_SOURCE_FILES_KEY,
+    SourceOrigin,
     is_whole_source_file_path,
 )
 from lib.episode.episode_target_duration import (
@@ -31,10 +38,6 @@ from lib.episode.episode_target_duration import (
     is_valid_episode_target_duration,
 )
 from lib.episode.source_kinds import SOURCE_KIND_FIELD, SOURCE_KINDS, is_source_kind
-from lib.episode.source_text import (
-    EpisodeOutline,
-    parse_positive_episode_num,
-)
 from lib.infra.json_io import load_json_or_none
 from lib.infra.path_safety import PathTraversalError, safe_join
 from lib.infra.validation_messages import ValidationResult
@@ -51,6 +54,7 @@ from lib.project.project_migrations.backups import is_versioned_backup_name
 from lib.references.reference_catalog import ReferenceCatalog, build_reference_catalog
 from lib.script.script_models import (
     AD_TARGET_DURATION_DRIFT_THRESHOLD,
+    REFERENCE_UNIT_DURATION_RANGE,
     ad_script_total_duration,
     resolve_content_mode,
 )
@@ -99,7 +103,7 @@ def _allowed(values: Iterable[str]) -> str:
 def _pydantic_error_summary(exc: ValidationError) -> MessageJoin:
     """把 ValidationError 压成 ``字段: 原因`` 摘要片段，供 errors 列表内嵌。
 
-    自定义校验器把失败原因以翻译键抛出（见 ``lib.episode.source_text``），这里还原成
+    自定义校验器把失败原因以翻译键抛出（见 ``lib.episode.episode_ledger``），这里还原成
     ``MessageRef`` 让原因跟随请求语言；Pydantic 内置报错无可翻译结构，原样并入。
     """
     parts: list[MessagePart] = []
@@ -147,6 +151,7 @@ class DataValidator:
 
     VALID_CONTENT_MODES: ClassVar[set[str]] = set(_VALID_CONTENT_MODES)
     VALID_GENERATION_MODES: ClassVar[set[str]] = set(_VALID_GENERATION_MODES)
+    VALID_UNIT_DURATION_RANGE = REFERENCE_UNIT_DURATION_RANGE
     ID_PATTERN = STORYBOARD_ITEM_ID_PATTERN
     EXTERNAL_URI_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
     ALLOWED_ROOT_ENTRIES: ClassVar[set[str]] = {
@@ -173,7 +178,6 @@ class DataValidator:
         "thumbnails",
         "output",
         "versions",
-        "revisions",
         "grids",
         "bgm",
         "renders",
@@ -289,7 +293,19 @@ class DataValidator:
         return resolved_path
 
     @staticmethod
-    def _validate_episode_fields(episode: dict[str, Any], prefix: str, errors: list[ValidationMessage]) -> None:
+    def _validate_episode_ledger_fields(episode: dict[str, Any], prefix: str, errors: list[ValidationMessage]) -> None:
+        """分集账本字段的形状校验（全部可缺失 = 该集无位置记录），形状真相源复用 lib.episode.episode_ledger 模型。
+
+        ``ledger_status`` 只校验类型：它是咨询性的消费状态，位置真相在 ``source_range``。
+        当前状态集之外的取值按「无状态」容忍不报错——存量 project.json 可能留有历史版本
+        写入的、现已废弃的状态值，为此把老项目整体判成损坏得不偿失。
+        """
+        ledger_status = episode.get("ledger_status")
+        if ledger_status is not None and not isinstance(ledger_status, str):
+            errors.append(_m("val_ledger_status_type", prefix=prefix, value=repr(ledger_status)))
+        elif isinstance(ledger_status, str) and ledger_status not in LEDGER_STATUSES:
+            logger.debug("%s: ledger_status 取值 %r 不在当前状态集内，按无状态处理", prefix, ledger_status)
+
         source_origin = episode.get(SOURCE_ORIGIN_FIELD)
         if source_origin is not None and source_origin not in SOURCE_ORIGINS:
             errors.append(
@@ -302,6 +318,17 @@ class DataValidator:
             )
 
         _validate_source_kind(episode, prefix, errors)
+
+        source_range = episode.get("source_range")
+        if source_range is not None and source_origin in (SourceOrigin.OWN.value, SourceOrigin.NONE.value):
+            errors.append(_m("val_source_range_requires_whole_source", prefix=prefix))
+        if source_range is not None:
+            try:
+                SourceRange.model_validate(source_range)
+            except ValidationError as exc:
+                errors.append(
+                    _m("val_field_invalid", field=f"{prefix}: source_range", detail=_pydantic_error_summary(exc))
+                )
 
         hook = episode.get("hook")
         if hook is not None and not isinstance(hook, str):
@@ -322,7 +349,7 @@ class DataValidator:
     ) -> None:
         """广告/短片项目的专属字段与恒单集约束。
 
-        target_duration 仅 ad 项目持有；ad 项目不持有 default_duration
+        target_duration / brief 仅 ad 项目持有；ad 项目不持有 default_duration
         （分镜按目标总时长预算逐个规划，单个分镜偏好无意义）与 episode_target_duration
         （整集体量已由 target_duration 预算表达，两套总量口径并存会互相竞争），
         episodes 恒为第 1 集单条。
@@ -330,6 +357,8 @@ class DataValidator:
         if content_mode != "ad":
             if project.get("target_duration") is not None:
                 errors.append(_m("val_ad_only_field", field="target_duration"))
+            if project.get("brief") is not None:
+                errors.append(_m("val_ad_only_field", field="brief"))
             return
 
         target_duration = project.get("target_duration")
@@ -338,11 +367,18 @@ class DataValidator:
         elif not isinstance(target_duration, int) or isinstance(target_duration, bool) or target_duration <= 0:
             errors.append(_m("val_ad_target_duration_invalid", value=repr(target_duration)))
 
+        brief = project.get("brief")
+        if brief is not None and not isinstance(brief, str):
+            errors.append(_m("val_field_must_be_string", field="brief"))
+
         if project.get("default_duration") is not None:
             errors.append(_m("val_ad_no_default_duration"))
 
         if project.get(EPISODE_TARGET_DURATION_FIELD) is not None:
             errors.append(_m("val_ad_no_episode_target_duration"))
+
+        if project.get("grid_storyboard") is True:
+            errors.append(_m("val_ad_no_grid_storyboard"))
 
         episodes = project.get("episodes")
         if not isinstance(episodes, list) or (
@@ -376,6 +412,10 @@ class DataValidator:
             errors.append(
                 _m("val_generation_mode_invalid", value=generation_mode, allowed=_allowed(self.VALID_GENERATION_MODES))
             )
+
+        grid_storyboard = project.get("grid_storyboard")
+        if grid_storyboard is not None and not isinstance(grid_storyboard, bool):
+            errors.append(_m("val_field_type_bool", field="grid_storyboard"))
 
         speech_rate = project.get(SPEECH_RATE_FIELD)
         if speech_rate is not None:
@@ -441,7 +481,7 @@ class DataValidator:
                 elif not isinstance(script_file, str):
                     errors.append(_m("val_field_must_be_string", field=f"{prefix}: script_file"))
 
-                self._validate_episode_fields(episode, prefix, errors)
+                self._validate_episode_ledger_fields(episode, prefix, errors)
 
         whole_source = project.get(WHOLE_SOURCE_FILES_KEY)
         if whole_source is not None:
@@ -852,7 +892,9 @@ class DataValidator:
                 errors.append(_m("val_id_format", prefix=prefix, field="segment_id", value=segment_id))
 
             duration = segment.get("duration_seconds")
-            if duration is not None and (type(duration) is not int or duration <= 0):
+            if duration is None:
+                warnings.append(_m("val_missing_duration_default", prefix=prefix, default=4))
+            elif not isinstance(duration, int) or isinstance(duration, bool) or duration <= 0:
                 errors.append(_m("val_duration_invalid", prefix=prefix, value=duration))
 
             if not segment.get("novel_text"):
@@ -937,7 +979,9 @@ class DataValidator:
                 errors.append(_m("val_id_format", prefix=prefix, field="scene_id", value=scene_id))
 
             duration = scene.get("duration_seconds")
-            if duration is not None and (type(duration) is not int or duration <= 0):
+            if duration is None:
+                warnings.append(_m("val_missing_duration_default", prefix=prefix, default=8))
+            elif not isinstance(duration, int) or isinstance(duration, bool) or duration <= 0:
                 errors.append(_m("val_duration_invalid", prefix=prefix, value=duration))
 
             chars_in_scene = scene.get("characters_in_scene")
@@ -1258,11 +1302,13 @@ class DataValidator:
             if "source_text" in unit and not isinstance(unit["source_text"], str):
                 errors.append(_m("val_field_must_be_string", field=f"{prefix}: source_text"))
 
-            blank_shell = needs_replan is True and not str(text or "").strip()
-            if duration is not None and (
-                type(duration) is not int or (duration <= 0 and not (duration == 0 and blank_shell))
-            ):
-                errors.append(_m("val_duration_invalid", prefix=prefix, value=duration))
+            low, high = self.VALID_UNIT_DURATION_RANGE
+            blank_shell = needs_replan is True and (not isinstance(text, str) or not text.strip())
+            valid_duration = False
+            if isinstance(duration, int) and not isinstance(duration, bool):
+                valid_duration = duration == 0 if blank_shell else low <= duration <= high
+            if not valid_duration:
+                errors.append(_m("val_unit_duration_range", prefix=prefix, low=low, high=high))
 
             if project_dir is not None:
                 self._validate_generated_assets(

@@ -95,7 +95,7 @@ describe("assistant-session protocol (zero-mock pure projections)", () => {
       allowed_reasoning_efforts: [],
     });
     expect(hidden.hide_reasoning_effort).toBe(true);
-    expect(hidden.permission_mode).toBe("auto");
+    expect(hidden.permission_mode).toBe("full-access");
 
     const fromDefaults = defaultsResponseToConfig({
       source_kind: "direct",
@@ -152,7 +152,7 @@ describe("assistant-session protocol (zero-mock pure projections)", () => {
       project_name: "demo",
       title: "Image message",
       status: "running",
-      permission_mode: "auto",
+      permission_mode: "full-access",
       created_at: now,
     });
 
@@ -243,33 +243,6 @@ describe("assistant-session protocol (zero-mock pure projections)", () => {
 
     expect(lastEntrySeq([])).toBe(-1);
     expect(lastEntrySeq([{ seq: 0, type: "user", content: [] }, { seq: 4, type: "assistant", content: [] }])).toBe(4);
-  });
-
-  it("保留分镜图审批中的出图方式，拒绝非批量联合图及错用出图方式的估算", () => {
-    const request = { action: "storyboard", scope: "batch", storyboard_method: "grid", episode_id: 1, unit_ids: ["E1S01"] };
-    const read = (estimate_request: object, tool_name = "submit_generation") =>
-      getPendingApprovalFromEvent({ approval_id: "a1", tool_name, estimate_request })?.estimate_request;
-    expect(read(request)).toEqual(request);
-    const grid = { ...request, force: true, approval_tool: "generate_grid" };
-    expect(read(grid, "mcp__arcreel__generate_grid")).toEqual(grid);
-    expect(read({ ...request, force: true }, "mcp_arcreel_generate_grid")).toEqual(grid);
-    expect(read(grid)).toBeNull();
-    expect(read({ ...grid, force: false }, "generate_grid")).toBeNull();
-    expect(read({ ...grid, storyboard_method: "single" }, "generate_grid")).toBeNull();
-    const single = { ...request, scope: "single", storyboard_method: "single" };
-    expect(read(single)).toEqual(single);
-    for (const invalid of [{ scope: "single" }, { action: "video" }, { storyboard_method: "other" }]) {
-      expect(read({ ...request, ...invalid })).toBeNull();
-    }
-  });
-
-  it("keeps the approved export selection and rejects invalid restrictions", () => {
-    const estimate_request = { action: "video", scope: "export", timeline_id: "tl-one", revision: 2, unit_ids: ["E1S01"] };
-    const event = { approval_id: "a1", tool_name: "submit_generation", estimate_request };
-    expect(getPendingApprovalFromEvent(event)?.estimate_request).toEqual(estimate_request);
-    for (const invalid of [{ unit_ids: [] }, { revision: 0 }, { force: true }]) {
-      expect(getPendingApprovalFromEvent({ ...event, estimate_request: { ...estimate_request, ...invalid } })?.estimate_request).toBeNull();
-    }
   });
 
   it("persists last session id per project and recovers cleanly from corrupt storage", () => {

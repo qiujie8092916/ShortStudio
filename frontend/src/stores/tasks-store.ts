@@ -1,8 +1,11 @@
-import { episodeNumberFromTaskResource, stripScriptsPrefix } from "@/utils/tasks/task-target";
+import { stripScriptsPrefix } from "@/utils/tasks/task-target";
+
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { API } from "@/api";
-import { parseItemIdEpisode } from "@/utils/episode-display";
+
+
+import { useAppStore } from "@/stores/app-store";
 import type { TaskItem, TaskProgress, TaskStats, TaskStatus } from "@/types";
 import { isTerminalStatus } from "@/types/generation/task";
 
@@ -10,19 +13,21 @@ const TASKS_PAGE_SIZE = 200;
 const LOOKUP_LIMIT = 200;
 const TASK_READ_TIMEOUT_MS = 10_000;
 
-const RESOURCE_KINDS = [
-  "character", "character_derivative", "voice_sample", "scene", "prop", "product",
-  "storyboard", "video", "tts", "reference_video", "grid",
-  "text_episode_script", "text_episode_plan", "text_script_writing", "text_script_plan",
-] as const;
-
-export type ResourceKind = (typeof RESOURCE_KINDS)[number];
-
-const resourceKinds: ReadonlySet<string> = new Set(RESOURCE_KINDS);
-
-export function isResourceKind(value: string): value is ResourceKind {
-  return resourceKinds.has(value);
-}
+export type ResourceKind =
+  | "character"
+  | "character_derivative"
+  | "voice_sample"
+  | "scene"
+  | "prop"
+  | "product"
+  | "storyboard"
+  | "video"
+  | "tts"
+  | "reference_video"
+  | "grid"
+  | "text_episode_script"
+  | "text_episode_plan"
+  | "text_script_plan";
 
 export type ImageEditResourceKind = Extract<
   ResourceKind,
@@ -34,7 +39,7 @@ export interface TasksRefreshScope {
 }
 
 export interface OptimisticHandle {
-  settle: (taskIds: string[], receipt?: "conflict") => void;
+  settle: (taskIds: string[]) => void;
   rollback: () => void;
 }
 
@@ -48,7 +53,7 @@ type Mark = {
   target: Target;
 } & (
   | { phase: "inflight" }
-  | { phase: "awaiting_server"; pendingIds: string[]; conflict: boolean }
+  | { phase: "awaiting_server"; pendingIds: string[] }
 );
 
 interface Lease {
@@ -64,15 +69,13 @@ interface TaskRows {
   activeTaskIds: Set<string>;
   activeTruncated: boolean;
   optimisticMarks: Map<number, Mark>;
-  /** 本次对账直接到达终态的提交，可能从未出现在活动表或最近页。 */
-  terminalSubmissions: string[];
   tracked: Map<string, Lease>;
 }
 
 function emptyRows(): TaskRows {
   return {
     progressById: new Map(), rowsById: new Map(), recentTaskIds: [], activeTaskIds: new Set(), activeTruncated: false,
-    optimisticMarks: new Map(), terminalSubmissions: [], tracked: new Map(),
+    optimisticMarks: new Map(), tracked: new Map(),
   };
 }
 
@@ -100,85 +103,6 @@ export function selectRecentTasks(s: TaskRows): TaskItem[] {
 
 export function selectActiveTasks(s: TaskRows): TaskItem[] {
   return Array.from(s.activeTaskIds, (id) => s.rowsById.get(id)!);
-}
-
-export function useActiveEpisodePlan(projectName: string): TaskItem | undefined {
-  return useTasksStore((s) => {
-    const plans = selectActiveTasks(s).filter((row) => row.project_name === projectName && row.task_type === "text_episode_plan");
-    return plans.find((row) => row.status === "running") ?? plans[0];
-  });
-}
-
-const ASSET_TASK_KINDS: ReadonlySet<string> = new Set([
-  "character",
-  "character_derivative",
-  "scene",
-  "prop",
-  "product",
-  "voice_sample",
-]);
-
-const CANONICAL_SCRIPT_PATTERN = /^episode_(\d+)\.json$/;
-
-function taskEpisodeNumber(task: TaskItem): number | null {
-  if (typeof task.episode === "number") return task.episode;
-  const episode = episodeNumberFromTaskResource(task.resource_id);
-  if (episode !== null) return episode;
-  const itemEp = parseItemIdEpisode(task.item_id ?? task.resource_id);
-  if (itemEp !== null) return itemEp;
-  if (task.script_file) {
-    const normalized = stripScriptsPrefix(task.script_file);
-    const fileMatch = CANONICAL_SCRIPT_PATTERN.exec(normalized);
-    if (fileMatch) return Number(fileMatch[1]);
-  }
-  return null;
-}
-
-function taskVisibilityPhase(status: TaskStatus): "active" | TaskStatus {
-  return isActiveStatus(status) ? "active" : status;
-}
-
-function assetMatchesReferenced(resourceId: string, referencedAssets: ReadonlySet<string>): boolean {
-  if (referencedAssets.has(resourceId)) return true;
-  const owner = resourceId.split("/", 1)[0];
-  return owner !== resourceId && referencedAssets.has(owner);
-}
-
-export function selectWorkflowEpisodeTaskSignal(
-  s: TaskRows,
-  projectName: string,
-  episode: number | null,
-  options?: {
-    referencedAssets?: ReadonlySet<string> | null;
-    scriptFile?: string | null;
-  },
-): string {
-  const seen = new Set<string>();
-  const parts: string[] = [];
-  const referencedAssets = options?.referencedAssets ?? null;
-  const targetScriptFile = options?.scriptFile ? stripScriptsPrefix(options.scriptFile) : null;
-  for (const task of [...selectRecentTasks(s), ...selectActiveTasks(s)]) {
-    if (task.project_name !== projectName || seen.has(task.task_id)) continue;
-    seen.add(task.task_id);
-    if (episode !== null) {
-      const kind = taskResourceKind(task);
-      if (kind !== "text_episode_plan") {
-        if (ASSET_TASK_KINDS.has(kind)) {
-          if (referencedAssets && !assetMatchesReferenced(task.resource_id, referencedAssets)) continue;
-        } else {
-          const taskEp = taskEpisodeNumber(task);
-          const matchesScript =
-            targetScriptFile !== null &&
-            task.script_file !== null &&
-            stripScriptsPrefix(task.script_file) === targetScriptFile;
-          if (!matchesScript && taskEp !== null && taskEp !== episode) continue;
-        }
-      }
-    }
-    parts.push(`${task.task_id}:${taskVisibilityPhase(task.status)}`);
-  }
-  parts.sort();
-  return parts.join("|");
 }
 
 function versionOrder(a: TaskItem, b: TaskItem): number {
@@ -215,11 +139,7 @@ function reconcile(s: TaskRows, landed: Set<string>, missing = new Set<string>()
     if (mark.phase === "inflight") continue;
     const pendingIds = mark.pendingIds.filter((id) => {
       const row = s.rowsById.get(id);
-      if (row && isTerminalStatus(row.status)) {
-        if (!mark.conflict && row.project_name === mark.projectName) s.terminalSubmissions.push(id);
-        return false;
-      }
-      return !landed.has(id) && !missing.has(id);
+      return !landed.has(id) && !missing.has(id) && !(row && isTerminalStatus(row.status));
     });
     if (!pendingIds.length) s.optimisticMarks.delete(key);
     else if (pendingIds.length !== mark.pendingIds.length) s.optimisticMarks.set(key, { ...mark, pendingIds });
@@ -231,7 +151,7 @@ function copyRows(s: TaskRows): TaskRows {
   return {
     progressById: new Map(s.progressById), rowsById: new Map(s.rowsById), activeTaskIds: new Set(s.activeTaskIds),
     recentTaskIds: s.recentTaskIds, activeTruncated: s.activeTruncated,
-    optimisticMarks: new Map(s.optimisticMarks), terminalSubmissions: [], tracked: new Map(s.tracked),
+    optimisticMarks: new Map(s.optimisticMarks), tracked: new Map(s.tracked),
   };
 }
 
@@ -245,6 +165,16 @@ function mergeRow(s: TaskRows, row: TaskItem) {
   s.rowsById.set(row.task_id, row);
   if (isTerminalStatus(row.status)) s.activeTaskIds.delete(row.task_id);
   return true;
+}
+
+function hasNewReferenceOutput(row: TaskItem, previous: TaskItem | undefined): boolean {
+  return (
+    (row.task_type === "reference_video" ||
+      row.task_type === "tts" ||
+      row.task_type === "text_episode_script") &&
+    row.status === "succeeded" &&
+    previous?.status !== "succeeded"
+  );
 }
 
 function acceptsProgress(s: TaskRows, progress: TaskProgress): boolean {
@@ -280,6 +210,7 @@ export const useTasksStore = create<TasksState>((set, get) => {
   let generation = 0;
   let revision = 0;
   let markSeq = 0;
+  let connectedOnce = false;
   let writeRevisions = new Map<string, number>();
   let snapshotEvents: Map<string, TaskProgress> | null = null;
   let flight: Promise<void> | null = null;
@@ -289,14 +220,18 @@ export const useTasksStore = create<TasksState>((set, get) => {
   function applyRows(items: TaskItem[], missing = new Set<string>()) {
     const next = copyRows(get());
     const landed = new Set<string>();
+    let invalidateReferenceUnits = false;
     for (const row of items) {
+      const previous = next.rowsById.get(row.task_id);
       if (!mergeRow(next, row)) continue;
       if (isActiveStatus(row.status)) next.activeTaskIds.add(row.task_id);
       writeRevisions.set(row.task_id, ++revision);
       landed.add(row.task_id);
+      invalidateReferenceUnits ||= hasNewReferenceOutput(row, previous);
     }
     for (const id of missing) next.activeTaskIds.delete(id);
     set(reconcile(next, landed, missing));
+    if (invalidateReferenceUnits) useAppStore.getState().invalidateReferenceVideoUnits();
   }
 
   async function lookupPending(projectName: string | null, seenRows: TaskItem[], epoch: number) {
@@ -372,7 +307,12 @@ export const useTasksStore = create<TasksState>((set, get) => {
       for (const progress of events.values()) {
         if (acceptsProgress(next, progress)) next.progressById.set(progress.task_id, progress);
       }
+      const invalidate = connectedOnce && selectRecentTasks(next).some((row) =>
+        hasNewReferenceOutput(row, prev.rowsById.get(row.task_id)),
+      );
+      connectedOnce = true;
       set({ ...next, stats: stats.stats, connected: true });
+      if (invalidate) useAppStore.getState().invalidateReferenceVideoUnits();
       observedActive = active.items;
     } catch {
       controller.abort();
@@ -401,10 +341,10 @@ export const useTasksStore = create<TasksState>((set, get) => {
     const key = ++markSeq;
     const mark: Mark = { projectName, taskType, target, phase: "inflight" };
     set({ optimisticMarks: new Map(get().optimisticMarks).set(key, mark) });
-    function settle(ids: string[], receipt?: "conflict") {
+    function settle(ids: string[]) {
       if (get().optimisticMarks.get(key) !== mark) return;
       const next = copyRows(get());
-      next.optimisticMarks.set(key, { ...mark, phase: "awaiting_server", pendingIds: [...new Set(ids)], conflict: receipt === "conflict" });
+      next.optimisticMarks.set(key, { ...mark, phase: "awaiting_server", pendingIds: [...new Set(ids)] });
       const landed = next.activeTruncated ? new Set<string>() : next.activeTaskIds;
       for (const id of ids) if (landed.has(id)) writeRevisions.set(id, ++revision);
       set(reconcile(next, landed));
@@ -418,6 +358,7 @@ export const useTasksStore = create<TasksState>((set, get) => {
       if (scope && get().refreshScope?.projectName === scope.projectName) return;
       generation++;
       snapshotEvents = null;
+      connectedOnce = false;
       waiters.forEach((resolve) => resolve());
       waiters = [];
       flight = null;
@@ -496,7 +437,7 @@ export function isOccupyingStatus(status: TaskStatus): boolean {
   return status === "queued" || status === "running";
 }
 
-const SCRIPT_PLAN_TASK_TYPES: ReadonlySet<string> = new Set([
+export const SCRIPT_PLAN_TASK_TYPES: ReadonlySet<string> = new Set([
   "text_drama_script_plan",
   "text_narration_script_plan",
   "text_reference_script_plan",
@@ -505,12 +446,12 @@ const SCRIPT_PLAN_TASK_TYPES: ReadonlySet<string> = new Set([
 export function taskResourceKind(task: TaskItem): ResourceKind | "" {
   if (task.task_type === "image_edit") {
     const kind = task.resource_type ?? task.payload.resource_type;
-    return typeof kind === "string" && isResourceKind(kind) ? kind : "";
+    return typeof kind === "string" ? kind as ResourceKind : "";
   }
   if (SCRIPT_PLAN_TASK_TYPES.has(task.task_type)) {
     return "text_script_plan";
   }
-  return isResourceKind(task.task_type) ? task.task_type : "";
+  return task.task_type as ResourceKind;
 }
 
 export function selectLatestTaskByResource(

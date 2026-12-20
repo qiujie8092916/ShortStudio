@@ -7,8 +7,8 @@ ConfigService 的用户配置）+ SlotTable（运行时占用台账）。
 受支持的部署只启动一个 uvicorn 进程；server lifespan 在该进程内创建唯一的
 GenerationWorker，二者生命周期一致，孤儿任务只来自进程重启。lease 能在进程短暂重叠时防止
 重复认领，并为跨进程接管提供防御，但不让多 uvicorn worker 成为受支持部署；若支持多进程，
-须重审孤儿判定（见 ADR 0011）。取消只对排队中的任务开放，worker 不接收取消信号，
-执行中的任务总是跑到终态（见 ADR 0011）。
+须重审孤儿判定（见 ``docs/adr/0007``）。取消只对排队中的任务开放，worker 不接收取消信号，
+执行中的任务总是跑到终态（见 ``docs/adr/0006``）。
 
 任务执行器与续跑执行器由应用装配处注入；重启自愈与续跑分别在 ``restart_recovery`` 与
 ``video_resume``，由 worker 持有。
@@ -48,7 +48,6 @@ from lib.generation.generation_queue import (
     DispatchProviderChanged,
     GenerationQueue,
     get_generation_queue,
-    load_queued_task_project,
     resolve_video_execution_for_queued_task,
 )
 from lib.generation.generation_result import QueuedGenerationError
@@ -144,6 +143,8 @@ class CapacityTable:
         - provider 已知 + lane 不在表 → 0（不支持）
         - provider 整个未知 → ``_defaults[media_type]``（纯查询，不写回表）
         """
+        if provider_id == "local-shorts":
+            return int(media_type == "video")
         if media_type == RENDER_MEDIA_TYPE:
             return RENDER_LANE_CONCURRENCY if provider_id == RENDER_PROVIDER_ID else 0
         lanes = self._limits.get(provider_id)
@@ -297,7 +298,7 @@ class SlotTable:
     不写 DB、不解析 provider、不决定孤儿策略、不碰状态机守卫。
 
     ``capacity`` 的 ``0`` 只有一个含义——该 lane 不受支持，是内部哨兵值。用户契约面的
-    并发上限是「≥1 的整数或留空」，``0`` 不可由用户输入抵达。
+    并发上限是「≥1 的整数或留空」，``0`` 不可由用户输入抵达（见 ``docs/adr/0042``）。
 
     **空 bucket 不残留（by design）**：``release`` / ``drain_finished`` 移除最后一个
     占用时一并删掉该 ``(provider,media)`` bucket，保证 ``occupied_providers`` 永不
@@ -387,8 +388,11 @@ async def _extract_provider(task: dict[str, Any]) -> str:
     图片、音频、视频任务只在排队记录缺失（或记录的 provider 已不支持该媒体类型）时调用一次，
     结果写回记录；本地渲染使用固定槽位。
 
-    与入队共用镜头模型投影。认领时尚未装配参考图，图片任务暂按 t2i 槽估算，
-    必然带图的 ``I2I_ONLY_TASK_TYPES`` 按 i2i 槽解析。两种视频生成模式都忽略 enqueue payload 中的旧身份，分镜视频定桶经
+    这是解析链的薄投影：按 media lane（``media_type``）派发到 ``resolve_video_backend`` /
+    ``resolve_image_backend``，取 ``.provider_id``。image 任务按 ``generation_type="t2i"`` 取一个
+    **代表性** provider——worker 认领时拿不到真实任务类型（见 ``docs/adr/0001``），这点近似不影响
+    生成正确性（执行层会独立精确再解析一次）；``I2I_ONLY_TASK_TYPES``（图片编辑与衍生资产图）是
+    唯一例外（必然 i2i、入队即知），按 i2i 槽精确解析。两种视频生成模式都忽略 enqueue payload 中的旧身份，分镜视频定桶经
     ``video_bucket_for_queued_task`` 与入队派生共用；reference_video 则重读最新
     project/script/unit，以实际可用资产调用公共 request projection。
     这份 provider 投影只服务槽位归属与限流路由，不是执行身份；executor 在开始时按最新状态
@@ -398,6 +402,8 @@ async def _extract_provider(task: dict[str, Any]) -> str:
     project_name = task.get("project_name")
     raw_payload = task.get("payload")
     payload = raw_payload if isinstance(raw_payload, dict) else {}
+    if task.get("task_type") == "reference_video" and payload.get("short_render"):
+        return "local-shorts"
     if task.get("task_type") == "reference_video" and isinstance(task.get("script_file"), str):
         payload = {**payload, "script_file": task["script_file"]}
     is_video = task.get("media_type") == "video" or task.get("task_type") in ("video", "reference_video")
@@ -408,15 +414,7 @@ async def _extract_provider(task: dict[str, Any]) -> str:
     try:
         project: dict | None = None
         if project_name:
-            project = await asyncio.to_thread(
-                load_queued_task_project,
-                get_project_manager(),
-                project_name,
-                task_type=task.get("task_type", ""),
-                script_file=task.get("script_file") or payload.get("script_file"),
-                resource_id=task.get("resource_id"),
-                payload=payload,
-            )
+            project = await asyncio.to_thread(get_project_manager().load_project, project_name)
 
         resolver = ConfigResolver(async_session_factory)
         if is_video:

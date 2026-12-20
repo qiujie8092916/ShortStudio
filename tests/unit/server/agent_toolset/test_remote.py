@@ -7,7 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from lib.project.project_manager import ProjectManager
-from server.agent_toolset.declaration import READ_CHECK, ToolDeclaration, ToolRisk
+from server.agent_toolset.declaration import READ_CHECK, ToolDeclaration
 from server.agent_toolset.remote import remote_tool, resolve_project_scope
 from server.services.runtime import CallerContext, ProjectScope, Services, ToolOutcome, ToolProblem, ToolRequest
 
@@ -47,7 +47,6 @@ async def test_remote_tool_relativizes_problem_paths_and_leaves_success_intact(t
 
     decl = ToolDeclaration(
         name="probe_tool",
-        risk=ToolRisk.READ_ONLY,
         description="probe",
         request_model=_EmptyArgs,
         migration=READ_CHECK,
@@ -58,7 +57,7 @@ async def test_remote_tool_relativizes_problem_paths_and_leaves_success_intact(t
     tool = remote_tool(
         decl,
         projects=projects,
-        services=Services(projects=projects, capabilities=object()),
+        services=Services(projects=projects, workflow_planner=object(), capabilities=object()),
         caller=lambda: CallerContext(user_id="default", source="mcp"),
     )
 

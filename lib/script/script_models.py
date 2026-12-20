@@ -1,27 +1,186 @@
-"""正式脚本的数据模型与时长计算。"""
+"""
+script_models.py - 剧本数据模型
 
+使用 Pydantic 定义剧本的数据结构，用于：
+1. Gemini API 的 response_schema（Structured Outputs）
+2. 输出验证
+"""
+
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, create_model, model_validator
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
+
+from lib.script.script_skeleton import resolve_declared_kind
 
 _STRICT_CONFIG = ConfigDict(extra="forbid")
 
 
+ShotType = Literal[
+    "Extreme Close-up",
+    "Close-up",
+    "Medium Close-up",
+    "Medium Shot",
+    "Medium Long Shot",
+    "Long Shot",
+    "Extreme Long Shot",
+    "Over-the-shoulder",
+    "Point-of-view",
+]
+
+CameraMotion = Literal[
+    "Static",
+    "Pan Left",
+    "Pan Right",
+    "Tilt Up",
+    "Tilt Down",
+    "Zoom In",
+    "Zoom Out",
+    "Push In",
+    "Pull Out",
+    "Truck Left",
+    "Truck Right",
+    "Pedestal Up",
+    "Pedestal Down",
+    "Orbit",
+    "Tracking Shot",
+    "Shake",
+]
+
+logger = logging.getLogger(__name__)
+
+
+def _canon_enum_key(value: str) -> str:
+    """枚举漂移归一键：下划线/连字符折叠为空格、多空格合一、casefold。"""
+    return " ".join(value.replace("_", " ").replace("-", " ").split()).casefold()
+
+
+_DEFAULT_SHOT_TYPE: ShotType = "Medium Shot"
+_DEFAULT_CAMERA_MOTION: CameraMotion = "Static"
+
+_SHOT_TYPE_BY_KEY: dict[str, str] = {_canon_enum_key(v): v for v in get_args(ShotType)}
+_CAMERA_MOTION_BY_KEY: dict[str, str] = {_canon_enum_key(v): v for v in get_args(CameraMotion)}
+
+
+def _normalize_shot_type(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    hit = _SHOT_TYPE_BY_KEY.get(_canon_enum_key(value))
+    if hit is not None:
+        return hit
+    logger.warning("shot_type 枚举漂移无法归一，降级为 %s: %r", _DEFAULT_SHOT_TYPE, value)
+    return _DEFAULT_SHOT_TYPE
+
+
+def _normalize_camera_motion(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    hit = _CAMERA_MOTION_BY_KEY.get(_canon_enum_key(value))
+    if hit is not None:
+        return hit
+    logger.warning("camera_motion 枚举漂移无法归一，降级为 %s: %r", _DEFAULT_CAMERA_MOTION, value)
+    return _DEFAULT_CAMERA_MOTION
+
+
+def _none_to_empty_list(value: object) -> object:
+    """漂移容错：非约束解码通道可能把可选列表字段写成 null 而非省略。"""
+    return [] if value is None else value
+
+
+class Dialogue(BaseModel):
+    """对话条目"""
+
+    model_config = _STRICT_CONFIG
+
+    speaker: str = Field(description="说话人名称")
+    line: str = Field(description="对话内容")
+
+
+class Composition(BaseModel):
+    """构图信息"""
+
+    model_config = _STRICT_CONFIG
+
+    shot_type: Annotated[ShotType, BeforeValidator(_normalize_shot_type)] = Field(description="镜头类型")
+    lighting: str = Field(description="光线描述")
+    ambiance: str = Field(description="整体氛围")
+
+
+class ImagePrompt(BaseModel):
+    """分镜图生成 Prompt"""
+
+    model_config = _STRICT_CONFIG
+
+    scene: str = Field(description="画面静态描述；动态内容由 video_prompt.action 承载")
+    composition: Composition = Field(description="构图信息")
+
+
+class _VideoPromptCore(BaseModel):
+    """video_prompt 的画面层公共字段（动作 / 运镜 / 环境音）；dialogue 由具体变体决定是否携带。"""
+
+    model_config = _STRICT_CONFIG
+
+    action: str = Field(description="该分镜时长内的动作描述；镜头运动由 camera_motion 承载")
+    camera_motion: Annotated[CameraMotion, BeforeValidator(_normalize_camera_motion)] = Field(description="镜头运动")
+    ambiance_audio: str = Field(description="环境音效（画内音）")
+
+
+class VideoPrompt(_VideoPromptCore):
+    """narration / ad 视频生成 Prompt：含角色对话 dialogue。
+
+    narration 片段落盘仍按本模型读入，存量带台词的片段由发声准入判为混合；提示词编写的
+    视觉层改用不产台词的 ``NarrationVideoPrompt``。
+
+    drama 的有序发声由 ``DramaScene.utterances`` 承载，video_prompt 使用无-dialogue 的
+    ``DramaVideoPrompt``（见 ADR 0089）。
+    """
+
+    dialogue: Annotated[list[Dialogue], BeforeValidator(_none_to_empty_list)] = Field(
+        default_factory=list, description="对话列表，仅当原文有引号对话时填写"
+    )
+
+
+def _require_no_dialogue(value: list[Dialogue]) -> list[Dialogue]:
+    if value:
+        raise PydanticCustomError(
+            "narration_dialogue_forbidden", "Value error, 旁白/解说片段不写台词：角色说的话由旁白在正文里转述"
+        )
+    return value
+
+
+class NarrationVideoPrompt(_VideoPromptCore):
+    """旁白/解说提示词编写的视频提示词：``dialogue`` 不进 response_schema，恒为空。
+
+    片段正文必填且就是画外音，再带台词即为混合发声（ADR 0089），所以模型不能写台词。
+    漂移通道写出的 ``null`` 或 ``[]`` 归一为空；非空 dialogue 校验即拒。落盘形状与
+    ``VideoPrompt`` 一致（``dialogue: []``）。
+    """
+
+    dialogue: SkipJsonSchema[
+        Annotated[list[Dialogue], BeforeValidator(_none_to_empty_list), AfterValidator(_require_no_dialogue)]
+    ] = Field(default_factory=list, description="恒为空：旁白/解说片段不写台词")
+
+
+class DramaVideoPrompt(_VideoPromptCore):
+    """drama 视频生成 Prompt：无 dialogue，口播由分镜级 ``DramaScene.utterances`` 统一承载。
+
+    ``extra="forbid"`` 下任何残留的 ``dialogue`` 键会被 ``DramaScene`` 读时迁移先行剥离。
+    """
+
+
 def _require_non_blank_prompt(value: str) -> str:
-    """提示词不得为空白：空串等价于「没有提示词」，渲染层同样以 ValueError 拒绝。"""
+    """文本形态提示词不得为空白：空串等价于「没有提示词」，渲染层同样以 ValueError 拒绝。"""
     if not value.strip():
         raise ValueError("prompt text must not be empty")
     return value
 
 
-PromptText = Annotated[str, AfterValidator(_require_non_blank_prompt)]
-
-ShotModel = Annotated[str, Field(pattern=r"^[^/\s]+/[^\s]+$")]
+PromptText = SkipJsonSchema[Annotated[str, AfterValidator(_require_non_blank_prompt)]]
 
 PendingPrompt = SkipJsonSchema[None]
 
@@ -63,58 +222,6 @@ def get_generated_assets(item: dict) -> dict:
     return assets if isinstance(assets, dict) else {}
 
 
-UtteranceKind = Literal["dialogue", "voiceover"]
-
-
-class Utterance(BaseModel):
-    """分镜级有序发声条目：插入顺序即幕内时序（台词与画外音的先后）。
-
-    判别式联合 ``{kind, speaker, text}``，``kind`` 决定下游路由与 ``kind ⇄ speaker`` 约束：
-    - ``dialogue``：角色发声（对白、内心独白、角色画外解说），必带非空 ``speaker``，
-      进视频 YAML 交供应商出口型音轨；
-    - ``voiceover``：无说话人的旁白解说，``speaker`` 必为 ``None``，不作视频提示词（留给字幕 / TTS）。
-
-    取显式 ``kind`` 而非「speaker 有无隐式判别」：与 ``ReferenceResource.type`` 既有判别式风格一致、
-    LLM 结构化输出更稳（见 ADR 0008）。
-    """
-
-    model_config = _STRICT_CONFIG
-
-    kind: UtteranceKind = Field(description="发声类型：dialogue=带角色归属的角色发声、voiceover=无角色归属的叙述旁白")
-    speaker: str | None = Field(default=None, description="说话角色名；dialogue 必填非空、voiceover 必须为 null")
-    text: str = Field(description="发声内容原文，逐字保留")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_speaker(cls, data: object) -> object:
-        if isinstance(data, dict):
-            speaker = data.get("speaker")
-            if isinstance(speaker, str) and not speaker.strip():
-                data = {**data, "speaker": None}
-        return data
-
-    @model_validator(mode="after")
-    def _check_kind_speaker(self) -> Utterance:
-        if self.kind == "dialogue":
-            if not self.speaker:
-                raise PydanticCustomError(
-                    "dialogue_speaker_required", "Value error, dialogue utterance 必须带非空 speaker"
-                )
-        elif self.speaker is not None:
-            raise PydanticCustomError("voiceover_speaker_forbidden", "Value error, voiceover utterance 不得带 speaker")
-        return self
-
-
-class CharacterLine(BaseModel):
-    """旁白与广告的画外音已有专用字段，列表只允许角色台词。"""
-
-    model_config = _STRICT_CONFIG
-
-    kind: Literal["dialogue"]
-    speaker: str = Field(pattern=r"\S")
-    text: str
-
-
 class NarrationSegment(BaseModel):
     """旁白/解说的分镜
 
@@ -136,17 +243,14 @@ class NarrationSegment(BaseModel):
         return data
 
     segment_id: str = Field(description="分镜 ID，格式 E{集}S{序号} 或 E{集}S{序号}_{子序号}")
-    duration_seconds: int | None = Field(default=None, strict=True, gt=0, description="按语速和动作估算的秒数，可暂缺")
+    duration_seconds: int = Field(ge=1, le=60, description="分镜时长（秒）")
     segment_break: bool = Field(default=False, description="是否为场景切换点")
-    utterances: list[CharacterLine] = Field(default_factory=list, description="按顺序出现的角色台词")
     novel_text: str = Field(description="小说原文（必须原样保留，用于后期配音）")
     characters_in_segment: list[str] = Field(description="出场角色名称列表")
     scenes: list[str] = Field(default_factory=list, description="出场场景名称列表")
     props: list[str] = Field(default_factory=list, description="出场道具名称列表")
-    image_model: SkipJsonSchema[ShotModel | None] = None
-    video_model: SkipJsonSchema[ShotModel | None] = None
-    image_prompt: PromptText | PendingPrompt = Field(default=None, description="分镜图生成提示词")
-    video_prompt: PromptText | PendingPrompt = Field(default=None, description="视频生成提示词")
+    image_prompt: ImagePrompt | PromptText | PendingPrompt = Field(default=None, description="分镜图生成提示词")
+    video_prompt: VideoPrompt | PromptText | PendingPrompt = Field(default=None, description="视频生成提示词")
     note: SkipJsonSchema[str | None] = Field(default=None, description="用户备注（不参与生成）")
     end_frame_image: SkipJsonSchema[str | None] = Field(default=None, description="尾帧快照路径（项目内相对路径）")
     generated_assets: SkipJsonSchema[GeneratedAssets] = Field(
@@ -181,7 +285,8 @@ class NarrationEpisodeScript(BaseModel):
     (``_add_metadata`` / ``_write_script_unlocked``)而非 schema 内字段,顶层 forbid
     会让现有写盘流程崩;``generation_mode`` 不在其列——生成模式的真相源是 project.json,剧本
     不留戳,生成写盘前由 ``ScriptGenerator._add_metadata`` 剥离,存量在制品里的残留字段按
-    未知字段忽略。typo 防护靠子模型(NarrationSegment 等)的 ``extra="forbid"`` 在嵌套字段路径上挡。
+    未知字段忽略。typo 防护靠子模型(VideoPrompt / ImagePrompt /
+    NarrationSegment 等)的 ``extra="forbid"`` 在嵌套字段路径上挡。
     """
 
     title: str = Field(description="剧集标题")
@@ -190,6 +295,155 @@ class NarrationEpisodeScript(BaseModel):
     hook: SkipJsonSchema[str | None] = Field(default=None, description="集尾钩子（来自分集账本）")
     next_episode_teaser: SkipJsonSchema[str | None] = Field(default=None, description="下集预告语（来自分集账本）")
     segments: list[NarrationSegment] = Field(description="分镜列表")
+
+
+NewAssetType = Literal["character", "scene", "prop"]
+NEW_ASSETS_FIELD = "new_assets"
+NewAssetDecision = Literal["register", "merge", "derivative", "skip"]
+
+
+class PlanNewAsset(BaseModel):
+    """脚本规划带出的一项本集新增资产与它的处理决定（见 ``docs/adr/0092``）。
+
+    规划条目里的引用一律写 ``name``，确认时按决定改写：``register`` 登记为新资产，``merge`` 归到
+    ``target``（已登记的同类资产或本集另一项新增资产）并把 ``name`` 记为别名，``derivative`` 登记为
+    ``target`` 角色的衍生，``skip`` 不登记、只用文字描述。处理决定由 :mod:`lib.script.plan_new_assets` 解析。
+    """
+
+    model_config = _STRICT_CONFIG
+
+    type: NewAssetType = Field(description="资产类型：character / scene / prop")
+    name: str = Field(min_length=1, description="本集规划的引用里写的称呼，不含「/」")
+    decision: NewAssetDecision = Field(
+        description="处理决定：register 登记为新资产 / merge 归到已有资产 / derivative 登记为角色衍生 / skip 不登记"
+    )
+    reason: str = Field(description="一句话依据")
+    description: str = Field(default="", description="register：视觉外观描述；derivative：相对本体的外观变化；其余留空")
+    aliases: list[str] = Field(default_factory=list, description="register：原文中的其他称呼；其余留空")
+    target: str = Field(default="", description="merge：归入的同类资产名；derivative：本体角色名；其余留空")
+    asset_name: str = Field(default="", description="register：登记名；derivative：衍生名；留空即取 name")
+
+
+class _NarrationPlanSegmentFields(BaseModel):
+    """旁白/解说 script_plan（分镜拆分）产出的结构化分镜：内容层。
+
+    只承载脚本规划确定的内容字段。服务端另行分配 segment_id，提示词编写按该 ID 合并视觉层。
+    characters_in_segment / scenes / props 由 script_plan 登记（内容层是资产引用的单一真相源）：
+    prompt_authoring 视觉层 schema 不含资产字段、只读消费、不补登记不改写，故三者必填——无资产须显式写 []，
+    缺字段即 fail-loud，杜绝把漏登记静默吞成空数组。合并后落到同一 NarrationSegment。
+    """
+
+    model_config = _STRICT_CONFIG
+
+    novel_text: str = Field(min_length=1, description="小说原文（逐字保留，用于配音与透传）")
+    duration_seconds: int = Field(ge=1, le=60, description="分镜时长（秒）")
+    segment_break: bool = Field(default=False, description="是否为场景切换点")
+    characters_in_segment: list[str] = Field(description="出场角色名称列表；无则显式写 []")
+    scenes: list[str] = Field(description="出场场景名称列表；无则显式写 []")
+    props: list[str] = Field(description="出场道具名称列表；无则显式写 []")
+
+
+NARRATION_PLAN_SEGMENT_ID_PATTERN = r"^E[1-9]\d*S\d{2,}$"
+
+
+class NarrationScriptPlanSegment(_NarrationPlanSegmentFields):
+    segment_id: str = Field(pattern=NARRATION_PLAN_SEGMENT_ID_PATTERN, description="分镜 ID，格式 E{集}S##")
+
+
+class _NarrationModelOutputSegment(_NarrationPlanSegmentFields):
+    @model_validator(mode="before")
+    @classmethod
+    def discard_model_id(cls, value: Any) -> Any:
+        return _without_fields(value, "segment_id")
+
+
+def _without_fields(value: Any, *excluded: str) -> Any:
+    if isinstance(value, dict):
+        return {key: field for key, field in value.items() if key not in excluded}
+    return value
+
+
+class NarrationScriptPlanDraft(BaseModel):
+    """旁白/解说 script_plan 结构化中间态（``drafts/episode_N/script_plan_segments.json`` 的 schema）。
+
+    顶层容忍存量附加字段（如 ``episode``），并允许暂存空分镜列表。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    segments: list[NarrationScriptPlanSegment] = Field(description="分镜列表")
+    new_assets: list[PlanNewAsset] = Field(
+        default_factory=list, description="本集规划引用的、尚未登记的角色 / 场景 / 道具及其处理决定"
+    )
+
+
+class NarrationVisualSegment(BaseModel):
+    """prompt_authoring（generate-script）按 segment_id 产出的视觉层。
+
+    LLM 只产视觉字段（image_prompt / video_prompt）+ 对齐锚 segment_id；novel_text、时长、
+    segment_break、characters_in_segment / scenes / props 等非视觉字段由 script_plan 已定、经后端
+    按 segment_id 合并——不进 LLM 输出，从工程上杜绝其经 Structured Outputs 漂移。
+    ``extra="forbid"`` 兜底：非结构化输出后端若混入 novel_text 等字段，校验即拒、不静默覆盖。
+    """
+
+    model_config = _STRICT_CONFIG
+
+    segment_id: str = Field(min_length=1, description="对齐锚：必须取自 script_plan 分镜表，逐一对应、不增不减")
+    image_prompt: ImagePrompt = Field(description="分镜图生成提示词")
+    video_prompt: NarrationVideoPrompt = Field(description="视频生成提示词（不含台词）")
+
+
+class NarrationVisualEpisodeScript(BaseModel):
+    """prompt_authoring 视觉层的 LLM ``response_schema``：剧集标题 + 各分镜视觉层。
+
+    顶层不走 ``extra="forbid"``（与 NarrationEpisodeScript 同口径）；逐分镜视觉层由
+    NarrationVisualSegment 的 ``extra="forbid"`` 在嵌套路径上挡 typo / 漂移。
+    """
+
+    title: str = Field(description="剧集标题")
+    segments: list[NarrationVisualSegment] = Field(description="各分镜的视觉层，按 segment_id 一一对齐 script_plan")
+
+
+UtteranceKind = Literal["dialogue", "voiceover"]
+
+
+class Utterance(BaseModel):
+    """drama 分镜级有序发声条目：插入顺序即幕内时序（台词与画外音的先后）。
+
+    判别式联合 ``{kind, speaker, text}``，``kind`` 决定下游路由与 ``kind ⇄ speaker`` 约束：
+    - ``dialogue``：角色发声（对白、内心独白、角色画外解说），必带非空 ``speaker``，
+      进视频 YAML 交供应商出口型音轨；
+    - ``voiceover``：无说话人的旁白解说，``speaker`` 必为 ``None``，不作视频提示词（留给字幕 / TTS）。
+
+    取显式 ``kind`` 而非「speaker 有无隐式判别」：与 ``ReferenceResource.type`` 既有判别式风格一致、
+    LLM 结构化输出更稳（见 ADR 0089）。
+    """
+
+    model_config = _STRICT_CONFIG
+
+    kind: UtteranceKind = Field(description="发声类型：dialogue=带角色归属的角色发声、voiceover=无角色归属的叙述旁白")
+    speaker: str | None = Field(default=None, description="说话角色名；dialogue 必填非空、voiceover 必须为 null")
+    text: str = Field(description="发声内容原文，逐字保留")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_speaker(cls, data: object) -> object:
+        if isinstance(data, dict):
+            speaker = data.get("speaker")
+            if isinstance(speaker, str) and not speaker.strip():
+                data = {**data, "speaker": None}
+        return data
+
+    @model_validator(mode="after")
+    def _check_kind_speaker(self) -> Utterance:
+        if self.kind == "dialogue":
+            if not self.speaker:
+                raise PydanticCustomError(
+                    "dialogue_speaker_required", "Value error, dialogue utterance 必须带非空 speaker"
+                )
+        elif self.speaker is not None:
+            raise PydanticCustomError("voiceover_speaker_forbidden", "Value error, voiceover utterance 不得带 speaker")
+        return self
 
 
 class DramaScene(BaseModel):
@@ -201,21 +455,68 @@ class DramaScene(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _strip_legacy_fields(cls, data: object) -> object:
-        if isinstance(data, dict):
-            return {k: v for k, v in data.items() if k not in cls.LEGACY_DROPPED_FIELDS}
+    def _migrate_legacy(cls, data: object) -> object:
+        """读时迁移：剥离已废弃字段，并把旧口播双字段（``video_prompt.dialogue`` + ``voiceover``）
+        合成为有序 ``utterances``。
+
+        判据「无 utterances 键」= 存量数据：合成时 dialogue 段在前、voiceover 段在后（旧数据无交错
+        信息，确定性 best-effort、不假装还原），并剥离 ``voiceover`` 与 ``video_prompt.dialogue`` 使
+        ``DramaVideoPrompt`` 的 ``extra="forbid"`` 不报错。缺说话人的旧台词归为无说话人 voiceover
+        （保内容、不编造 speaker）。新数据（``utterances`` 已在）走快路径、不改写。不就地改调用方 dict。
+        """
+        if not isinstance(data, dict):
+            return data
+        legacy_present = any(k in data for k in cls.LEGACY_DROPPED_FIELDS)
+        needs_spoken_migration = "utterances" not in data
+        if not legacy_present and not needs_spoken_migration:
+            return data
+        data = dict(data)
+        for k in cls.LEGACY_DROPPED_FIELDS:
+            data.pop(k, None)
+        if needs_spoken_migration:
+            data["utterances"] = cls._synthesize_utterances(data)
+            data.pop("voiceover", None)
+            video_prompt = data.get("video_prompt")
+            if isinstance(video_prompt, dict) and "dialogue" in video_prompt:
+                data["video_prompt"] = {k: v for k, v in video_prompt.items() if k != "dialogue"}
         return data
 
+    @staticmethod
+    def _synthesize_utterances(scene: dict[str, object]) -> list[dict[str, object]]:
+        """从旧 ``video_prompt.dialogue`` + 场景 ``voiceover`` 合成有序 utterances（dialogue 段在前）。"""
+        utterances: list[dict[str, object]] = []
+        video_prompt = scene.get("video_prompt")
+        if isinstance(video_prompt, dict):
+            dialogue = video_prompt.get("dialogue")
+            if isinstance(dialogue, list):
+                for entry in dialogue:
+                    if not isinstance(entry, dict):
+                        continue
+                    text = str(entry.get("line") or "").strip()
+                    if not text:
+                        continue
+                    speaker = str(entry.get("speaker") or "").strip()
+                    if speaker:
+                        utterances.append({"kind": "dialogue", "speaker": speaker, "text": text})
+                    else:
+                        utterances.append({"kind": "voiceover", "speaker": None, "text": text})
+        voiceover = scene.get("voiceover")
+        if isinstance(voiceover, list):
+            utterances.extend(
+                {"kind": "voiceover", "speaker": None, "text": line.strip()}
+                for line in voiceover
+                if isinstance(line, str) and line.strip()
+            )
+        return utterances
+
     scene_id: str = Field(min_length=1, description="分镜 ID，格式 E{集}S{序号} 或 E{集}S{序号}_{子序号}")
-    duration_seconds: int | None = Field(default=None, strict=True, gt=0, description="按语速和动作估算的秒数，可暂缺")
+    duration_seconds: int = Field(default=8, ge=1, le=60, description="分镜时长（秒）")
     segment_break: bool = Field(default=False, description="是否为场景切换点")
     characters_in_scene: list[str] = Field(description="出场角色名称列表")
     scenes: list[str] = Field(default_factory=list, description="出场场景名称列表")
     props: list[str] = Field(default_factory=list, description="出场道具名称列表")
-    image_model: SkipJsonSchema[ShotModel | None] = None
-    video_model: SkipJsonSchema[ShotModel | None] = None
-    image_prompt: PromptText | PendingPrompt = Field(default=None, description="分镜图生成提示词")
-    video_prompt: PromptText | PendingPrompt = Field(default=None, description="视频生成提示词")
+    image_prompt: ImagePrompt | PromptText | PendingPrompt = Field(default=None, description="分镜图生成提示词")
+    video_prompt: DramaVideoPrompt | PromptText | PendingPrompt = Field(default=None, description="视频生成提示词")
     utterances: list[Utterance] = Field(
         default_factory=list,
         description="分镜级有序发声序列：角色台词（dialogue）与画外音（voiceover）按时序排列",
@@ -246,6 +547,87 @@ class DramaEpisodeScript(BaseModel):
     scenes: list[DramaScene] = Field(description="分镜列表")
 
 
+class _DramaPlanSceneFields(BaseModel):
+    """script_plan（normalize）产出的分镜内容层：除视觉层（image_prompt / video_prompt）外的全部字段。
+
+    作为 prompt_authoring 视觉生成、以及后续 web 审阅 / 编辑的结构化中间态契约（落盘于
+    ``drafts/episode_N/script_plan_normalized_script.json``，外层为 ``DramaNormalizedScript``）。
+    三个文本字段职责严格区分、不可混填：
+
+    - ``scene_description``：**视觉改编自由文本**——只承载画面可见内容（角色动作、神态、环境、光影），
+      供 prompt_authoring 生成 image_prompt / video_prompt 作画面基底；**不内嵌任何口播**，允许相对原文创作改编
+      （丢失 / 漂移可容忍，非保真字段）。
+    - ``utterances``：**逐字口播**——分镜内"说出来的话"的有序序列（台词 dialogue 带 speaker、画外音
+      voiceover 无 speaker），下游字幕 / TTS 的单一真相源，prompt_authoring 透传不改、不重识别。
+    - ``source_text``：**逐字原文追溯锚**——本分镜所源自的原文片段摘录，供人工对照、失真定位、单分镜
+      重生成；不被朗读、不出音，与 utterances 分属两事（utterances 是发声、source_text 是溯源）。
+    """
+
+    model_config = _STRICT_CONFIG
+
+    duration_seconds: int = Field(default=8, ge=1, le=60, description="分镜时长（秒）")
+    segment_break: bool = Field(default=False, description="是否为场景切换点")
+    characters_in_scene: list[str] = Field(description="出场角色名称列表")
+    scenes: list[str] = Field(default_factory=list, description="出场场景名称列表")
+    props: list[str] = Field(default_factory=list, description="出场道具名称列表")
+    scene_description: str = Field(
+        description="分镜视觉改编描述（自由文本，仅承载视觉内容，供 prompt_authoring 生成视觉层）"
+    )
+    utterances: list[Utterance] = Field(
+        default_factory=list,
+        description="分镜级有序发声序列：角色台词（dialogue）与画外音（voiceover）按时序排列，逐字保留",
+    )
+    source_text: str = Field(default="", description="逐字原文摘录（追溯锚，不朗读、不出音，best-effort）")
+
+
+class DramaSceneContent(_DramaPlanSceneFields):
+    scene_id: str = Field(min_length=1, description="分镜 ID，格式 E{集}S{序号} 或 E{集}S{序号}_{子序号}")
+    needs_replan: SkipJsonSchema[bool] = Field(default=False, description="该分镜需要人工重新规划")
+
+
+class _DramaModelOutputScene(_DramaPlanSceneFields):
+    @model_validator(mode="before")
+    @classmethod
+    def discard_model_id(cls, value: Any) -> Any:
+        return _without_fields(value, "scene_id", "needs_replan")
+
+
+class DramaNormalizedScript(BaseModel):
+    """script_plan 规范化剧本：分镜内容列表。作为 prompt_authoring 视觉生成与后续 web 审阅 / 编辑的唯一基底。
+
+    顶层不走 ``extra="forbid"``（同 ``DramaEpisodeScript``）：避免落盘时附带的运行时字段触发拒绝。
+    """
+
+    title: str = Field(description="剧集标题")
+    scenes: list[DramaSceneContent] = Field(description="分镜内容列表")
+    new_assets: list[PlanNewAsset] = Field(
+        default_factory=list, description="本集规划引用的、尚未登记的角色 / 场景 / 道具及其处理决定"
+    )
+
+
+class DramaSceneVisual(BaseModel):
+    """prompt_authoring（generate-script）产出的分镜视觉层：仅 scene_id（对齐锚）+ 视觉字段。
+
+    ``scene_id`` 必须等于 script_plan 已定分镜的 scene_id，后端按它（非列表顺序）合并回内容层。
+    """
+
+    model_config = _STRICT_CONFIG
+
+    scene_id: str = Field(min_length=1, description="对齐锚：必须等于 script_plan 已定分镜的 scene_id")
+    image_prompt: ImagePrompt = Field(description="分镜图生成提示词")
+    video_prompt: DramaVideoPrompt = Field(description="视频生成提示词（无 dialogue，口播在 script_plan utterances）")
+
+
+class DramaVisualScript(BaseModel):
+    """prompt_authoring 视觉层剧本：各分镜视觉字段（按 scene_id 与 script_plan 内容对齐）。
+
+    顶层不走 ``extra="forbid"`` 同 ``DramaNormalizedScript``。``title`` 可选、不采用，集标题取分集账本。
+    """
+
+    title: str = Field(default="", description="剧集标题（可选，最终以 script_plan 内容为准）")
+    scenes: list[DramaSceneVisual] = Field(description="各分镜视觉层（按 scene_id 对齐 script_plan 内容）")
+
+
 class AdShot(BaseModel):
     """广告/短片的分镜——平铺 shots[] 的最小单元。
 
@@ -269,18 +651,14 @@ class AdShot(BaseModel):
     section: str = Field(
         description="带货框架段落标签（如 hook/pain_point/product_reveal/selling_point/demo/trust/price_promo/cta）"
     )
-    duration_seconds: int | None = Field(default=None, strict=True, gt=0, description="按语速和动作估算的秒数，可暂缺")
-    utterances: list[CharacterLine] = Field(default_factory=list, description="按顺序出现的角色台词")
+    duration_seconds: int = Field(ge=1, le=60, description="分镜时长（秒）")
     voiceover_text: str = Field(description="口播文案（必须完整可照稿配音，可为空字符串）")
-    source_text: str = Field(default="", description="简报原文摘录，不参与发声")
     characters_in_shot: list[str] = Field(default_factory=list, description="出场角色名称列表")
     scenes: list[str] = Field(default_factory=list, description="出场场景名称列表")
     props: list[str] = Field(default_factory=list, description="出场道具名称列表")
     products_in_shot: list[str] = Field(default_factory=list, description="出场商品名称列表，非空即商品分镜")
-    image_model: SkipJsonSchema[ShotModel | None] = None
-    video_model: SkipJsonSchema[ShotModel | None] = None
-    image_prompt: PromptText | PendingPrompt = Field(description="分镜图生成提示词")
-    video_prompt: PromptText | PendingPrompt = Field(description="视频生成提示词")
+    image_prompt: ImagePrompt | PromptText | PendingPrompt = Field(description="分镜图生成提示词")
+    video_prompt: VideoPrompt | PromptText | PendingPrompt = Field(description="视频生成提示词")
     note: SkipJsonSchema[str | None] = Field(default=None, description="用户备注（不参与生成）")
     end_frame_image: SkipJsonSchema[str | None] = Field(default=None, description="尾帧快照路径（项目内相对路径）")
     generated_assets: SkipJsonSchema[GeneratedAssets] = Field(
@@ -288,6 +666,25 @@ class AdShot(BaseModel):
     )
     needs_replan: SkipJsonSchema[bool] = Field(default=False, description="该单元需要人工重新规划")
     pending_authoring: SkipJsonSchema[bool] = Field(default=False, description="该条目待编写")
+
+
+class AdShotVisual(BaseModel):
+    """提示词编写为已有广告分镜补出的视觉层：仅 shot_id（对齐锚）+ 视觉字段。
+
+    口播、时长、段落与出场资产已在正式剧本里，按 shot_id 原样保留，不进 LLM 输出。
+    """
+
+    model_config = _STRICT_CONFIG
+
+    shot_id: str = Field(min_length=1, description="对齐锚：必须逐字等于待编写分镜的 shot_id")
+    image_prompt: ImagePrompt = Field(description="分镜图生成提示词")
+    video_prompt: VideoPrompt = Field(description="视频生成提示词")
+
+
+class AdVisualScript(BaseModel):
+    """广告分镜提示词编写的 LLM ``response_schema``：各待编写分镜的视觉层。"""
+
+    shots: list[AdShotVisual] = Field(description="各待编写分镜的视觉层，按 shot_id 一一对齐")
 
 
 class AdEpisodeScript(BaseModel):
@@ -389,16 +786,19 @@ class ReferenceVideoUnit(BaseModel):
     """视频单元——一个视频文件的最小生成粒度。
 
     ``text`` 是这个单元的唯一持久化内容真相：一段自由书写的正文，参考图与发声归属都从它
-    读时或执行期派生，不另存结构。unit 是一次生成调用的单元，一个 unit 一个
+    读时或执行期派生，不另存结构（见 ADR 0064）。unit 是一次生成调用的单元，一个 unit 一个
     编排时长：``duration_seconds`` 是剧本时长的唯一真相，执行前预检再把它投影到供应商申请档位。
     """
 
     model_config = _STRICT_CONFIG
 
-    video_model: SkipJsonSchema[ShotModel | None] = None
     unit_id: str = Field(description="格式 E{集}U{序号}")
     text: str = Field(description="单元正文，可包含 @[商品]/@[角色]/@[场景]/@[道具] 引用；迁移问题壳可为空")
-    duration_seconds: int | None = Field(default=None, strict=True, ge=0, description="按语速和动作估算的秒数，可暂缺")
+    duration_seconds: int = Field(
+        ge=0,
+        le=REFERENCE_UNIT_DURATION_RANGE[1],
+        description="该单元时长（秒）",
+    )
     note: SkipJsonSchema[str | None] = Field(default=None, description="用户备注")
     generated_assets: SkipJsonSchema[GeneratedAssets] = Field(
         default_factory=GeneratedAssets, description="生成资源状态"
@@ -409,9 +809,17 @@ class ReferenceVideoUnit(BaseModel):
 
     @model_validator(mode="after")
     def _validate_replan_shell(self) -> ReferenceVideoUnit:
-        """保留旧迁移空壳的零秒标记。撰稿时未知时长留空。"""
-        if self.duration_seconds == 0 and (self.text.strip() or not self.needs_replan):
-            raise ValueError("duration must be positive or null")
+        """全悬空迁移壳可为空且为 0 秒；其余单元仍须可执行。"""
+        if not self.text.strip():
+            if not self.needs_replan or self.duration_seconds != 0:
+                raise PydanticCustomError(
+                    "empty_video_unit_replan",
+                    "Value error, 空 video unit 仅允许 needs_replan=true 且 duration_seconds=0",
+                )
+        elif self.duration_seconds < REFERENCE_UNIT_DURATION_RANGE[0]:
+            raise PydanticCustomError(
+                "non_empty_video_unit_duration", "Value error, 非空 video unit 的 duration_seconds 必须为正整数"
+            )
         return self
 
 
@@ -442,3 +850,295 @@ def resolve_content_mode(script: dict[str, Any], project: dict[str, Any]) -> str
     episode 允许省略该字段、由项目值兜底，读侧（生成任务）不能另起一份更严格的判定。
     """
     return script.get("content_mode", project.get("content_mode", "narration"))
+
+
+class ReferenceScriptPlanUnit(BaseModel):
+    """参考生视频 script_plan（video_unit 拆分）产出的结构化单元：内容层。
+
+    ``text`` 是正文唯一真相，参考图不在此落盘（见 :class:`ReferenceVideoUnit`）。
+    ``duration_seconds`` 的档位枚举依赖运行时视频能力值，由
+    ``build_reference_units_script_plan_model`` 动态收紧；参考图数上限同样依赖运行时能力值，
+    由拆分工具按正文派生结果后校验，不进本模型。
+    """
+
+    model_config = _STRICT_CONFIG
+
+    unit_id: str = Field(min_length=1, description="格式 E{集}U{序号}")
+    text: str = Field(min_length=1, description="单元正文，用 @[名称] 引用已注册资产")
+    duration_seconds: int = Field(
+        ge=REFERENCE_UNIT_DURATION_RANGE[0],
+        le=REFERENCE_UNIT_DURATION_RANGE[1],
+        description="该单元时长（秒）",
+    )
+    source_text: SkipJsonSchema[str] = Field(default="", description="该 unit 所依据的逐字原文摘录（追溯锚）")
+
+
+class ReferenceScriptPlanDraft(BaseModel):
+    """参考生视频 script_plan 结构化中间态（``drafts/episode_N/script_plan_reference_units.json`` 的 schema）。
+
+    顶层容忍附加字段（与 NarrationScriptPlanDraft 同口径），读时按本模型校验。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    units: list[ReferenceScriptPlanUnit] = Field(description="video_unit 列表")
+    new_assets: list[PlanNewAsset] = Field(
+        default_factory=list, description="本集规划引用的、尚未登记的角色 / 场景 / 道具及其处理决定"
+    )
+
+
+def _normalize_fullwidth_braces(value: object) -> object:
+    return value.translate(str.maketrans("｛｝", "{}")) if isinstance(value, str) else value
+
+
+class ReferenceScriptPlanFlatUnit(BaseModel):
+    """参考生视频扁平单元的公共字段。"""
+
+    model_config = _STRICT_CONFIG
+
+    duration_seconds: int = Field(
+        ge=REFERENCE_UNIT_DURATION_RANGE[0],
+        le=REFERENCE_UNIT_DURATION_RANGE[1],
+        description="该单元时长（秒）",
+    )
+    source_text: str = Field(min_length=1, description="该单元所依据的小说原文逐字摘录（不转述、不翻译）")
+    text: Annotated[str, BeforeValidator(_normalize_fullwidth_braces)] = Field(
+        min_length=1, description="该单元的引用语法正文：画面描述 + 行内的台词 / 画外音记号"
+    )
+
+
+class ReferenceScriptPlanFlatDraft(BaseModel):
+    """script_plan 的 LLM 产出顶层形状。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    units: list[ReferenceScriptPlanFlatUnit] = Field(min_length=1, description="按叙事顺序排列的 unit 列表")
+    new_assets: list[PlanNewAsset] = Field(
+        default_factory=list, description="本集规划引用的、尚未登记的角色 / 场景 / 道具及其处理决定"
+    )
+
+
+class ReferencePromptAuthoringFlatUnit(BaseModel):
+    """prompt_authoring 的 LLM 产出单元：只有展开后的引用语法正文。
+
+    时长与 unit 顺序是 script_plan 已定稿、用户已完成内容确认的内容契约，不进 prompt_authoring 输出——
+    不给 LLM 写的字段就没有漂移可校验。
+    """
+
+    model_config = _STRICT_CONFIG
+
+    text: str = Field(min_length=1, description="提示词编写后的引用语法正文：画面描述 + 行内的台词 / 画外音记号")
+
+
+class ReferencePromptAuthoringFlatScript(BaseModel):
+    """prompt_authoring 的 LLM 产出顶层形状：标题 + 与 script_plan 等长、同序的 unit 正文列表。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    title: str = Field(description="剧集标题")
+    units: list[ReferencePromptAuthoringFlatUnit] = Field(
+        min_length=1, description="与 script_plan units 一一对应、顺序不变"
+    )
+
+
+class AuthoredReferenceUnit(BaseModel):
+    model_config = _STRICT_CONFIG
+
+    unit_id: str = Field(min_length=1)
+    text: Annotated[str, BeforeValidator(_normalize_fullwidth_braces)] = Field(min_length=1)
+
+
+class ReferenceAuthoringResponse(BaseModel):
+    """供应商按显式 ID 返回正文，单条坏数据留给业务层逐单元诊断。"""
+
+    units: list[AuthoredReferenceUnit | SkipJsonSchema[Any]]
+
+
+class AdReferenceFlatUnit(BaseModel):
+    """广告/短片的参考生视频一次生成产出的自包含书写单元。"""
+
+    model_config = _STRICT_CONFIG
+
+    duration_seconds: int = Field(
+        ge=REFERENCE_UNIT_DURATION_RANGE[0],
+        le=REFERENCE_UNIT_DURATION_RANGE[1],
+        description="该单元的编排时长（秒），不按供应商档位量化",
+    )
+    text: str = Field(min_length=1, description="引用语法正文：画面描述 + 行内的台词 / 画外音记号")
+
+
+class AdReferenceFlatScript(BaseModel):
+    """广告/短片的参考生视频的单阶段 LLM 输出；ID 与状态均由机器派生。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    title: str = Field(description="短片标题")
+    units: list[AdReferenceFlatUnit] = Field(min_length=1, description="按播放顺序排列的视频单元")
+    new_assets: list[PlanNewAsset] = Field(
+        default_factory=list, description="本片引用的、尚未登记的角色 / 场景 / 道具及其处理决定"
+    )
+
+
+def _coerce_digit_string(value: object) -> object:
+    """机械强转：纯数字字符串 → int，其余原样透传交给 ``Literal`` 校验。
+
+    Gemini ``responseSchema`` 通道的 ``enum`` 仅支持字符串，整数时长枚举在 wire 层转为
+    字符串枚举（``["4","6","8"]``，见 ``lib/backends/text_backends/gemini.py``），约束解码下模型
+    输出 ``"4"``；此处恢复 int，使复验与解析两侧的 ``Literal[4,6,8]`` 照常命中。
+    """
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return value
+
+
+def _duration_literal(supported_durations: list[int]) -> Any:
+    """把 supported_durations 去重排序后构造成数字字符串可强转的 ``Literal[...]``。
+
+    多值在 ``model_json_schema()`` 里渲染为 JSON-schema ``enum``、单值渲染为 ``const``，两者都是硬约束。
+    与 ``ConfigResolver`` 同口径用 ``int(d)`` 归一（见 ``lib/config/resolver.py`` custom 分支）。空集抛 ValueError。
+    """
+    values = tuple(sorted({int(d) for d in supported_durations}))
+    if not values:
+        raise ValueError("supported_durations 为空，无法构造 duration 枚举约束")
+    return Annotated[Literal[values], BeforeValidator(_coerce_digit_string)]
+
+
+def _list_of(item: type[BaseModel]) -> Any:
+    """``list[item]``，供 ``create_model`` 字段定义使用。
+
+    pydantic 2.14 起 ``create_model`` 的字段参数标注为 ``TypeForm``，类型检查器会把实参当类型表达式求值，
+    直接写 ``list[<变量>]`` 会报 reportInvalidTypeForm；经此函数返回 ``Any`` 绕开类型表达式求值，运行时行为不变。
+    """
+    return list[item]
+
+
+def _constrained_duration_item(item_base: type[BaseModel], duration_type: Any, description: str) -> type[BaseModel]:
+    """在 ``item_base`` 上把 ``duration_seconds`` 收紧为 ``duration_type``（三工厂共用的字段约束骨架）。"""
+    return create_model(
+        item_base.__name__,
+        __base__=item_base,
+        duration_seconds=(duration_type, Field(description=description)),
+    )
+
+
+def build_episode_script_model(content_mode: str, supported_durations: list[int]) -> type[BaseModel]:
+    """构造 ``duration_seconds`` 被 ``supported_durations`` 枚举硬约束的剧集脚本模型。
+
+    NarrationSegment / DramaScene 静态定义里 ``duration_seconds`` 是 ``Field(ge=1, le=60)`` 的开区间，
+    LLM 在此区间内挑个非成员值（如模型支持 [4,6,8] 却写 5/7）能过 Pydantic、却会在执行层
+    ``assert_duration_supported`` 处晚失败、甚至漏到供应商 API 报错。这里按当前视频模型的
+    ``supported_durations`` 把该字段收紧为 ``Literal[*supported_durations]``：
+    - 在 response_schema（结构化输出）里渲染为 JSON-schema ``enum``（单值时为 ``const``）→ LLM 生成层即被卡死；
+    - ``model_validate`` 时强制成员校验。
+
+    服务 narration / drama / ad 三种创作类型：骨架种类经规范解析
+    （``resolve_declared_kind``，未知/缺失 content_mode fail-loud 抛 ``ValueError``，不落 drama
+    兜底），kind → 模型的映射留本地（行为不进注册表）。reference_video 不经此路：其 API 消费的是
+    ``unit.duration_seconds``（各 shot 之和），与单 shot 枚举不对应，沿用静态 ``ReferenceVideoScript``。
+    """
+    duration_type = _duration_literal(supported_durations)
+    kind = resolve_declared_kind(content_mode, None)
+    if kind == "segments":
+        segment = _constrained_duration_item(
+            NarrationSegment, duration_type, "分镜时长（秒），必须取 supported_durations 中的值"
+        )
+        return create_model(
+            "NarrationEpisodeScript",
+            __base__=NarrationEpisodeScript,
+            segments=(_list_of(segment), Field(description="分镜列表")),
+        )
+    if kind == "shots":
+        return _ad_episode_model(duration_type, "分镜时长（秒），必须取 supported_durations 中的值")
+    scene = _constrained_duration_item(DramaScene, duration_type, "分镜时长（秒），必须取 supported_durations 中的值")
+    return create_model(
+        "DramaEpisodeScript",
+        __base__=DramaEpisodeScript,
+        scenes=(_list_of(scene), Field(description="分镜列表")),
+    )
+
+
+class DramaScriptPlanOutput(BaseModel):
+    title: str = Field(description="剧集标题")
+    scenes: list[_DramaModelOutputScene] = Field(min_length=1, description="分镜内容列表")
+    new_assets: list[PlanNewAsset] = Field(
+        default_factory=list, description="本集规划引用的、尚未登记的角色 / 场景 / 道具及其处理决定"
+    )
+
+
+class NarrationScriptPlanOutput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    segments: list[_NarrationModelOutputSegment] = Field(min_length=1, description="分镜列表")
+    new_assets: list[PlanNewAsset] = Field(
+        default_factory=list, description="本集规划引用的、尚未登记的角色 / 场景 / 道具及其处理决定"
+    )
+
+
+def build_drama_script_plan_model(supported_durations: list[int]) -> type[BaseModel]:
+    scene = _constrained_duration_item(
+        _DramaModelOutputScene,
+        _duration_literal(supported_durations),
+        "分镜时长（秒），必须取 supported_durations 中的值",
+    )
+    return create_model(
+        "DramaScriptPlanOutput",
+        __base__=DramaScriptPlanOutput,
+        scenes=(_list_of(scene), Field(min_length=1, description="分镜内容列表")),
+    )
+
+
+def build_narration_script_plan_model(supported_durations: list[int]) -> type[BaseModel]:
+    segment = _constrained_duration_item(
+        _NarrationModelOutputSegment,
+        _duration_literal(supported_durations),
+        "分镜时长（秒），必须取 supported_durations 中的值",
+    )
+    return create_model(
+        "NarrationScriptPlanOutput",
+        __base__=NarrationScriptPlanOutput,
+        segments=(_list_of(segment), Field(min_length=1, description="分镜列表")),
+    )
+
+
+def _ad_episode_model(duration_type: Any, description: str) -> type[BaseModel]:
+    """ad 剧集脚本的动态包装骨架：两条生成路径共用，仅 ``duration_seconds`` 约束类型不同。"""
+    shot = _constrained_duration_item(AdShot, duration_type, description)
+    return create_model(
+        "AdEpisodeScript",
+        __base__=AdEpisodeScript,
+        shots=(_list_of(shot), Field(description="分镜列表")),
+    )
+
+
+def with_new_assets_field(model: type[BaseModel]) -> type[BaseModel]:
+    """给整份生成的 ``response_schema`` 加上本次新增资产；落盘的剧本模型不带这个字段。"""
+    return create_model(
+        model.__name__,
+        __base__=model,
+        new_assets=(
+            list[PlanNewAsset],
+            Field(default_factory=list, description="本片引用的、尚未登记的角色 / 场景 / 道具及其处理决定"),
+        ),
+    )
+
+
+def build_reference_units_script_plan_model(supported_durations: list[int]) -> type[BaseModel]:
+    """构造 unit 时长被 ``supported_durations`` 枚举硬约束的参考生视频 script_plan 模型（扁平形状）。
+
+    unit 是一次生成调用的单元，拆分阶段决定的就是发给供应商的那个秒数，故枚举约束加在
+    ``ReferenceScriptPlanFlatUnit.duration_seconds`` 上（response_schema 渲染为 enum / const，LLM
+    生成层即被卡死），与 prompt_authoring 同口径衔接：prompt_authoring 沿用 script_plan 的 unit 时长，只做提示词编写。
+    参考图数上限与文本内语法依赖运行时能力值 / 项目登记表，不进 schema，由拆分工具后校验。
+
+    prompt_authoring 无对应工厂：它不产出时长，没有需要按能力收窄的枚举字段，直接用静态
+    ``ReferenceAuthoringResponse``。
+    """
+    unit = _constrained_duration_item(
+        ReferenceScriptPlanFlatUnit,
+        _duration_literal(supported_durations),
+        "该单元时长（秒），必须取 supported_durations 中的值",
+    )
+    return create_model(
+        "ReferenceScriptPlanFlatDraft",
+        __base__=ReferenceScriptPlanFlatDraft,
+        units=(_list_of(unit), Field(min_length=1, description="按叙事顺序排列的 unit 列表")),
+    )

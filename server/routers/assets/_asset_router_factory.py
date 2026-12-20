@@ -159,6 +159,7 @@ def merge_report_payload(report: AssetMergeReport) -> dict[str, Any]:
         "episodes": [
             {
                 "episode": item.episode,
+                "script_plan": item.script_plan,
                 "script": item.script,
                 "draft": item.draft,
                 "prompt_text": item.prompt_text,

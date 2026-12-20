@@ -1,11 +1,10 @@
 """Agent session ORM model."""
 
-from typing import Any, Literal
+from typing import Any
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, String, UniqueConstraint, false
+from sqlalchemy import JSON, Boolean, Index, Integer, String, false
 from sqlalchemy.orm import Mapped, mapped_column
 
-from lib.agent.permissions import DEFAULT_PERMISSION_MODE
 from lib.db.base import Base, TimestampMixin, UserOwnedMixin
 
 
@@ -33,7 +32,7 @@ class AgentSession(TimestampMixin, UserOwnedMixin, Base):
     engine_thread_id: Mapped[str | None] = mapped_column(String, nullable=True)
     account_ref: Mapped[str | None] = mapped_column(String, nullable=True)
     permission_mode: Mapped[str] = mapped_column(
-        String, nullable=False, default=DEFAULT_PERMISSION_MODE, server_default=DEFAULT_PERMISSION_MODE
+        String, nullable=False, default="full-access", server_default="full-access"
     )
     archived_readonly: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     migration_status: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -46,20 +45,3 @@ class AgentSession(TimestampMixin, UserOwnedMixin, Base):
         Index("idx_agent_sessions_project", "project_name", "updated_at"),
         Index("idx_agent_sessions_status", "status"),
     )
-
-
-class SessionInput(Base):
-    """An input owned by the server until a matching engine receipt reaches the event log."""
-
-    __tablename__ = "agent_session_inputs"
-
-    id: Mapped[str] = mapped_column(String, primary_key=True)
-    session_id: Mapped[str] = mapped_column(ForeignKey("agent_sessions.sdk_session_id", ondelete="CASCADE"))
-    client_key: Mapped[str] = mapped_column(String)
-    entry: Mapped[dict[str, Any]] = mapped_column(JSON)
-    position: Mapped[int] = mapped_column(Integer)
-    revision: Mapped[int] = mapped_column(Integer, default=0)
-    state: Mapped[Literal["queued", "delivering", "accepted", "unknown"]] = mapped_column(String, default="queued")
-    command_id: Mapped[str | None] = mapped_column(String)
-
-    __table_args__ = (UniqueConstraint("session_id", "client_key", name="uq_session_input_key"),)

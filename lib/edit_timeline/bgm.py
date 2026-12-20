@@ -48,7 +48,9 @@ def place_bgm(bgm: Sequence[BgmClip], duration_us: int) -> tuple[PlacedBgm, ...]
         if end <= clip.start_us:
             continue
         length = end - clip.start_us
-        truncated = end < natural_end
+        # The editor exposes milliseconds. A rounded end at the same millisecond
+        # must not trigger the one-second safety fade for overhanging music.
+        truncated = natural_end - end > 500
         fade_in, fade_out = _fit_fades(clip, length, truncated=truncated)
         placed.append(
             PlacedBgm(

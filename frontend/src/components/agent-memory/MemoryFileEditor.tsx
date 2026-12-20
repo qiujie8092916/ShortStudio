@@ -64,6 +64,7 @@ export function MemoryFileEditor({
   const [attempt, setAttempt] = useState(0);
   const filename = entry.name;
 
+  // react-doctor-disable-next-line react-doctor/no-set-state-after-await-in-effect -- 每轮加载持有自己的 AbortController，await 之后两处写 state 前都先复核 signal.aborted，过期结果不会回写
   useEffect(() => {
     const controller = new AbortController();
     const load = async () => {
@@ -181,7 +182,7 @@ function EditorHeader({
           : null;
 
   return (
-    <div className="flex items-start gap-3">
+    <div className="st-memory-meta flex items-start gap-3">
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex min-w-0 items-center gap-2">
           <Heading className="flex min-w-0 font-mono text-base font-medium">

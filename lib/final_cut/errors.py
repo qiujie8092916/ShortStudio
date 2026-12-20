@@ -10,8 +10,6 @@ type FinalCutErrorCode = Literal[
     "final_cut_blocked",
     "final_cut_video_version_corrupted",
     "final_cut_narration_version_corrupted",
-    "storyboard_export_missing",
-    "storyboard_export_changed",
     "final_cut_empty",
     "final_cut_ffmpeg_unavailable",
     "final_cut_path_too_long",

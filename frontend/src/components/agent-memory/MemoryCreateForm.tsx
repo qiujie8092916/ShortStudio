@@ -68,7 +68,7 @@ export function MemoryCreateForm({
   };
 
   return (
-    <form className="flex max-w-120 flex-col gap-4" onSubmit={(event) => void submit(event)} noValidate>
+    <form className="st-panel flex w-full max-w-144 flex-col gap-4" onSubmit={(event) => void submit(event)} noValidate>
       <div className="flex flex-col gap-1">
         <Heading className="text-base font-medium">{t("agent_memory_new_file")}</Heading>
         {intro && <p className="max-w-[40em] text-sm text-muted-foreground">{intro}</p>}

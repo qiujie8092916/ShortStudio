@@ -1,0 +1,9 @@
+{
+  "method": "POST",
+  "path": "/api/v1/projects/demo/episodes/1/blank-script",
+  "status": 200,
+  "body": {
+    "success": true,
+    "script_file": "episode_1.json"
+  }
+}

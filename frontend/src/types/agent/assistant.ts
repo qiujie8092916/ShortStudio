@@ -1,19 +1,7 @@
 import type { AgentCredentialType, AgentSourceKind, AgentWireProtocol } from "./agent-connection";
 import type { ReasoningEffort } from "../system/system";
-import type { GenerationEstimateRequest } from "../generation/cost";
 
 export type SessionStatus = "idle" | "running" | "completed" | "error" | "interrupted";
-
-/** 驻留会话里等用户处理的事项，审批优先；面板关闭时侧栏据此显示「等你确认」。 */
-export type SessionAttention = "approval" | "question";
-
-export function isSessionStatus(value: unknown): value is SessionStatus {
-  return value === "idle" || value === "running" || value === "completed" || value === "error" || value === "interrupted";
-}
-
-export function isSessionAttention(value: unknown): value is SessionAttention | null {
-  return value === null || value === "approval" || value === "question";
-}
 
 export type PermissionMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 
@@ -24,22 +12,21 @@ export const ALL_PERMISSION_MODES: readonly PermissionMode[] = [
   "full-access",
 ] as const;
 
-export type ApprovalCategory = "command" | "file_read" | "file_write" | "mcp_elicitation" | "generic"
-  | "read_only" | "edit" | "generate" | "destructive";
+export type ApprovalCategory = "command" | "file_read" | "file_write" | "mcp_elicitation" | "generic";
 
 export type ApprovalDecision =
   | "allow_once"
   | "allow_session"
+  | "allow_always"
   | "deny"
   | "deny_with_feedback";
 
 export interface EngineCapabilities {
   engine_kind: string;
-  native_auto?: boolean;
   supported_permission_modes: PermissionMode[];
   enforces_approval_required: boolean;
   supports_input_receipt: boolean;
-  supports_steer: boolean;
+  supports_queue_withdrawal: boolean;
   supports_interrupt: boolean;
   supports_cold_resume: boolean;
   supports_native_fork: boolean;
@@ -53,8 +40,6 @@ export interface EngineCapabilities {
 
 export interface PendingApproval {
   approval_id: string;
-  delegated_session_id?: string | null;
-  parent_tool_use_id?: string | null;
   session_id: string;
   category: ApprovalCategory;
   tool_name: string;
@@ -65,8 +50,6 @@ export interface PendingApproval {
   decision_reason?: string | null;
   tool_use_id?: string | null;
   created_at?: string;
-  /** 付费生成审批的报价请求，与 POST generation/estimate 同形；为空时价格显示未知。 */
-  estimate_request?: (GenerationEstimateRequest & { approval_tool?: "generate_grid" }) | null;
 }
 
 export type ContextUsageSource = "sdk_context_usage" | "main_turn_fallback";
@@ -78,21 +61,6 @@ export interface ContextUsageSnapshot {
   max_tokens: number | null;
   percentage: number | null;
   updated_at?: string | null;
-}
-
-/** 大厅活跃胶囊：跨项目运行中、出错或等你确认的会话，只含定位与状态。 */
-export interface ActiveAgentSession {
-  episode_id: number | null;
-  id: string;
-  project_name: string;
-  title: string;
-  status: SessionStatus;
-  attention: SessionAttention | null;
-  updated_at: string;
-}
-
-export interface ActiveAgentSessionsResponse {
-  sessions: ActiveAgentSession[];
 }
 
 export interface SessionMeta {
@@ -110,7 +78,6 @@ export interface SessionMeta {
   engine_thread_id?: string | null;
   account_ref?: string | null;
   permission_mode?: PermissionMode;
-  permission_fallback_reason?: string | null;
   archived_readonly?: boolean;
   migration_status?: string | null;
   model?: string | null;
@@ -122,7 +89,6 @@ export interface SessionMeta {
   allowed_reasoning_efforts?: ReasoningEffort[];
   hide_reasoning_effort?: boolean;
   context_usage?: ContextUsageSnapshot | null;
-  attention?: SessionAttention | null;
   created_at: string;
   updated_at: string;
 }
@@ -138,7 +104,6 @@ export interface AgentSessionConfig {
   model: string | null;
   reasoning_effort: ReasoningEffort | null;
   permission_mode: PermissionMode;
-  permission_fallback_reason?: string | null;
   connection_missing: boolean;
   account_changed: boolean;
   archived_readonly: boolean;
@@ -181,7 +146,6 @@ export interface AgentSessionDefaultsResponse {
   model: string | null;
   reasoning_effort: ReasoningEffort | null;
   permission_mode: PermissionMode;
-  permission_fallback_reason?: string | null;
   engine_kind?: string | null;
   capabilities?: EngineCapabilities | null;
   reasoning_efforts_known: boolean;
@@ -318,17 +282,35 @@ export interface TimelineEntry {
   terminal_payload?: Record<string, unknown>;
 }
 
-export type QueuedMessageState = "queued" | "delivering" | "unknown" | "accepted";
+export type QueuedMessageState = "queued" | "unsent";
 
 export interface QueuedMessage {
   id: string;
   content: ContentBlock[];
   timestamp?: string | null;
   state: QueuedMessageState;
-  revision: number;
 }
 
-export type QueuedMessageAction = "send" | "delete" | { position: number } | { text: string; images: ImagePayload[] };
+export type QueuedMessageWithdrawal = "edit" | "delete";
+
+export interface QueuedMessageWithdrawalResponse {
+  session_id: string;
+  id: string;
+  outcome: "withdrawn" | "accepted";
+  message: QueuedMessage | null;
+}
+
+export interface QueuedMessageResendResponse {
+  session_id: string;
+  id: string;
+  queued_message: QueuedMessage;
+}
+
+export interface QueuedMessageSendNowResponse {
+  session_id: string;
+  id: string;
+  outcome: "sent" | "accepted";
+}
 
 export interface AcceptedMessageResponse {
   status: string;

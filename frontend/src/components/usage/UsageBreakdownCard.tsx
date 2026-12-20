@@ -1,15 +1,21 @@
-import { useState, type CSSProperties } from "react";
+import { Cell, TableToolbar, TableRow, useTableSort, UsageTable, useUsageTable } from "./UsageTable";
+import { tr } from "@/i18n/studioText";
+import { Segmented } from "@/components/shared/Segmented";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 
 import { TruncatedText } from "@/components/shared/TruncatedText";
-import { Button } from "@/components/ui/button";
 import type { UsageStatsBlock, UsageSummary } from "@/types";
 import { viewPatch } from "@/stores/usage-records-store";
 import type { UsageRecordsFilters } from "@/stores/usage-records-store";
-import { UsageCostCell } from "./UsageCostCell";
-import { usageCostParts } from "./usage-cost";
-import { formatRatio, projectTitleResolver, providerLabelResolver, usageProjectLabel } from "./usage-record-format";
+import { costEntries, formatCurrencyAmount } from "@/utils/providers/cost-format";
+import {
+  formatRatio,
+  projectTitleResolver,
+  providerLabelResolver,
+  usageProjectLabel,
+} from "./usage-record-format";
 
 type BreakdownDim = "project" | "provider" | "model";
 
@@ -27,8 +33,6 @@ const NAME_COL_KEYS: Record<BreakdownDim, string> = {
 
 const LOW_SUCCESS_RATE = 0.85;
 
-const GRID_CLS = "grid grid-cols-[minmax(0,1fr)_4rem_5rem_8rem] items-center gap-x-2";
-
 interface BreakdownRowView {
   key: string;
   name: string;
@@ -39,6 +43,8 @@ interface BreakdownRowView {
 }
 
 interface UsageBreakdownCardProps {
+  loading?: boolean;
+  onRefresh?: () => void;
   summary: UsageSummary | null;
   filters: UsageRecordsFilters;
   onChange: (patch: Partial<UsageRecordsFilters>) => void;
@@ -48,6 +54,8 @@ export function UsageBreakdownCard({
   summary,
   filters,
   onChange,
+  onRefresh,
+  loading,
 }: UsageBreakdownCardProps) {
   const { t, i18n } = useTranslation("dashboard");
   const [dim, setDim] = useState<BreakdownDim>("provider");
@@ -61,50 +69,79 @@ export function UsageBreakdownCard({
     other: (count: number) => t("usage_breakdown_other", { count }),
     agentSessions: t("usage_breakdown_agent_sessions"),
   });
+  const sorting = useTableSort("breakdown");
+  const table = useUsageTable(
+    "breakdown",
+    [
+      { id: "name", label: t(NAME_COL_KEYS[dim]), width: 188, locked: true },
+      { id: "calls", label: t("usage_breakdown_col_calls"), width: 108, numeric: true },
+      { id: "rate", label: t("usage_kpi_success_rate"), width: 116, numeric: true },
+      { id: "cost", label: t("usage_col_cost"), width: 132, numeric: true },
+      { id: "success", label: tr("成功"), width: 90, optional: true },
+      { id: "failed", label: t("usage_kpi_failed"), width: 92, optional: true },
+      { id: "cancelled", label: tr("已取消"), width: 95, optional: true },
+      { id: "unpriced", label: tr("未定价"), width: 100, optional: true },
+    ],
+    sorting,
+  );
+  if (sorting.value) {
+    const value = (row: BreakdownRowView) =>
+      (
+        ({
+          cost: row.stats.cost.USD ?? (row.stats.unpriced_calls === row.stats.calls ? null : 0),
+          name: row.name,
+          calls: row.stats.calls,
+          rate: row.stats.success_rate,
+          success: row.stats.success,
+          failed: row.stats.failed,
+          cancelled: row.stats.cancelled,
+          unpriced: row.stats.unpriced_calls,
+        }) as Record<string, string | number | null>
+      )[sorting.field];
+    rows.sort((a, b) => {
+      const x = value(a),
+        y = value(b);
+      if (x == null || y == null) return Number(x == null) - Number(y == null);
+      return (
+        (sorting.desc ? -1 : 1) *
+        (typeof x === "string" ? x.localeCompare(String(y), i18n.language) : x - Number(y))
+      );
+    });
+  }
   const totalCalls = Math.max(1, summary?.kpi.calls ?? 0);
 
   return (
-    <section aria-label={t("usage_breakdown_title")} className="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-card p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">{t("usage_breakdown_title")}</h3>
-        <div role="group" aria-label={t("usage_breakdown_dim_label")} className="flex items-center gap-1">
-          {DIMS.map((option) => {
-            const active = dim === option.value;
-            return (
-              <Button
-                key={option.value}
-                size="xs"
-                variant={active ? "secondary" : "ghost"}
-                aria-pressed={active}
-                onClick={() => setDim(option.value)}
-              >
-                {t(option.labelKey)}
-              </Button>
-            );
-          })}
-        </div>
-      </div>
+    <section
+      aria-label={t("usage_breakdown_title")}
+      className="flex min-w-0 flex-col rounded-xl border border-border bg-card"
+    >
+      <TableToolbar title={t("usage_breakdown_title")} model={table} busy={loading} onRefresh={onRefresh}>
+        {" "}
+        <Segmented
+          className="st-switch-small"
+          label={t("usage_breakdown_dim_label")}
+          value={dim}
+          onChange={setDim}
+          items={DIMS.map((o) => [o.value, t(o.labelKey)] as const)}
+        />
+      </TableToolbar>
 
       {rows.length === 0 ? (
         <p className="py-6 text-center text-sm text-muted-foreground">{t("usage_breakdown_empty")}</p>
       ) : (
-        <div className="flex flex-col">
-          <div className={cn(GRID_CLS, "border-b border-border px-2 pb-1.5 text-xs font-medium wrap-anywhere text-muted-foreground")}>
-            <span>{t(NAME_COL_KEYS[dim])}</span>
-            <span className="text-right">{t("usage_breakdown_col_calls")}</span>
-            <span className="text-right">{t("usage_kpi_success_rate")}</span>
-            <span className="text-right">{t("usage_col_cost")}</span>
-          </div>
-          {rows.map((row) => (
-            <BreakdownRow
-              key={row.key}
-              row={row}
-              share={row.stats.calls / totalCalls}
-              primary={primary}
-              onChange={onChange}
-            />
-          ))}
-        </div>
+        <UsageTable model={table}>
+          <tbody>
+            {rows.map((row) => (
+              <BreakdownRow
+                key={row.key}
+                row={row}
+                share={row.stats.calls / totalCalls}
+                primary={primary}
+                onChange={onChange}
+              />
+            ))}
+          </tbody>
+        </UsageTable>
       )}
     </section>
   );
@@ -122,50 +159,90 @@ function BreakdownRow({
   onChange: (patch: Partial<UsageRecordsFilters>) => void;
 }) {
   const { i18n } = useTranslation("dashboard");
-  const content = (
+  const patch = row.filters;
+  const name = (
     <>
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-y-1 left-0 w-(--share) rounded-r-xs bg-primary/10"
-        style={{ "--share": `${share * 100}%` } as CSSProperties}
-      />
-      <span className="relative flex min-w-0 items-baseline gap-1.5 text-left">
-        <TruncatedText text={row.name} focusable={row.filters === null} />
-        {row.sub && <span className="max-w-1/2 truncate text-xs text-muted-foreground" title={row.sub}>{row.sub}</span>}
-      </span>
-      <span className="num relative text-right wrap-anywhere">{row.stats.calls}</span>
-      <span
+      <TruncatedText text={row.name} focusable={!patch} />
+      {row.sub && <small className="block text-muted-foreground">{row.sub}</small>}
+    </>
+  );
+  return (
+    <TableRow>
+      <Cell field="name">
+        {patch ? (
+          <button
+            type="button"
+            aria-pressed={row.active}
+            className="table-link block w-full rounded text-left"
+            onClick={() => onChange(patch)}
+          >
+            {name}
+          </button>
+        ) : (
+          name
+        )}
+        <span
+          aria-hidden
+          className="mt-1 block h-1 w-(--share) rounded bg-primary/30"
+          style={{ "--share": share * 100 + "%" } as React.CSSProperties}
+        />
+      </Cell>
+      <Cell field="calls" className="num text-right">
+        {row.stats.calls}
+      </Cell>
+      <Cell
+        field="rate"
         className={cn(
-          "num relative text-right",
+          "num text-right",
           row.stats.success_rate !== null && row.stats.success_rate < LOW_SUCCESS_RATE && "text-destructive",
         )}
       >
         {formatRatio(row.stats.success_rate, i18n.language)}
-      </span>
-      <UsageCostCell {...usageCostParts(row.stats, primary)} />
-    </>
+      </Cell>
+      <Cell field="cost" className="text-right">
+        <CostCell cost={row.stats.cost} unpricedCalls={row.stats.unpriced_calls} primary={primary} />
+      </Cell>
+      <Cell field="success">{row.stats.success}</Cell>
+      <Cell field="failed">{row.stats.failed}</Cell>
+      <Cell field="cancelled">{row.stats.cancelled}</Cell>
+      <Cell field="unpriced">{row.stats.unpriced_calls}</Cell>
+    </TableRow>
   );
+}
 
-  const shared = cn(GRID_CLS, "relative w-full border-b border-border px-2 py-1.5 text-sm last:border-b-0");
-
-  const patch = row.filters;
-  if (patch === null) {
-    return <div className={cn(shared, "text-muted-foreground")}>{content}</div>;
-  }
-
+function CostCell({
+  cost,
+  unpricedCalls,
+  primary,
+}: {
+  cost: Record<string, number>;
+  unpricedCalls: number;
+  primary: string | null;
+}) {
+  const { t } = useTranslation("dashboard");
+  const entries = costEntries(cost);
+  const others = entries.filter(([currency]) => currency !== primary);
+  const main = primary
+    ? formatCurrencyAmount(primary, cost[primary] ?? 0, { maximumFractionDigits: 6 })
+    : "—";
+  const othersText = others.map(([currency, amount]) => formatCurrencyAmount(currency, amount)).join(" + ");
   return (
-    <button
-      type="button"
-      aria-pressed={row.active}
-      onClick={() => onChange(patch)}
-      className={cn(
-        shared,
-        "rounded-md transition-colors outline-none hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50",
-        row.active ? "text-foreground" : "text-subtle-foreground",
+    <span className="num relative text-right">
+      {main}
+      {unpricedCalls > 0 && (
+        <span className="block text-xs text-muted-foreground">
+          {t("usage_breakdown_unpriced", { count: unpricedCalls })}
+        </span>
       )}
-    >
-      {content}
-    </button>
+      {others.length > 0 && (
+        <>
+          <span aria-hidden="true" className="ml-1 text-xs text-muted-foreground">
+            +{others.length}
+          </span>
+          <span className="sr-only">{` ${t("usage_breakdown_cost_others", { amounts: othersText })}`}</span>
+        </>
+      )}
+    </span>
   );
 }
 
@@ -194,10 +271,7 @@ function buildRows(
         sub: null,
         stats: row,
         active: filters.project === row.project_name,
-        filters:
-          filters.project === row.project_name
-            ? { project: null }
-            : { project: row.project_name },
+        filters: filters.project === row.project_name ? { project: null } : { project: row.project_name },
       });
     }
   } else if (dim === "provider") {
@@ -221,9 +295,7 @@ function buildRows(
         sub: null,
         stats: row,
         active,
-        filters: active
-          ? { provider: null, model: null }
-          : { provider: row.provider, model: null },
+        filters: active ? { provider: null, model: null } : { provider: row.provider, model: null },
       });
     }
   } else {

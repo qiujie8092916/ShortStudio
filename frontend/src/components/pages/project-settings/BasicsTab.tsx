@@ -6,12 +6,11 @@ import { DurationTierPicker } from "@/components/shared/model-config/DurationTie
 import { EpisodeTargetDurationField } from "@/components/shared/model-config/EpisodeTargetDurationField";
 import { RouteLockBadge } from "@/components/shared/model-config/GenerationRouteCards";
 import { ROUTE_META } from "@/components/shared/model-config/generation-route-meta";
+import { GridStoryboardBar } from "@/components/shared/model-config/GridStoryboardBar";
 import { InlineWarning } from "@/components/shared/InlineWarning";
 import { SpeechRateField } from "@/components/shared/model-config/SpeechRateField";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 
-import { type ProjectFacts, type ProjectSettingsForm, type StoryField } from "./project-settings-form";
+import { gridToggleVisible, type ProjectFacts, type ProjectSettingsForm } from "./project-settings-form";
 import { SettingsBlock, TabHeader } from "./SettingsBlock";
 
 const ASPECT_RATIOS = [
@@ -64,10 +63,6 @@ export function BasicsTab({ value, savedValue, onChange, facts }: BasicsTabProps
         {value.aspectRatio !== savedValue.aspectRatio && <InlineWarning message={t("aspect_ratio_change_warning")} />}
       </SettingsBlock>
 
-      {facts.contentMode === "ad" ? null : (
-        <StoryBlock value={value} onChange={onChange} />
-      )}
-
       <SettingsBlock title={t("generation_route")} aside={<RouteLockBadge />}>
         <div className="rounded-lg border border-border px-3.5 py-2.5">
           <div className="flex items-baseline gap-2">
@@ -76,6 +71,12 @@ export function BasicsTab({ value, savedValue, onChange, facts }: BasicsTabProps
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">{t(route.descKey)}</p>
         </div>
+        {gridToggleVisible(facts) && (
+          <GridStoryboardBar
+            checked={value.gridStoryboard}
+            onToggle={(next) => onChange((prev) => ({ ...prev, gridStoryboard: next }))}
+          />
+        )}
       </SettingsBlock>
 
       <SettingsBlock title={t("project_settings_pacing_title")}>
@@ -99,43 +100,5 @@ export function BasicsTab({ value, savedValue, onChange, facts }: BasicsTabProps
         </div>
       </SettingsBlock>
     </div>
-  );
-}
-
-const STORY_LINES: { field: StoryField; multiline: boolean }[] = [
-  { field: "synopsis", multiline: true },
-  { field: "genre", multiline: false },
-  { field: "theme", multiline: false },
-  { field: "world_setting", multiline: true },
-];
-
-function StoryBlock({ value, onChange }: Pick<BasicsTabProps, "value" | "onChange">) {
-  const { t } = useTranslation("dashboard");
-  const id = useId();
-  return (
-    <SettingsBlock title={t("project_settings_story_title")} description={t("project_settings_story_desc")}>
-      <div className="@container max-w-[40em]">
-        <div className="grid grid-cols-1 gap-3 @md:grid-cols-2">
-          {STORY_LINES.map(({ field, multiline }) => {
-            const fieldId = `${id}-${field}`;
-            const props = {
-              id: fieldId,
-              value: value.story[field],
-              placeholder: t(`project_settings_story_placeholder_${field}`),
-              onChange: (event: { target: { value: string } }) =>
-                onChange((prev) => ({ ...prev, story: { ...prev.story, [field]: event.target.value } })),
-            };
-            return (
-              <div key={field} className={cn("flex min-w-0 flex-col gap-1.5", multiline && "@md:col-span-2")}>
-                <label htmlFor={fieldId} className="text-xs font-medium text-muted-foreground">
-                  {t(`project_settings_story_${field}`)}
-                </label>
-                {multiline ? <Textarea {...props} /> : <Input {...props} />}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </SettingsBlock>
   );
 }

@@ -1,17 +1,20 @@
+import { FormHeading } from "@/components/shared/page-shell/FormSurface";
+import { ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useSearch, Link } from "wouter";
 import { ChevronRight, Download, File, Folder, FolderOpen, Loader2, RefreshCw, Trash2 } from "lucide-react";
 
 import { API } from "@/api";
 import { DetailPane } from "@/components/shared/master-detail/DetailPane";
 import { TruncatedText } from "@/components/shared/TruncatedText";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAppStore } from "@/stores/app-store";
-import type { FileViewEntry, FileViewOwner } from "@/types";
+import type { FileViewEntry } from "@/types";
 import { errMsg } from "@/utils/async";
 import { formatShortDateTime } from "@/utils/date-format";
 import { downloadBlob } from "@/utils/download";
@@ -20,7 +23,7 @@ import { cn } from "cn";
 
 import { FilePreview } from "./FilePreview";
 import { TrashSection } from "./TrashSection";
-import { canDeleteFile } from "./file-view-model";
+import { canDeleteFile, crossRouteFocus, ownerTarget } from "./file-view-model";
 
 type DirectoryState =
   | { status: "loading" }
@@ -51,7 +54,10 @@ function useDirectories(projectName: string, refreshKey: number) {
       API.getFileView(projectName, path, { signal })
         .then((listing) => {
           if (signal?.aborted) return;
-          setDirectories((current) => ({ ...current, [path]: { status: "ready", entries: listing.entries } }));
+          setDirectories((current) => ({
+            ...current,
+            [path]: { status: "ready", entries: listing.entries },
+          }));
         })
         .catch((error: unknown) => {
           if (signal?.aborted) return;
@@ -81,7 +87,10 @@ function useDirectories(projectName: string, refreshKey: number) {
     setDirectories((current) => {
       const directory = current[parent];
       if (directory?.status !== "ready") return current;
-      return { ...current, [parent]: { status: "ready", entries: directory.entries.filter((entry) => entry.path !== path) } };
+      return {
+        ...current,
+        [parent]: { status: "ready", entries: directory.entries.filter((entry) => entry.path !== path) },
+      };
     });
   }, []);
 
@@ -94,14 +103,14 @@ function parentPath(path: string): string {
 
 function findEntry(directories: Record<string, DirectoryState>, path: string): FileViewEntry | null {
   const directory = directories[parentPath(path)];
-  return directory?.status === "ready" ? (directory.entries.find((entry) => entry.path === path) ?? null) : null;
+  return directory?.status === "ready"
+    ? (directory.entries.find((entry) => entry.path === path) ?? null)
+    : null;
 }
 
 type FileViewSection = "files" | "trash";
 
-export type OpenFileOwner = (owner: FileViewOwner) => (() => void) | null;
-
-export function FileView({ projectName, openOwner }: { projectName: string; openOwner: OpenFileOwner }) {
+export function FileView({ projectName }: { projectName: string }) {
   const { t } = useTranslation("dashboard");
   const [section, setSection] = useState<FileViewSection>("files");
   const [trashMounted, setTrashMounted] = useState(false);
@@ -122,7 +131,7 @@ export function FileView({ projectName, openOwner }: { projectName: string; open
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 flex-col gap-2 border-b border-border px-6 py-3">
         <div className="min-w-0">
-          <h2 className="text-base font-semibold">{t("file_view_title")}</h2>
+          <FormHeading className="text-base font-semibold">{t("file_view_title")}</FormHeading>
           <p className="text-sm text-muted-foreground">{t("file_view_description")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -137,7 +146,11 @@ export function FileView({ projectName, openOwner }: { projectName: string; open
               <TabsTrigger value="files" id={tabId("files")} aria-controls={panelId("files")}>
                 {t("file_view_section_files")}
               </TabsTrigger>
-              <TabsTrigger value="trash" id={tabId("trash")} aria-controls={trashMounted ? panelId("trash") : undefined}>
+              <TabsTrigger
+                value="trash"
+                id={tabId("trash")}
+                aria-controls={trashMounted ? panelId("trash") : undefined}
+              >
                 {t("file_view_section_trash")}
               </TabsTrigger>
             </TabsList>
@@ -149,7 +162,7 @@ export function FileView({ projectName, openOwner }: { projectName: string; open
         </div>
       </header>
       <div {...panelProps("files")}>
-        <FilesSection projectName={projectName} refreshKey={refreshKey} openOwner={openOwner} />
+        <FilesSection projectName={projectName} refreshKey={refreshKey} />
       </div>
       {trashMounted ? (
         <div {...panelProps("trash")}>
@@ -160,19 +173,16 @@ export function FileView({ projectName, openOwner }: { projectName: string; open
   );
 }
 
-function FilesSection({
-  projectName,
-  refreshKey,
-  openOwner,
-}: {
-  projectName: string;
-  refreshKey: number;
-  openOwner: OpenFileOwner;
-}) {
+function FilesSection({ projectName, refreshKey }: { projectName: string; refreshKey: number }) {
   const { t } = useTranslation("dashboard");
   const { directories, load, retry, dropEntry } = useDirectories(projectName, refreshKey);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const lastButton = useRef<HTMLElement | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (selectedPath && backButton.current?.offsetWidth) backButton.current.focus();
+  }, [selectedPath]);
   const selected = selectedPath === null ? null : findEntry(directories, selectedPath);
   const [checked, setChecked] = useState<ReadonlyMap<string, FileViewEntry>>(new Map());
   const [deleting, setDeleting] = useState(false);
@@ -201,32 +211,38 @@ function FilesSection({
     if (deleting) return;
     setDeleting(true);
     try {
-      await Promise.all(entries.map(async (entry) => {
-        try {
-          const { record } = await API.deleteFileViewEntry(projectName, entry.path);
-          dropEntry(entry.path);
-          setSelectedPath((current) => (current === entry.path ? null : current));
-          setChecked((current) => {
-            const next = new Map(current);
-            next.delete(entry.path);
-            return next;
-          });
-          useAppStore.getState().pushToast(t("file_view_moved_to_trash", { name: entry.name }), "info", {
-            action: {
-              label: t("trash_restore"),
-              onClick: () => {
-                API.restoreTrashRecord(projectName, record.id)
-                  .catch((error: unknown) => {
-                    useAppStore.getState().pushToast(t("trash_action_failed", { message: errMsg(error) }), "error");
-                  })
-                  .finally(() => useAppStore.getState().invalidateTrash());
+      await Promise.all(
+        entries.map(async (entry) => {
+          try {
+            const { record } = await API.deleteFileViewEntry(projectName, entry.path);
+            dropEntry(entry.path);
+            setSelectedPath((current) => (current === entry.path ? null : current));
+            setChecked((current) => {
+              const next = new Map(current);
+              next.delete(entry.path);
+              return next;
+            });
+            useAppStore.getState().pushToast(t("file_view_moved_to_trash", { name: entry.name }), "info", {
+              action: {
+                label: t("trash_restore"),
+                onClick: () => {
+                  API.restoreTrashRecord(projectName, record.id)
+                    .catch((error: unknown) => {
+                      useAppStore
+                        .getState()
+                        .pushToast(t("trash_action_failed", { message: errMsg(error) }), "error");
+                    })
+                    .finally(() => useAppStore.getState().invalidateTrash());
+                },
               },
-            },
-          });
-        } catch (error) {
-          useAppStore.getState().pushToast(t("file_view_delete_failed", { name: entry.name, message: errMsg(error) }), "error");
-        }
-      }));
+            });
+          } catch (error) {
+            useAppStore
+              .getState()
+              .pushToast(t("file_view_delete_failed", { name: entry.name, message: errMsg(error) }), "error");
+          }
+        }),
+      );
     } finally {
       setDeleting(false);
       useAppStore.getState().invalidateTrash();
@@ -234,15 +250,24 @@ function FilesSection({
   };
 
   return (
-    <div className="flex min-h-0 flex-1">
+    <div className="st-file-browser flex min-h-0 flex-1" data-detail={!!selected}>
       <nav
         aria-label={t("file_view_tree_label")}
         className="relative flex w-[clamp(240px,32cqw,360px)] shrink-0 flex-col overflow-y-auto border-r px-2 py-3 [scrollbar-gutter:stable]"
       >
         {checked.size > 0 ? (
           <div className="flex flex-wrap items-center gap-2 px-2 pb-3">
-            <Button variant="outline" size="sm" disabled={deleting} onClick={() => void moveToTrash([...checked.values()])}>
-              {deleting ? <Loader2 data-icon="inline-start" aria-hidden className="animate-spin" /> : <Trash2 data-icon="inline-start" aria-hidden />}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={deleting}
+              onClick={() => void moveToTrash([...checked.values()])}
+            >
+              {deleting ? (
+                <Loader2 data-icon="inline-start" aria-hidden className="animate-spin" />
+              ) : (
+                <Trash2 data-icon="inline-start" aria-hidden />
+              )}
               {t("file_view_delete_selected", { total: checked.size })}
             </Button>
             <Button variant="ghost" size="sm" disabled={deleting} onClick={() => setChecked(new Map())}>
@@ -256,7 +281,10 @@ function FilesSection({
           expanded={expanded}
           selectedPath={selectedPath}
           onToggle={toggle}
-          onSelect={(entry) => setSelectedPath(entry.path)}
+          onSelect={(entry) => {
+            lastButton.current = document.activeElement as HTMLElement;
+            setSelectedPath(entry.path);
+          }}
           onRetry={retry}
           checked={checked}
           deleting={deleting}
@@ -264,7 +292,28 @@ function FilesSection({
         />
       </nav>
       {selected ? (
-        <FileDetail key={selected.path} projectName={projectName} entry={selected} deleting={deleting} onDelete={() => void moveToTrash([selected])} openOwner={openOwner} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <Button
+            ref={backButton}
+            className="st-files-back"
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setSelectedPath(null);
+              requestAnimationFrame(() => lastButton.current?.focus());
+            }}
+          >
+            <ArrowLeft aria-hidden />
+            {t("file_view_tree_label")}
+          </Button>
+          <FileDetail
+            key={selected.path}
+            projectName={projectName}
+            entry={selected}
+            deleting={deleting}
+            onDelete={() => void moveToTrash([selected])}
+          />
+        </div>
       ) : (
         <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center">
           <Empty>
@@ -296,7 +345,18 @@ interface DirectoryListProps {
 
 function DirectoryList(props: DirectoryListProps) {
   const { t } = useTranslation("dashboard");
-  const { path, directories, expanded, selectedPath, onToggle, onSelect, onRetry, checked, deleting, onCheck } = props;
+  const {
+    path,
+    directories,
+    expanded,
+    selectedPath,
+    onToggle,
+    onSelect,
+    onRetry,
+    checked,
+    deleting,
+    onCheck,
+  } = props;
   const state = directories[path];
   if (!state || state.status === "loading") {
     return <p className="px-2 py-1 text-xs text-muted-foreground">{t("file_view_loading")}</p>;
@@ -318,7 +378,8 @@ function DirectoryList(props: DirectoryListProps) {
     <ul className="flex flex-col gap-px">
       {state.entries.map((entry) => {
         const open = expanded.has(entry.path);
-        const rowClass = "focus-ring flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm transition-colors duration-fast";
+        const rowClass =
+          "focus-ring flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm transition-colors duration-fast";
         if (entry.type === "directory") {
           const Icon = open ? FolderOpen : Folder;
           return (
@@ -329,10 +390,15 @@ function DirectoryList(props: DirectoryListProps) {
                 onClick={() => onToggle(entry.path)}
                 className={cn(rowClass, "text-subtle-foreground hover:bg-muted/60 hover:text-foreground")}
               >
-                <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
+                <ChevronRight
+                  aria-hidden
+                  className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
+                />
                 <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                 <TruncatedText text={entry.name} focusable={false} className="flex-1" />
-                <span className="num shrink-0 text-xs text-muted-foreground">{formatFileSize(entry.size)}</span>
+                <span className="num shrink-0 text-xs text-muted-foreground">
+                  {formatFileSize(entry.size)}
+                </span>
               </button>
               {open ? (
                 <div className="pl-4">
@@ -361,13 +427,15 @@ function DirectoryList(props: DirectoryListProps) {
               className={cn(
                 rowClass,
                 canDeleteFile(entry) ? "flex-1" : "pl-7",
-                active ? "bg-primary/15 text-foreground" : "text-subtle-foreground hover:bg-muted/60 hover:text-foreground",
+                active
+                  ? "bg-primary/15 text-foreground"
+                  : "text-subtle-foreground hover:bg-muted/60 hover:text-foreground",
               )}
             >
               <File aria-hidden className="size-4 shrink-0 self-start mt-0.5 text-muted-foreground" />
               <span className="flex min-w-0 flex-1 flex-col">
                 <TruncatedText text={entry.name} focusable={false} />
-                <span className="text-xs text-muted-foreground">
+                <span className={cn("text-xs", active ? "text-foreground" : "text-muted-foreground")}>
                   {entry.role ? `${t(`file_view_role_${entry.role}`)} · ` : null}
                   <span className="num">{formatFileSize(entry.size)}</span>
                   {entry.remote_only ? ` · ${t("file_view_remote_only")}` : null}
@@ -386,17 +454,16 @@ function FileDetail({
   entry,
   deleting,
   onDelete,
-  openOwner,
 }: {
   projectName: string;
   entry: FileViewEntry;
   deleting: boolean;
   onDelete: () => void;
-  openOwner: OpenFileOwner;
 }) {
   const { t } = useTranslation("dashboard");
   const [downloading, setDownloading] = useState(false);
-  const openInHost = entry.owner && openOwner(entry.owner);
+  const fromGallery = new URLSearchParams(useSearch()).get("from") === "works";
+  const target = ownerTarget(entry.owner, projectName, fromGallery);
   const unreferencedSource = entry.role === "unreferenced" && entry.owner?.kind === "source";
   const deletable = canDeleteFile(entry);
   const description = entry.role
@@ -409,7 +476,9 @@ function FileDetail({
     try {
       downloadBlob(await API.getFileViewContent(projectName, entry.path, { download: true }), entry.name);
     } catch (error) {
-      useAppStore.getState().pushToast(t("file_view_download_failed", { name: entry.name, message: errMsg(error) }), "error");
+      useAppStore
+        .getState()
+        .pushToast(t("file_view_download_failed", { name: entry.name, message: errMsg(error) }), "error");
     } finally {
       setDownloading(false);
     }
@@ -432,10 +501,17 @@ function FileDetail({
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {openInHost && entry.owner ? (
-          <Button variant="outline" size="sm" onClick={openInHost}>
-            {t(`file_view_open_${entry.owner.kind}`)}
-          </Button>
+        {target ? (
+          <Link
+            href={target.href}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+            onClick={() => {
+              if (target.focus)
+                useAppStore.getState().triggerScrollTo(crossRouteFocus(target.focus, projectName));
+            }}
+          >
+            {t(target.labelKey)}
+          </Link>
         ) : null}
         <Button variant="outline" size="sm" disabled={downloading} onClick={() => void download()}>
           {downloading ? (
@@ -463,7 +539,9 @@ function FileDetail({
     <DetailPane header={header}>
       <div className="flex flex-col gap-4 px-6 py-4">
         {description ? <p className="text-sm text-subtle-foreground">{description}</p> : null}
-        {entry.remote_only ? <p className="text-sm text-subtle-foreground">{t("file_view_remote_only_desc")}</p> : null}
+        {entry.remote_only ? (
+          <p className="text-sm text-subtle-foreground">{t("file_view_remote_only_desc")}</p>
+        ) : null}
         <FilePreview key={`${entry.modified_at}:${entry.size}`} projectName={projectName} entry={entry} />
       </div>
     </DetailPane>

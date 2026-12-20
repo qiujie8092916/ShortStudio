@@ -110,3 +110,17 @@ class TestSummaryDailyBuckets:
         response = summary_client.get("/api/v1/usage/summary?until=0001-01-01T00:00:00Z")
         assert response.status_code == 422
         assert response.json()["detail"] == "起止时刻超出可表示的时间范围，请检查后重试"
+
+
+async def test_reporting_rate_preserves_original_charges(summary_client, db_factory):
+    async with db_factory() as session:
+        await seed_call(session, cost=1.0)
+        await seed_call(session, currency="CNY", cost=8.0)
+
+    url = "/api/v1/usage/summary"
+    for rate, total in [(8, 2), (4, 3)]:
+        body = summary_client.get(url, params={"usd_cny": rate}).json()
+        assert body["kpi"]["cost"] == {"USD": total}
+        assert body["daily"][0]["cost_by_media_type"]["image"] == total
+    assert summary_client.get(url).json()["kpi"]["cost"] == {"CNY": 8, "USD": 1}
+    assert summary_client.get(url, params={"usd_cny": 0}).status_code == 422

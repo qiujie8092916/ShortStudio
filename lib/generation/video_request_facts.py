@@ -1,4 +1,4 @@
-"""纯同步视频请求事实与项目级视频能力投影（ADR 0015）。
+"""纯同步视频请求事实与项目级视频能力投影（ADR 0086）。
 
 只消费两份已就绪输入：单次解析产出的不可变能力快照，以及当前项目的纯字典偏好。
 不访问数据库，也不回查配置解析器。
@@ -92,7 +92,7 @@ class VideoRequestFacts:
 
     ``resolution`` 为 None 表示请求不携带分辨率参数。``supported_durations`` 是模型声明的全集，
     ``allowed_durations`` 是按请求分辨率、参考图与尾帧收窄后的档位，``excluded_durations`` 给出全集中
-    每个被排除秒数的成因。时长由端点固定时（ADR 0014）三者都是合法空集。
+    每个被排除秒数的成因。时长由端点固定时（``docs/adr/0082``）三者都是合法空集。
 
     音轨四项：``requested_generate_audio`` 是用户的音频开关，``generate_audio`` 是计价口径的
     有无音轨，``has_audio_track`` 是成片有无音轨，``audio_switch_controllable`` 是开关是否可控。
@@ -243,6 +243,20 @@ def planning_durations(facts: VideoRequestFacts) -> list[int]:
     if facts.duration_endpoint_fixed:
         return list(ENDPOINT_FIXED_PLANNING_DURATIONS)
     return []
+
+
+def reference_migration_durations(
+    with_references: VideoRequestFacts | VideoRequestFactsFailure,
+    without_references: VideoRequestFacts | VideoRequestFactsFailure,
+) -> list[int] | None:
+    """参考路线草稿结构收编用的时长全集：r2v 与 i2v 两桶声明全集的并集；任一桶解析不出时为 None。
+
+    内容确认转换与 web 内容确认两个在线入口共用这一处，谁先迁移落盘都得到同一组档位成员。
+    """
+
+    if isinstance(with_references, VideoRequestFacts) and isinstance(without_references, VideoRequestFacts):
+        return sorted(set(with_references.supported_durations) | set(without_references.supported_durations))
+    return None
 
 
 def audio_switch_conflict(facts: VideoRequestFacts) -> VideoRequestFactsFailure | None:
@@ -565,24 +579,3 @@ def end_frame_duration_failure(facts: VideoRequestFacts, duration: object) -> Vi
         (("duration", int(seconds)), ("supported", ", ".join(str(d) for d in facts.allowed_durations))),
         action="fix_input",
     )
-
-
-def storyboard_duration_failure(facts: VideoRequestFacts, duration: object) -> VideoRequestFactsFailure | None:
-    """按本镜实际模型、分辨率和尾帧检查秒数，保留尾帧特有的修复指引。"""
-    if duration is None or not facts.allowed_durations:
-        return None
-    if failure := end_frame_duration_failure(facts, duration):
-        return failure
-    try:
-        seconds = float(duration) if isinstance(duration, int | float | str) else None
-    except ValueError:
-        seconds = None
-    if seconds is None or not seconds.is_integer() or isinstance(duration, bool):
-        return VideoRequestFactsFailure("video_duration_invalid", (("duration", duration),), action="fix_input")
-    if int(seconds) not in facts.allowed_durations:
-        return VideoRequestFactsFailure(
-            "video_duration_not_supported",
-            (("duration", int(seconds)), ("supported", ", ".join(map(str, facts.allowed_durations)))),
-            action="fix_input",
-        )
-    return None

@@ -9,7 +9,6 @@ from lib.config.resolver import (
 from lib.config.service import (
     ConfigService,
 )
-from lib.script.shot_models import shot_project
 from lib.video_runtime.image_resolution import ImageRuntime
 from lib.video_runtime.resolution import VideoRuntime
 
@@ -84,7 +83,7 @@ class TestLayeredBackendSkeleton:
             assert (resolved.provider_id, resolved.model_id) == ("ark", "doubao-seedream-4-5-251128")
 
     async def test_empty_global_bucket_follows_default(self, db_factory):
-        """全局桶键存在但为空字符串 → 回退全局默认层。"""
+        """全局桶键存在但为空字符串 → 回退全局默认层（docs/adr/0054）。"""
         async with db_factory() as session:
             svc = ConfigService(session)
             await svc.set_setting("default_image_backend_t2i", "")
@@ -94,43 +93,12 @@ class TestLayeredBackendSkeleton:
         assert (resolved.provider_id, resolved.model_id) == ("ark", "doubao-seedream-4-5-251128")
 
     async def test_project_bare_provider_is_rejected(self, db_factory):
-        """项目层的裸内置供应商报错，不按目录推荐补模型，也不回退全局默认（ADR 0013）。"""
+        """项目层的裸内置供应商报错，不按目录推荐补模型，也不回退全局默认（docs/adr/0099）。"""
         async with db_factory() as session:
             await ConfigService(session).set_setting("default_image_backend", "ark/doubao-seedream-4-5-251128")
             await session.commit()
         with pytest.raises(ModelNotInCatalogError):
             await ImageRuntime(ConfigResolver(db_factory)).read_identity({"image_provider_t2i": "openai"}, "t2i")
-
-    @pytest.mark.parametrize(
-        "chosen",
-        [
-            pytest.param(None, id="deleted"),
-            pytest.param({"endpoint": "openai-video"}, id="wrong-media"),
-            pytest.param({"endpoint": "openai-images-generations", "is_enabled": False}, id="disabled"),
-        ],
-    )
-    async def test_unavailable_shot_image_model_does_not_switch_to_provider_default(self, db_factory, chosen):
-        from lib.db.repositories.custom_provider_repo import CustomProviderRepository
-
-        models = [
-            {"model_id": "spare", "display_name": "Spare", "endpoint": "openai-images-generations", "is_default": True}
-        ]
-        if chosen is not None:
-            models.append({"model_id": "chosen", "display_name": "Chosen", **chosen})
-        async with db_factory() as session:
-            provider = await CustomProviderRepository(session).create_provider(
-                display_name="Relay",
-                discovery_format="openai",
-                base_url="https://example.com",
-                api_key="k",
-                models=models,
-            )
-            await session.commit()
-
-        project = shot_project({}, {"image_model": f"{provider.provider_id}/chosen"})
-        with pytest.raises(ModelNotInCatalogError) as exc:
-            await ImageRuntime(ConfigResolver(db_factory)).resolve(project, None, bucket="t2i")
-        assert exc.value.params == {"provider": provider.provider_id, "model": "chosen"}
 
 
 class TestPayloadPinnedVideoModel:
