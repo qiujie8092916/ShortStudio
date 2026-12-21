@@ -174,13 +174,25 @@ function Loaded({
     const openChat = new URLSearchParams(location.search).has("chat") && !(prefs.pinned && inline);
     return {
       prefs: openChat && editor ? { ...prefs, right: "chat" as const } : prefs,
-      drawer: openChat && editor && !inline ? "right" as const : null,
+      drawer: openChat && editor && !inline ? ("right" as const) : null,
       toolChat: openChat && !editor,
     };
   });
   const [prefs, store] = useState<Preferences>(initialLayout.prefs);
   const { right, pinned } = prefs;
   const search = useSearch();
+  useEffect(() => {
+    const key = "studio.resume." + info.draft_scope + "." + project;
+    const params = new URLSearchParams(search);
+    if (path.startsWith("/episodes/") && params.get("view") === "edit" && params.has("tl")) {
+      const timeline = params.get("tl")!;
+      if (/^\/episodes\/\d+$/.test(path) && /^[a-zA-Z0-9_-]+$/.test(timeline))
+        localStorage.setItem(key, path + "?view=edit&tl=" + timeline);
+    } else if (editor) {
+      const clip = params.get("clip");
+      localStorage.setItem(key, clip ? "/?clip=" + encodeURIComponent(clip) : "");
+    }
+  }, [path, search, editor, project, info.draft_scope]);
   const lastTool = useRef({ url: "/", label: tr("返回创作") });
   useEffect(() => {
     if (!asset)
@@ -265,7 +277,9 @@ function Loaded({
   const title = info.projects.find((p) => p.name === project)?.title;
   useEffect(() => {
     document.title = (title || tr("作品")) + " · " + BRAND.name;
-    return () => { document.title = brandDocumentTitle(); };
+    return () => {
+      document.title = brandDocumentTitle();
+    };
   }, [title, i18n.language]);
   useLeaveGuard({
     dirty: s.unsafe,
@@ -490,8 +504,13 @@ function Loaded({
           </div>
         )}
         {!warning && s.message && (
-          <div role="status" className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted px-4 py-1 text-sm">
-            <span className="min-w-0 truncate" title={s.message}>{s.message}</span>
+          <div
+            role="status"
+            className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted px-4 py-1 text-sm"
+          >
+            <span className="min-w-0 truncate" title={s.message}>
+              {s.message}
+            </span>
             <Button size="icon-sm" variant="ghost" aria-label={tr("关闭提示")} onClick={() => s.tell("")}>
               <X />
             </Button>

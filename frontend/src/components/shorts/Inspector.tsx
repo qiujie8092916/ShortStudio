@@ -1,3 +1,4 @@
+import { Link } from "wouter";
 import { ActorNotes } from "./ActorNotes";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Input } from "@/components/ui/input";
@@ -69,6 +70,7 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
           <label className="min-w-0 flex-1">
             {tr("创作类型")}
             <NativeSelect className="st-field" value={p.scene} onChange={(e) => scene(e.target.value)}>
+              {!Object.hasOwn(topics, p.scene) && <option value={p.scene}>{tr(p.scene)}</option>}
               {Object.keys(topics).map((t) => (
                 <option key={t} value={t} disabled={t === "参考跟拍" && !grid?.references}>
                   {tr(t)}
@@ -126,130 +128,153 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
             </label>
           </div>
         </details>
-        <label>
-          {tr("音轨")}
-          <NativeSelect
-            className="st-field"
-            value={p.audio}
-            disabled={!grid?.audio}
-            onChange={(e) => patch({ audio: e.target.value })}
-          >
-            <option value="forced">{tr("原声锁定 · 跟拍")}</option>
-            <option value="generate">{tr("生成声音")}</option>
-            <option value="none">{tr("静音")}</option>
-          </NativeSelect>
-        </label>
-        {grid?.references && (
-          <details key={"voice" + p.scene + !!p.voice} open={p.scene === "口播" || !!p.voice}>
-            <summary>{tr("对白与声线")}</summary>
-            <MediaField s={s} kind="voice" />
-            {p.voice && <Preview project={s.project} path={p.voice} audio label={tr("独立声线")} />}
-          </details>
-        )}
-        <div className="space-y-3 border-t pt-4">
-          <div className="flex items-end gap-2">
-            <label className="min-w-0 flex-1">
-              {tr("生成引擎")}
-              <NativeSelect className="st-field" value={p.engine} onChange={(e) => engine(e.target.value)}>
-                {!grid && <option value={p.engine}>{tr("引擎不可用")}</option>}
-                {Object.entries(info.engines).map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
-                  </option>
-                ))}
+        {!Object.keys(info.engines).length ? (
+          <section className="space-y-2 rounded-lg border bg-muted/25 p-3 text-sm">
+            <p>{tr("尚未配置视频引擎。可先导入视频或保存草稿。")}</p>
+            <Link className="text-primary underline" href="/settings?section=capabilities">
+              {tr("连接创作服务")}
+            </Link>
+          </section>
+        ) : (
+          <>
+            <label>
+              {tr("音轨")}
+              <NativeSelect
+                className="st-field"
+                value={p.audio}
+                disabled={!grid?.audio}
+                onChange={(e) => patch({ audio: e.target.value })}
+              >
+                <option value="forced">{tr("原声锁定 · 跟拍")}</option>
+                <option value="generate">{tr("生成声音")}</option>
+                <option value="none">{tr("静音")}</option>
               </NativeSelect>
             </label>
-            <Button
-              size="icon"
-              variant="outline"
-              title={tr("检查本机服务")}
-              aria-label={tr("检查本机服务")}
-              onClick={() => setRefresh(refresh + 1)}
-            >
-              <RefreshCw />
-            </Button>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {!grid
-              ? tr("请选择已配置的引擎")
-              : status.error ||
-                (!status.data
-                  ? tr("连接中…")
-                  : (status.data.ready ? tr("可连接") : tr("未就绪或不支持模型列表")) +
-                    " · " +
-                    status.data.adapter +
-                    " · " +
-                    (grid.references ? tr("支持参考和声音") : tr("仅文字 · 静音")))}
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <label>
-              {tr("生成尺寸")}
-              <Input className="st-field" value={p.size} onChange={(e) => patch({ size: e.target.value })} />
-            </label>
-            {grid && (
-              <label>
-                {tr("目标时长（秒）")}
-                <Input
-                  type="number"
-                  className="st-field"
-                  key={p.engine + ":" + p.frames}
-                  step="any"
-                  min={grid.minimum / grid.fps}
-                  max={grid.maximum / grid.fps}
-                  defaultValue={Number((p.frames / grid.fps).toFixed(3))}
-                  onBlur={(e) => {
-                    const t = e.currentTarget.valueAsNumber;
-                    if (t > 0 && t <= grid.maximum / grid.fps) {
-                      const n = framesFor(t, grid);
-                      if (n !== p.frames) patch({ frames: n });
-                    }
-                    e.currentTarget.value = String(p.frames / grid.fps);
-                  }}
-                />
-              </label>
+            {grid?.references && (
+              <details key={"voice" + p.scene + !!p.voice} open={p.scene === "口播" || !!p.voice}>
+                <summary>{tr("对白与声线")}</summary>
+                <MediaField s={s} kind="voice" />
+                {p.voice && <Preview project={s.project} path={p.voice} audio label={tr("独立声线")} />}
+              </details>
             )}
-            <label>
-              {tr("帧数")}
-              <Input
-                className="st-field"
-                type="number"
-                min={grid?.minimum}
-                max={grid?.maximum}
-                step={grid?.step}
-                value={p.frames || ""}
-                onChange={(e) => patch({ frames: Number(e.target.value) })}
-              />
-            </label>
-          </div>
-          {grid && (
-            <p className="text-xs text-muted-foreground">
-              {grid.fps} fps · {grid.minimum}–{grid.maximum} {tr("帧 · 步长")} {grid.step}
-            </p>
-          )}
-          <details>
-            <summary>{tr("高级采样参数")}</summary>
-            {(["seed", "steps", "cfg"] as const).map((key, i) => (
-              <label key={key}>
-                {[tr("种子"), tr("步数 · 0 跟随引擎"), "CFG"][i]}
-                <Input
-                  className="st-field"
-                  type="number"
-                  min={0}
-                  max={[2147483647, 100, 30][i]}
-                  step={i === 2 ? 0.1 : 1}
-                  disabled={i !== 0 && !grid?.references}
-                  value={p[key]}
-                  onChange={(e) => patch({ [key]: Number(e.target.value) })}
-                />
-              </label>
-            ))}
-          </details>
-        </div>
+            <div className="space-y-3 border-t pt-4">
+              <div className="flex items-end gap-2">
+                <label className="min-w-0 flex-1">
+                  {tr("生成引擎")}
+                  <NativeSelect
+                    className="st-field"
+                    value={p.engine}
+                    onChange={(e) => engine(e.target.value)}
+                  >
+                    {!grid && <option value={p.engine}>{tr("引擎不可用")}</option>}
+                    {Object.entries(info.engines).map(([key, label]) => (
+                      <option key={key} value={key}>
+                        {label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </label>
+                <Button
+                  size="icon"
+                  variant="outline"
+                  title={tr("检查本机服务")}
+                  aria-label={tr("检查本机服务")}
+                  onClick={() => setRefresh(refresh + 1)}
+                >
+                  <RefreshCw />
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {!grid
+                  ? tr("请选择已配置的引擎")
+                  : status.error ||
+                    (!status.data
+                      ? tr("连接中…")
+                      : (status.data.ready ? tr("可连接") : tr("未就绪或不支持模型列表")) +
+                        " · " +
+                        status.data.adapter +
+                        " · " +
+                        (grid.references ? tr("支持参考和声音") : tr("仅文字 · 静音")))}
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <label>
+                  {tr("生成尺寸")}
+                  <Input
+                    className="st-field"
+                    value={p.size}
+                    onChange={(e) => patch({ size: e.target.value })}
+                  />
+                </label>
+                {grid && (
+                  <label>
+                    {tr("目标时长（秒）")}
+                    <Input
+                      type="number"
+                      className="st-field"
+                      key={p.engine + ":" + p.frames}
+                      step="any"
+                      min={grid.minimum / grid.fps}
+                      max={grid.maximum / grid.fps}
+                      defaultValue={Number((p.frames / grid.fps).toFixed(3))}
+                      onBlur={(e) => {
+                        const t = e.currentTarget.valueAsNumber;
+                        if (t > 0 && t <= grid.maximum / grid.fps) {
+                          const n = framesFor(t, grid);
+                          if (n !== p.frames) patch({ frames: n });
+                        }
+                        e.currentTarget.value = String(p.frames / grid.fps);
+                      }}
+                    />
+                  </label>
+                )}
+                <label>
+                  {tr("帧数")}
+                  <Input
+                    className="st-field"
+                    type="number"
+                    min={grid?.minimum}
+                    max={grid?.maximum}
+                    step={grid?.step}
+                    value={p.frames || ""}
+                    onChange={(e) => patch({ frames: Number(e.target.value) })}
+                  />
+                </label>
+              </div>
+              {grid && (
+                <p className="text-xs text-muted-foreground">
+                  {grid.fps} fps · {grid.minimum}–{grid.maximum} {tr("帧 · 步长")} {grid.step}
+                </p>
+              )}
+              <details>
+                <summary>{tr("高级采样参数")}</summary>
+                {(["seed", "steps", "cfg"] as const).map((key, i) => (
+                  <label key={key}>
+                    {[tr("种子"), tr("步数 · 0 跟随引擎"), "CFG"][i]}
+                    <Input
+                      className="st-field"
+                      type="number"
+                      min={0}
+                      max={[2147483647, 100, 30][i]}
+                      step={i === 2 ? 0.1 : 1}
+                      disabled={i !== 0 && !grid?.references}
+                      value={p[key]}
+                      onChange={(e) => patch({ [key]: Number(e.target.value) })}
+                    />
+                  </label>
+                ))}
+              </details>
+            </div>
+          </>
+        )}
       </div>
       <div className="shrink-0 space-y-2 border-t bg-muted/25 p-4">
         <div className="flex items-center justify-between text-xs text-muted-foreground">
           <span>
-            {duration(p)} · {tr("暂无法估价")}
+            {grid && (
+              <>
+                {duration(p)} · {tr("暂无法估价")}
+              </>
+            )}
           </span>
           {s.dirty && (
             <Button variant="ghost" size="xs" onClick={s.reset}>
@@ -270,19 +295,21 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
             <Save />
             {tr("保存草稿")}
           </Button>
-          <Button
-            disabled={!p.episode || !grid || !!pending || !!s.busy}
-            className="flex-1"
-            size="lg"
-            onClick={s.check}
-          >
-            <Sparkles />
-            {pending
-              ? tr(pending.started ? "生成中" : "排队中")
-              : versions.length
-                ? tr("再生成一版")
-                : tr("生成视频")}
-          </Button>
+          {(grid || pending || Object.keys(info.engines).length > 0) && (
+            <Button
+              disabled={!p.episode || !grid || !!pending || !!s.busy}
+              className="flex-1"
+              size="lg"
+              onClick={s.check}
+            >
+              <Sparkles />
+              {pending
+                ? tr(pending.started ? "生成中" : "排队中")
+                : versions.length
+                  ? tr("再生成一版")
+                  : tr("生成视频")}
+            </Button>
+          )}
         </div>
       </div>
     </>

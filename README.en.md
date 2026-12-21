@@ -1,61 +1,45 @@
 # ShortStudio · Short video creation workspace
 
-[中文](README.md) · [Workflow and configuration](SHORT_VIDEO.md) · [Upstream ArcReel](https://github.com/ArcReel/ArcReel)
+[中文](README.md) · [Workflow and configuration](SHORT_VIDEO.md)
 
 Start with your own footage or connect a generation engine to work from a prompt. Keep source media, takes, review notes and finished videos together, so you can revisit a project and try a different cut.
 
 ![ShortStudio with project media, a vertical preview, clip properties and a timeline](docs/assets/shortstudio-editor.png)
 
-## Make your first cut
+[First cut](website/i18n/en/docusaurus-plugin-content-docs/current/guide/getting-started.md) · [Manual setup and restore](website/i18n/en/docusaurus-plugin-content-docs/current/ops/deployment.md) · [AI capabilities](website/i18n/en/docusaurus-plugin-content-docs/current/guide/providers.md) · [Troubleshooting](website/i18n/en/docusaurus-plugin-content-docs/current/guide/faq.md)
 
-1. Create a project and import a video. You can edit existing footage without configuring a model.
-2. Select a clip and drag its edges to trim. Add a still image or music from Project media. Write captions or import an SRT file.
-3. Export the edit. Check frame size, frame rate and clip order. Preview or download the MP4 from Export history.
+## Get started
 
-| Goal | Workflow |
-| --- | --- |
-| Try a variation | Generate another take, switch thumbnails and compare side by side |
-| Extend a video | Add a clip or drag one from Project media |
-| Keep an existing edit | Copy the edit and replace one occurrence of a take |
-| Reuse a clip | Export it directly or save the clip as a separate project |
-| Check retries and cost | Compare production tasks, model calls and chat history. Estimates depend on provider pricing |
-
-## Run with Docker Compose
-
-Clone the source and run the following commands from the repository root.
-
-```bash
-git clone https://github.com/qiujie8092916/ShortStudio.git
-cd ShortStudio
-```
-
-> Use a separate, empty data directory and database for a new installation. ShortStudio is maintained independently. Database migrations and project formats can differ from ArcReel. Keep your existing data and backups, and avoid sharing storage between services. The `main` branch distributes source code. Pushing changes does not publish container images.
-
-Install Docker with the Compose plugin. Create an empty data directory and a private environment file outside the repository. Replace the example path and password.
-
-```dotenv
-STUDIO_DATA=/absolute/path/to/studio-data
-AUTH_USERNAME=admin
-AUTH_PASSWORD=replace-with-a-unique-random-password
-```
-
-The About page shows the installed version and bundled help by default. To enable update checks, set `SHORTSTUDIO_RELEASE_REPO=owner/repository` in the private environment file and recreate the container. The page queries GitHub Releases for that public repository only. It never installs updates.
-
-From the root of this checkout, run the following commands with your private file path.
+Install Git and Docker with Compose v2 supporting `--wait`. The first source build fetches dependencies. The optional launcher requires Python 3.10+ (use python3 or py if appropriate).
 
 ```sh
-docker compose --env-file /path/to/private.env -f compose.studio.yaml config --quiet
-docker compose --env-file /path/to/private.env -f compose.studio.yaml up -d --build
+git clone https://github.com/qiujie8092916/ShortStudio.git
+cd ShortStudio
+python scripts/start_studio.py
 ```
 
-Open the [local workspace](http://127.0.0.1:8000/app/shorts). The initial build downloads dependencies. The default bind address is loopback. For remote access, configure authentication and HTTPS as described in the [deployment guide](SHORT_VIDEO.md).
+The launcher creates data and private.env in `.shortstudio` under your home directory and reuses existing settings. Read AUTH_USERNAME and AUTH_PASSWORD there and open the [local workspace](http://127.0.0.1:8000/app/shorts). Use `--init-only` to generate settings without starting Docker.
 
-## Configuration and storage
+**0.1.0 · First independent version** · Self-hosted · 中文 / English / Русский / Tiếng Việt
 
-- Text assistance, video engines and the CC Switch reader are optional. The [configuration guide](SHORT_VIDEO.md) covers engine capabilities and reference media. Supply your own model weights and credentials.
-- The interface supports Chinese, English, Russian and Vietnamese. The editor uses sequential video clips, timed stills and a music track.
-- Takes and MP4 exports accumulate on disk. Pause writes, back up the entire data directory and private settings, then test a separate copy before migrating. Keep a single writer per data directory.
-- Remove personal media, paths, account details, tokens and chat content before filing issues. See [CONTRIBUTING](CONTRIBUTING.md).
+Choose **Try a sample** → **Import and edit**, trim one second, add a caption and export MP4. The local sample needs no GPU, model or API key. You can also import MP4, MOV or M4V up to 200 MiB.
+
+<details>
+<summary>First login and sample video</summary>
+
+![First login and sample video](docs/assets/welcome-en.png)
+
+</details>
+
+| Goal | Requirements |
+| --- | --- |
+| Assets, editing, captions and export | Workspace only |
+| Writing assistance | Compatible /text service |
+| Video generation | Compatible tela or text-video-json endpoint. Bring your own model and check costs. |
+
+## Feedback and contributions
+
+Automatic catalog checks default to off. Back up data, external media and private settings. Review the diagnostics preview in Settings → About and remove media, conversations and secrets before reporting. See the [changelog](CHANGELOG.md) and [contributing guide](website/i18n/en/docusaurus-plugin-content-docs/current/dev/contributing.md).
 
 ## Origin and license
 

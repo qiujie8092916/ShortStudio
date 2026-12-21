@@ -25,7 +25,18 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogHeader } from "@/components/ui/dialog";
 import { errMsg } from "@/utils/async";
 import { ImageIcon } from "lucide-react";
-import { addReference, generalViews, api, order, slots, pictures, type Slot, viewLabel, type View, mediaName } from "./model";
+import {
+  addReference,
+  generalViews,
+  api,
+  order,
+  slots,
+  pictures,
+  type Slot,
+  viewLabel,
+  type View,
+  mediaName,
+} from "./model";
 import { Preview } from "./Preview";
 import { useWorkspace } from "./StudioContext";
 import { post, useLoad, type Studio } from "./studio";
@@ -269,7 +280,10 @@ function Presets({ s, creating, close }: { s: Studio; creating: boolean; close: 
               </div>
             ))}
             {(error || list.error) && <p role="alert">{error || list.error}</p>}
-            <Button disabled={!count || (creating ? !name.trim() : !s.grid?.references)} onClick={() => void confirmSet()}>
+            <Button
+              disabled={!count || (creating ? !name.trim() : !s.grid?.references)}
+              onClick={() => void confirmSet()}
+            >
               {creating ? tr("确认收藏") : tr("复制并应用")}
             </Button>
           </fieldset>
@@ -340,14 +354,16 @@ export function AssetNavigation({ path }: { path: string }) {
         </p>
       )}
       {!s.grid?.references && (
-        <p className="p-2 text-xs">{tr("当前引擎仅支持文本，切换引擎后可用于创作。")}</p>
+        <p className="p-2 text-xs">
+          {tr(s.grid ? "当前引擎仅支持文本，切换引擎后可用于创作。" : "未连接视频引擎，仍可整理和复用素材。")}
+        </p>
       )}
       {mode && <Presets s={s} creating={mode === "save"} close={() => setMode(undefined)} />}
     </>
   );
 }
 
-function FileCard({ path }: { path: string }) {
+export function FileCard({ path }: { path: string }) {
   const { studio: s, useAsset: applyAsset } = useWorkspace()!;
   const [shared, mark] = useState(false);
   const [slot, choose] = useState<Slot | "other">("other");
@@ -413,7 +429,7 @@ function FileCard({ path }: { path: string }) {
                 kind: audio ? "audio" : video ? "video" : "image",
                 project: s.project,
                 path,
-                details: { name: path.split("/").at(-1)?.slice(0, 200), file: path },
+                details: { name: mediaName(s.desk, path).slice(0, 200), file: path },
               });
               mark(true);
             });

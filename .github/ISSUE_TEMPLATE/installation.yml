@@ -1,0 +1,30 @@
+name: 安装与升级 (Setup)
+description: 请列出安装方式、系统架构、Compose 版本、健康状态与脱敏后的错误。
+title: "[Setup] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        公开讨论中请勿上传诊断包、凭据、私人素材、内网地址、完整配置或提示词。
+        Never post diagnostics archives, secrets, personal media, private URLs or full configuration. See SECURITY.md for security reports.
+  - type: input
+    id: version
+    attributes:
+      label: ShortStudio 版本或提交 / Version or commit
+      description: 设置 → 关于，或 git rev-parse --short HEAD
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 使用场景与复现信息 / Context and steps
+      description: 请列出安装方式、系统架构、Compose 版本、健康状态与脱敏后的错误。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私检查 / Privacy
+      options:
+        - label: 已检查并移除敏感信息 / I removed sensitive data
+          required: true

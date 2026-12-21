@@ -106,6 +106,14 @@ def validate_plan(config, plan):
         raise HTTPException(400, "动作参考仅支持 24 fps 的引擎")
 
 
+def invalid_engines() -> bool:
+    try:
+        raw = json.loads(os.environ.get("SHORT_VIDEO_ENGINES") or "{}")
+    except ValueError:
+        return True
+    return not isinstance(raw, dict) or set(raw) != set(engines())
+
+
 def engines():
     try:
         raw = json.loads(os.environ.get("SHORT_VIDEO_ENGINES") or "{}")
@@ -141,7 +149,14 @@ async def engine_status(key):
 def endpoint(config):
     url = config["url"].rstrip("/")
     parts = urlsplit(url)
-    if parts.scheme != "http" or parts.hostname not in {"localhost", "127.0.0.1", "::1", "host.docker.internal"}:
+    if (
+        parts.username is not None
+        or parts.query
+        or parts.fragment
+        or parts.port == 0
+        or parts.scheme != "http"
+        or parts.hostname not in {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
+    ):
         raise ValueError("仅接受管理员配置的本机推理服务")
     return url
 

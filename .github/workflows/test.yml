@@ -45,7 +45,7 @@ jobs:
       - name: Decide run scope
         id: scope
         env:
-          FULL: ${{ inputs.full == true || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')) }}
+          FULL: ${{ inputs.full == true }}
         run: echo "full=$FULL" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/domain-filter
         id: domains
@@ -604,10 +604,12 @@ jobs:
               py = tomllib.load(f)["project"]["version"]
           with open("frontend/package.json", encoding="utf-8") as f:
               fe = json.load(f)["version"]
-          with open(".release-please-manifest.json", encoding="utf-8") as f:
-              mf = json.load(f)["."]
+          with open("version.json", encoding="utf-8") as f:
+              mf = json.load(f)["version"]
           print(f"pyproject={py} package.json={fe} manifest={mf}")
-          sys.exit(0 if py == fe == mf else 1)
+          with open("deploy/image/compose.yaml", encoding="utf-8") as f:
+              tagged = f"/shortstudio:{mf}}}" in f.read()
+          sys.exit(0 if py == fe == mf and tagged else 1)
           EOF
 
   ci-required:

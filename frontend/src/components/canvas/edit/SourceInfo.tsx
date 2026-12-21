@@ -74,6 +74,7 @@ export function SourceNotes({
 }
 
 function ImportedSpec({
+  target,
   project,
   unit,
   positions,
@@ -82,6 +83,7 @@ function ImportedSpec({
 }: {
   project: string;
   unit: string;
+  target: string;
   positions: number[];
   edge: number;
   fps: number;
@@ -93,8 +95,13 @@ function ImportedSpec({
     data?.frames && data.video_seconds ? Number((data.frames / data.video_seconds).toFixed(3)) : undefined;
   if (!data && !error) return <p role="status">…</p>;
   if (!data?.size) return <p>{tr("部分素材缺少实测规格，请核对原片。")}</p>;
+  const [width, height] = data.size.split("x").map(Number);
+  const [outWidth, outHeight] = target.split("×").map(Number);
   return (
     <div className="text-xs text-muted-foreground">
+      {Math.abs(width / height - outWidth / outHeight) > 0.005 && (
+        <p className="text-warn">{tr("文件与画布比例不同，完整显示将留黑边。")}</p>
+      )}
       <p>
         {tr("剪辑素材")} #{positions.join(", #")} · {data.size.replace("x", "×")}{" "}
         {rate && " · " + rate + " fps"} · {data.audio ? tr("音轨") : tr("静音")}
@@ -188,7 +195,15 @@ export function OutputSummary({ project }: { project: string }) {
         })}
       </ol>
       {[...imported].map(([unit, positions]) => (
-        <ImportedSpec key={unit} positions={positions} project={project} unit={unit} edge={edge} fps={fps} />
+        <ImportedSpec
+          target={target}
+          key={unit}
+          positions={positions}
+          project={project}
+          unit={unit}
+          edge={edge}
+          fps={fps}
+        />
       ))}
       {specs.size > 0 && (
         <p className="text-xs text-muted-foreground">

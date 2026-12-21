@@ -1,3 +1,4 @@
+import { useLoad } from "@/components/shorts/studio";
 import { FormHeading } from "@/components/shared/page-shell/FormSurface";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, ChevronRight, ExternalLink, Loader2, RefreshCcw } from "lucide-react";
@@ -22,6 +23,7 @@ const ABOUT_DATE_OPTS: Intl.DateTimeFormatOptions = {
 };
 
 export function AboutSection() {
+  const summary = useLoad<{ summary: string }>("/system/diagnostics/preview");
   const { t, i18n } = useTranslation(["dashboard", "common"]);
   const [data, setData] = useState<GetSystemVersionResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -95,9 +97,14 @@ export function AboutSection() {
 
   return (
     <div className="flex flex-col gap-6">
-      <FormHeading className="text-lg font-medium">{t("about")} · {BRAND.name}</FormHeading>
+      <FormHeading className="text-lg font-medium">
+        {t("about")} · {BRAND.name}
+      </FormHeading>
 
-      <section aria-labelledby={versionLabelId} className="flex flex-col rounded-lg border border-border bg-card">
+      <section
+        aria-labelledby={versionLabelId}
+        className="flex flex-col rounded-lg border border-border bg-card"
+      >
         <div className="flex flex-wrap items-start justify-between gap-4 p-4">
           <div className="flex min-w-0 flex-col gap-2">
             <p id={versionLabelId} className="text-xs font-medium text-muted-foreground">
@@ -105,11 +112,13 @@ export function AboutSection() {
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <span className="text-2xl font-medium tabular-nums">{data?.current.version ?? "-"}</span>
-              {!checkError && latest && (data?.has_update ? (
-                <Badge>{t("about_update_available")}</Badge>
-              ) : (
-                <Badge variant="secondary">{t("about_up_to_date")}</Badge>
-              ))}
+              {!checkError &&
+                latest &&
+                (data?.has_update ? (
+                  <Badge>{t("about_update_available")}</Badge>
+                ) : (
+                  <Badge variant="secondary">{t("about_up_to_date")}</Badge>
+                ))}
             </div>
             <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
               {latest && <p>{t("about_latest_version", { version: latest.version })}</p>}
@@ -120,77 +129,95 @@ export function AboutSection() {
                   })}
                 </p>
               )}
-              {data?.checked_at && <p>
-                {t("about_checked_at", {
-                  date: formatDate(data?.checked_at ?? "", i18n.language, ABOUT_DATE_OPTS, "-"),
-                })}
-              </p>}
+              {data?.checked_at && (
+                <p>
+                  {t("about_checked_at", {
+                    date: formatDate(data?.checked_at ?? "", i18n.language, ABOUT_DATE_OPTS, "-"),
+                  })}
+                </p>
+              )}
             </div>
           </div>
-          {(releasesUrl || error) && <Button variant="outline" onClick={() => void fetchVersion()} disabled={refreshing}>
-            <RefreshCcw className={refreshing ? "animate-spin" : undefined} aria-hidden />
-            {refreshing ? t("about_checking_update") : t("about_check_update")}
-          </Button>}
+          {(releasesUrl || error) && (
+            <Button variant="outline" onClick={() => void fetchVersion()} disabled={refreshing}>
+              <RefreshCcw className={refreshing ? "animate-spin" : undefined} aria-hidden />
+              {refreshing ? t("about_checking_update") : t("about_check_update")}
+            </Button>
+          )}
         </div>
 
         {checkError && (
-          <p role="alert" className="mx-4 mb-4 flex items-start gap-2 rounded-md bg-warn/10 px-3 py-2 text-sm text-warn">
+          <p
+            role="alert"
+            className="mx-4 mb-4 flex items-start gap-2 rounded-md bg-warn/10 px-3 py-2 text-sm text-warn"
+          >
             <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />
             <span className="min-w-0 break-words">
               {checkError}{" "}
-              {releasesUrl && <a className="underline" href={releasesUrl} target="_blank" rel="noreferrer">
-                {t("about_releases")}
-              </a>}
+              {releasesUrl && (
+                <a className="underline" href={releasesUrl} target="_blank" rel="noreferrer">
+                  {t("about_releases")}
+                </a>
+              )}
             </span>
           </p>
         )}
 
-        {latest && <div className="border-t border-border px-4 py-3">
-          <Collapsible>
-            <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="-ml-2.5" />}>
-              <ChevronRight aria-hidden className="transition-transform group-aria-expanded/button:rotate-90" />
-              {t("about_release_notes")}
-              {latest && <span className="font-normal text-muted-foreground tabular-nums">{latest.version}</span>}
-            </CollapsibleTrigger>
-            <CollapsibleContent className="mt-2">
-              <div className="flex flex-col gap-3 pl-6">
-                {latest?.body ? (
-                  <div className="max-w-prose min-w-0 text-subtle-foreground">
-                    <StreamMarkdown content={latest.body} />
-                  </div>
-                ) : (
-                  <p className="text-sm text-muted-foreground">{t("about_release_notes_empty")}</p>
+        {latest && (
+          <div className="border-t border-border px-4 py-3">
+            <Collapsible>
+              <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="-ml-2.5" />}>
+                <ChevronRight
+                  aria-hidden
+                  className="transition-transform group-aria-expanded/button:rotate-90"
+                />
+                {t("about_release_notes")}
+                {latest && (
+                  <span className="font-normal text-muted-foreground tabular-nums">{latest.version}</span>
                 )}
-                {latest?.html_url && (
-                  <a
-                    href={latest.html_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex w-fit items-center gap-1.5 text-sm text-primary underline-offset-4 hover:underline"
-                  >
-                    {t("about_open_release")}
-                    <ExternalLink className="size-3.5" aria-hidden />
-                  </a>
-                )}
-              </div>
-            </CollapsibleContent>
-          </Collapsible>
-        </div>}
+              </CollapsibleTrigger>
+              <CollapsibleContent className="mt-2">
+                <div className="flex flex-col gap-3 pl-6">
+                  {latest?.body ? (
+                    <div className="max-w-prose min-w-0 text-subtle-foreground">
+                      <StreamMarkdown content={latest.body} />
+                    </div>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">{t("about_release_notes_empty")}</p>
+                  )}
+                  {latest?.html_url && (
+                    <a
+                      href={latest.html_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex w-fit items-center gap-1.5 text-sm text-primary underline-offset-4 hover:underline"
+                    >
+                      {t("about_open_release")}
+                      <ExternalLink className="size-3.5" aria-hidden />
+                    </a>
+                  )}
+                </div>
+              </CollapsibleContent>
+            </Collapsible>
+          </div>
+        )}
       </section>
 
       <section className="st-panel flex flex-col items-start gap-2 rounded-lg border border-border bg-card p-4">
         <h3 className="text-sm font-medium">{t("common:documentation")}</h3>
         <p className="text-sm text-muted-foreground">{t("about_start")}</p>
         <p className="text-sm text-muted-foreground">{t("about_finish")}</p>
-        {docsUrl && <a
-          href={docsUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex w-fit items-center gap-1.5 text-sm text-primary underline-offset-4 hover:underline"
-        >
-          {t("about_open_docs")}
-          <ExternalLink className="size-3.5" aria-hidden />
-        </a>}
+        {docsUrl && (
+          <a
+            href={docsUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex w-fit items-center gap-1.5 text-sm text-primary underline-offset-4 hover:underline"
+          >
+            {t("about_open_docs")}
+            <ExternalLink className="size-3.5" aria-hidden />
+          </a>
+        )}
       </section>
 
       <section className="flex flex-col gap-2 rounded-lg border border-border bg-card p-4">
@@ -203,7 +230,17 @@ export function AboutSection() {
           <h3 className="text-sm font-medium">{t("diagnostics_section_title")}</h3>
           <p className="text-sm text-muted-foreground">{t("diagnostics_section_desc")}</p>
         </div>
-        <Button variant="outline" onClick={() => void handleDownloadDiagnostics()} disabled={downloading}>
+        {summary.data && (
+          <pre className="max-w-full whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">
+            {summary.data.summary}
+          </pre>
+        )}
+        {summary.error && <p role="alert">{summary.error}</p>}
+        <Button
+          variant="outline"
+          onClick={() => void handleDownloadDiagnostics()}
+          disabled={downloading || !!summary.error}
+        >
           {downloading ? t("diagnostics_downloading") : t("diagnostics_download")}
         </Button>
         {downloadError && (

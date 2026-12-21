@@ -1,3 +1,5 @@
+import { FileCard } from "./Assets";
+import { mediaName } from "./model";
 import { useListChoice } from "./location";
 import { CategoryCard, CategoryLayout, useOrganizer } from "./CategoryControls";
 import { useCategories } from "./categories";
@@ -153,7 +155,11 @@ function Compare({ dir, a, b, close }: { dir: Directory; a: Entry; b: Entry; clo
 export function AssetDirectory({ kind, advanced }: { kind: Kind; advanced?: () => void }) {
   const dir = useDirectory();
   const [q, search] = useState(""),
-    [scope, select] = useListChoice<string>("scope", "all", dir.project ? ["all", "archive", "local"] : ["all", "archive"]),
+    [scope, select] = useListChoice<string>(
+      "scope",
+      "all",
+      dir.project ? ["all", "archive", "local"] : ["all", "archive"],
+    ),
     [editor, edit] = useState<Entry | "new">(),
     [pair, compare] = useState<[Entry, Entry]>(),
     [limit, more] = useState(24);
@@ -162,12 +168,28 @@ export function AssetDirectory({ kind, advanced }: { kind: Kind; advanced?: () =
   const results = searchEntries(all, kind, q, project).filter((a) =>
     scope === "archive" ? a.archived : !a.archived && (scope === "all" || !!a.members[project]),
   );
+  const desk = ctx?.studio.desk;
+  const fileTypes: Partial<Record<Kind, RegExp>> = {
+    video: /\.(mp4|mov|webm|m4v)$/i,
+    image: /\.(png|jpe?g|webp)$/i,
+    audio: /\.(mp3|wav|m4a)$/i,
+  };
+  const localFiles =
+    desk && project && scope !== "archive"
+      ? desk.media.filter(
+          (path) =>
+            !path.startsWith("source/shorts/library/") &&
+            fileTypes[kind]?.test(path) &&
+            mediaName(desk, path).toLocaleLowerCase().includes(q.trim().toLocaleLowerCase()),
+        )
+      : [];
   const categories = useCategories(
     kind,
-    results.map((a) => a.id),
+    [...results.map((a) => a.id), ...localFiles.map((path) => "file:" + path)],
     true,
   );
   const rows = results.filter((a) => categories.matches(a.id));
+  const privateFiles = categories.selected ? [] : localFiles;
   const tools = useOrganizer(
     categories,
     rows.map((a) => a.id),
@@ -176,7 +198,7 @@ export function AssetDirectory({ kind, advanced }: { kind: Kind; advanced?: () =
     <main className="relative st-directory min-h-0 flex-1 overflow-auto">
       <div className="st-page-heading">
         <h1>
-          {tr(project ? kinds[kind] : "资产库")} <span>{rows.length}</span>
+          {tr(project ? kinds[kind] : "资产库")} <span>{rows.length + privateFiles.length}</span>
         </h1>
         <div className="flex flex-wrap gap-2">
           {project && kind === "character" && <CharacterButton />}
@@ -232,7 +254,7 @@ export function AssetDirectory({ kind, advanced }: { kind: Kind; advanced?: () =
       <CategoryLayout tools={tools}>
         {dir.loading ? (
           <p role="status">{tr("正在读取资产…")}</p>
-        ) : !rows.length ? (
+        ) : !rows.length && !privateFiles.length ? (
           <div className="st-empty">
             <FolderOpen />
             <strong>
@@ -241,6 +263,24 @@ export function AssetDirectory({ kind, advanced }: { kind: Kind; advanced?: () =
             <span>{tr("在上方添加资产，选择后可用于创作。")}</span>
           </div>
         ) : null}
+        {privateFiles.length > 0 && (
+          <section className="mb-5">
+            <h2 className="mb-2 flex items-center gap-2 text-sm font-medium">
+              <LockKeyhole size={14} />
+              {tr("项目文件")} · {tr("仅当前作品")}
+            </h2>
+            <div className="st-collection">
+              {privateFiles.slice(0, limit).map((path) => (
+                <FileCard key={path} path={path} />
+              ))}
+            </div>
+            {privateFiles.length > limit && (
+              <Button variant="outline" onClick={() => more(limit + 24)}>
+                {tr("加载更多")}
+              </Button>
+            )}
+          </section>
+        )}
         <div className="st-collection">
           {rows.slice(0, limit).map((a) => {
             const local = a.members[project],

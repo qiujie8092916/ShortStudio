@@ -102,6 +102,23 @@ function InsertText({ text, apply }: { text: string; apply: (t: string) => void 
 export function PersonalPrompts() {
   const [revision, reload] = useState(0);
   const result = useLoad<Snippet[]>(promptApi, revision);
+  const [error, fail] = useState("");
+  const [saving, lock] = useState(false);
+  async function save(form: HTMLFormElement) {
+    if (saving) return;
+    const fields = new FormData(form);
+    lock(true);
+    fail("");
+    try {
+      await post(promptApi, { name: fields.get("name"), content: fields.get("content"), app: "ShortStudio" });
+      form.reset();
+      reload((n) => n + 1);
+    } catch (e) {
+      fail(errMsg(e));
+    } finally {
+      lock(false);
+    }
+  }
   return (
     <section className="mb-6 space-y-3 rounded-xl border bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -111,6 +128,29 @@ export function PersonalPrompts() {
       <p className="text-sm text-muted-foreground">
         {tr("在 AI 会话或创作描述中点击「提示词」手动插入。导入不会改变系统模板或长期记忆。")}
       </p>
+      <details>
+        <summary className="cursor-pointer">{tr("新建提示词")}</summary>
+        <form
+          className="grid gap-2 py-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save(event.currentTarget);
+          }}
+        >
+          <label>
+            {tr("名称")}
+            <Input required name="name" maxLength={160} />
+          </label>
+          <label>
+            {tr("提示词")}
+            <Textarea required name="content" maxLength={128000} />
+          </label>
+          {error && <p role="alert">{error}</p>}
+          <Button className="justify-self-start" type="submit" disabled={saving}>
+            {tr("保存")}
+          </Button>
+        </form>
+      </details>
       {result.error ? (
         <p role="alert">{result.error}</p>
       ) : result.data ? (

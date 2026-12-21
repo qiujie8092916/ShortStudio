@@ -1,3 +1,4 @@
+import { FirstVideo } from "./FirstVideo";
 import { CaptionTrack } from "./CaptionTrack";
 import { DeliveryHistory } from "./Deliveries";
 import { CutExport } from "./CutExport";
@@ -168,16 +169,14 @@ export function Review({
             )}
           </div>
         )}
-        <input
-          ref={importer}
-          hidden
-          aria-label={tr("导入视频")}
-          type="file"
-          accept="video/mp4,video/webm,video/quicktime"
-          onChange={(e) => {
-            const file = e.currentTarget.files?.[0];
-            e.currentTarget.value = "";
-            if (file) void s.importClip(file, edit);
+        <FirstVideo
+          reload={() => void s.reload()}
+          current={{
+            ref: importer,
+            aspect: s.desk.aspect,
+            fps: s.desk.cut_fps ?? 30,
+            blocked: !!(s.unsafe || s.dirty || s.busy),
+            add: (file) => void s.importClip(file, edit),
           }}
         />
         <Button
@@ -819,9 +818,13 @@ function VersionRow({ s, v, number, after }: { after?: () => void; s: Studio; v:
           {(v.finished || running(v)) && (
             <>
               {" "}
-              {tr("· 渲染耗时")} {v.finished
-                ? Math.round(v.finished - (v.started || v.created))
-                : <RunningSeconds start={v.started || v.created} />} s
+              {tr("· 渲染耗时")}{" "}
+              {v.finished ? (
+                Math.round(v.finished - (v.started || v.created))
+              ) : (
+                <RunningSeconds start={v.started || v.created} />
+              )}{" "}
+              s
             </>
           )}
         </span>
@@ -880,7 +883,10 @@ function VersionRow({ s, v, number, after }: { after?: () => void; s: Studio; v:
           {v.task && (
             <Link
               className="inline-flex rounded-md border px-3 py-1 hover:bg-muted"
-              href={"/usage?" + new URLSearchParams({ panel: "queue", u_project: s.project, task: v.task }).toString()}
+              href={
+                "/usage?" +
+                new URLSearchParams({ panel: "queue", u_project: s.project, task: v.task }).toString()
+              }
             >
               {tr("查看关联任务")}
             </Link>

@@ -7,7 +7,7 @@ const config: Config = {
   favicon: "img/shortstudio.svg",
 
   url: process.env.SITE_URL ?? "http://localhost:3000",
-  baseUrl: "/",
+  baseUrl: process.env.BASE_URL ?? "/",
 
   organizationName: "qiujie8092916",
   projectName: "ShortStudio",
@@ -95,7 +95,7 @@ const config: Config = {
           ],
         },
       ],
-      copyright: `Copyright © ${new Date().getFullYear()} ArcReel. Licensed under AGPL-3.0.`,
+      copyright: `Copyright © ${new Date().getFullYear()} ShortStudio contributors. Based on ArcReel. Licensed under AGPL-3.0.`,
     },
   } satisfies Preset.ThemeConfig,
 };

@@ -13,24 +13,10 @@ const target = resolve(websiteDir, "docs", "dev", "contributing.md");
 const ANCHORS = new Map([
   ["# 贡献指南", "contributing"],
   ["## 本地开发环境", "local-development"],
-  ["### 文档站", "docs-site"],
   ["## 测试", "testing"],
-  ["### 前端页面级测试", "frontend-page-tests"],
-  ["## 代码质量", "code-quality"],
-  ["### 依赖管理", "dependency-management"],
   ["## 文档维护", "docs-maintenance"],
-  ["### 各页职责", "page-responsibilities"],
-  ["### 写作约定", "writing-conventions"],
   ["## 工作流程", "workflow"],
-  ["### 分支策略（trunk-based）", "branching-strategy"],
-  ["### 分支命名约定", "branch-naming"],
-  ["### 短分支寿命", "short-lived-branches"],
-  ["### Squash merge", "squash-merge"],
-  ["## 提交规范", "commit-convention"],
   ["## 发版流程", "release-process"],
-  ["### 工作流程", "release-workflow"],
-  ["### commit type → 版本步进", "commit-type-version-bump"],
-  ["### commit 示例", "commit-examples"],
 ]);
 
 function injectAnchors(markdown) {

@@ -59,6 +59,7 @@ async def sync_as_app_starts_it(
 
         return official_sync.start_official_sync(session_factory, http_client, on_applied=after_applied)
 
+    monkeypatch.setenv("SHORTSTUDIO_CATALOG_SYNC", "1")
     monkeypatch.setattr(server_app, "start_official_sync", start_sync)
     async with httpx2.AsyncClient() as client:
         with capture_http() as router:

@@ -55,11 +55,29 @@ async function settingsReady(page: Page) {
 
 defineRegionScenarios("全局设置", [
   {
+    name: "AI 能力展示离线状态与可展开的本机配置",
+    path: settings("capabilities"),
+    viewports: "both",
+    a11y: "all-viewports",
+    api: {
+      "GET /api/v1/shorts/services/status": {
+        status: 200,
+        body: { engines: [], label: "", catalog: "manual", text: false, free: 123456789, scope: "test" },
+      },
+    },
+    ready: async (page) => {
+      await expect(page.getByText("模型目录自动同步已关闭")).toBeVisible();
+      await page.getByText("配置本机服务", { exact: true }).click();
+      await expect(page.getByText(/SHORT_VIDEO_ENGINES/)).toBeVisible();
+    },
+  },
+  {
     name: "关于页面展示本地版本、帮助、开源协议，无默认联网检查",
     path: settings("about"),
     viewports: "both",
     a11y: "all-viewports",
     api: {
+      "GET /api/v1/system/diagnostics/preview": { status: 200, body: { summary: "ShortStudio · test" } },
       "GET /api/v1/system/version": {
         status: 200,
         body: { current: { version: "1.0.0" }, latest: null, has_update: false, checked_at: null, releases_url: null, update_check_error: null },
@@ -67,7 +85,7 @@ defineRegionScenarios("全局设置", [
     },
     ready: async (page) => {
       await expect(page.getByText("1.0.0", { exact: true })).toBeVisible();
-      await expect(page.getByText(/新建作品后，导入已有视频/)).toBeVisible();
+      await expect(page.getByText(/导入视频即可剪辑/)).toBeVisible();
       await expect(page.getByRole("button", { name: "检查更新" })).toHaveCount(0);
       await expect(page.getByRole("link", { name: /Powered by ArcReel/ })).toHaveCount(1);
       await expect(page.getByRole("link", { name: "GNU AGPL v3" })).toBeVisible();

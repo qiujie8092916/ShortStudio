@@ -1,3 +1,4 @@
+import { Link as StudioLink } from "wouter";
 import { NativeSelect } from "@/components/ui/native-select";
 
 import { Textarea } from "@/components/ui/textarea";
@@ -214,10 +215,14 @@ export function Chat({
   const actor = s.desk.actors[plan.actor];
   const timelineId = new URLSearchParams(location.search).get("tl");
   const request = useMemo(
-    () => expanded && timelineId ? { project: s.project, timelineId } : null,
+    () => (expanded && timelineId ? { project: s.project, timelineId } : null),
     [expanded, s.project, timelineId],
   );
-  const [result, settle] = useState<{ request: typeof request; cut?: EditTimelineReadout; failure?: string }>();
+  const [result, settle] = useState<{
+    request: typeof request;
+    cut?: EditTimelineReadout;
+    failure?: string;
+  }>();
   const { cut, failure } = result?.request === request ? result : {};
   useEffect(() => {
     if (!request) return;
@@ -479,11 +484,15 @@ export function Chat({
         />
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-muted-foreground">
-            {initial.provider
-              ? initial.provider +
-                tr(" · 仅文字及最近 5 轮") +
-                (plan.motion || plan.voice || pictures(plan).length ? tr("，不发送图片、视频和音频") : "")
-              : tr("请先配置文字服务")}
+            {initial.provider ? (
+              initial.provider +
+              tr(" · 仅文字及最近 5 轮") +
+              (plan.motion || plan.voice || pictures(plan).length ? tr("，不发送图片、视频和音频") : "")
+            ) : (
+              <StudioLink className="text-primary underline" href="/settings?section=capabilities">
+                {tr("连接文字助手")}
+              </StudioLink>
+            )}
           </span>
           <Button disabled={busy || !question.trim() || !initial.provider} onClick={() => void send()}>
             <Send />

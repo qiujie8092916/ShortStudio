@@ -339,6 +339,7 @@ async def _running_app(app: FastAPI, shutdown: ShutdownController) -> AsyncGener
     )
 
     stall_probe = start_loop_stall_probe()
+    app.state.sync_catalog = sync_catalog
     catalog_sync = start_catalog_sync(async_session_factory)
     from server.services.project.trash_expiry import start_trash_expiry, stop_trash_expiry
 
@@ -674,13 +675,23 @@ def start_catalog_sync(
     都随实例缓存；设置接口与费用预估每次现读目录。不清缓存的话，同步后执行与预估会用两份不同的数据。
     """
 
-    async def on_applied() -> None:
-        invalidate_backend_cache()
-        worker = getattr(app.state, "generation_worker", None)
-        if worker is not None:
-            await worker.reload_limits()
+    if os.getenv("SHORTSTUDIO_CATALOG_SYNC") != "1":
+        return None
+    return start_official_sync(session_factory, http_client, on_applied=_catalog_applied)
 
-    return start_official_sync(session_factory, http_client, on_applied=on_applied)
+
+async def sync_catalog() -> bool:
+    from lib.catalog.official_sync import sync_once, sync_status
+
+    await sync_once(async_session_factory, on_applied=_catalog_applied)
+    return sync_status().last_error is None
+
+
+async def _catalog_applied() -> None:
+    invalidate_backend_cache()
+    worker = getattr(app.state, "generation_worker", None)
+    if worker is not None:
+        await worker.reload_limits()
 
 
 @app.get("/health")

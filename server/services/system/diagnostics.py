@@ -173,3 +173,20 @@ def collect_diagnostics(
     for label, fn in fields:
         lines.append(f"{label}: {_safe(fn, label)}")
     return "\n".join(lines) + "\n"
+
+
+def public_summary() -> str:
+    """An allowlist prevents log contents, paths, URLs and hostnames entering public reports."""
+    import platform
+
+    return "\n".join(
+        (
+            "ShortStudio",
+            f"Version: {_app_version()}",
+            f"Python: {platform.python_version()}",
+            f"OS: {platform.system()}",
+            f"Architecture: {platform.machine()}",
+            f"Catalog: {_safe(_catalog_dataset_version, 'Catalog')}",
+            "",
+        )
+    )

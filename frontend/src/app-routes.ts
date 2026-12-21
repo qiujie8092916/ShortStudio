@@ -5,6 +5,7 @@ export const ROUTE_APP_SETTINGS = "/app/settings";
 export const ROUTE_APP_ASSETS = "/app/assets";
 
 export const SETTINGS_SECTIONS = [
+  "capabilities",
   "providers",
   "default-models",
   "endpoints",

@@ -2,6 +2,12 @@
 
 Modified distribution, 2026-12-17. Powered by ArcReel — https://github.com/ArcReel/ArcReel
 
+[中文入门](website/docs/guide/getting-started.md) · [First cut](website/i18n/en/docusaurus-plugin-content-docs/current/guide/getting-started.md)
+
+**0.1.0** · 首页可直接使用本地示例或导入视频。设置 → AI 能力查看已接入的协议、生成限制和可用空间。模型目录默认不联网更新，可在此手动检查，或在私有配置设置 `SHORTSTUDIO_CATALOG_SYNC=1` 开启每日检查。
+
+Start from the local sample or import your footage. Open Settings → AI capabilities for supported inputs, service checks and available disk space. Catalog updates are off by default. Check manually or set `SHORTSTUDIO_CATALOG_SYNC=1` for daily updates.
+
 ## 中文
 
 ### 从创作到交付
@@ -161,7 +167,7 @@ Select a clip to reorder, trim, mix source sound, add a transition or place uplo
 
 新作品统一使用单作品格式（内部标识 ad）及参考视频单元（reference_video）。无需先准备参考片。此分支已移除原有的分集规划、剧本规划与确认、宫格生成、分镜图批量生成和对应的编辑界面、助手工具与执行入口。旧工程中的人物、音频、脚本、镜头、版本和用量仍依赖原格式，保留共享的读写与历史记录结构。首页只列出参考视频类作品，其他模式仅提示数量并保留原文件。工作台导入会在写入作品前拒绝其他模式的工程包。未完成的旧规划、分镜图与宫格任务无法在此版本继续。请先使用项目与数据库副本验证兼容性，避免让两个版本同时写入一个数据目录。
 
-此分支未增加数据库迁移。不要直接覆盖旧安装的代码目录，旧文件残留会使已移除的工具重新出现。请从本分支干净构建。下方链接到的上游文档可能描述其他发行版的功能。
+不要直接覆盖旧安装的代码目录，旧文件残留会使已移除的工具重新出现。请从本分支干净构建。
 
 ## 自托管 / Docker Compose
 
@@ -170,8 +176,8 @@ Select a clip to reorder, trim, mix source sound, add a transition or place uplo
 Create an empty directory outside the checkout. Set STUDIO_DATA to its absolute path and AUTH_PASSWORD to a strong private password in a separate environment file. The base service binds to loopback by default. For an existing installation, use a separate copy first.
 
 ```sh
-docker compose --env-file /path/to/private.env -f compose.studio.yaml config --quiet
-docker compose --env-file /path/to/private.env -f compose.studio.yaml up -d --build
+docker compose --env-file /path/to/private.env -f compose.yaml config --quiet
+docker compose --env-file /path/to/private.env -f compose.yaml up -d --build --wait
 ```
 
 如需连接器，在环境文件中另设 SHORT_CC_ORIGIN 和 SHORT_CC_KEY。前者是浏览器打开工作台时的完整来源，后者是服务器上独立随机密钥文件的绝对路径。可用 Python 的 secrets.token_bytes(32) 生成 32 字节随机文件。不要把密钥放在网址中。先按上文启动本机读取器，再使用下面的组合配置。未配置密钥时省略整个扩展文件，其他功能仍可使用。
@@ -179,7 +185,7 @@ docker compose --env-file /path/to/private.env -f compose.studio.yaml up -d --bu
 The optional overlay mounts only the shared reader key. Set SHORT_CC_KEY to its server-side path and SHORT_CC_ORIGIN to the exact browser origin. Keep the database on the computer running CC Switch.
 
 ```sh
-docker compose --env-file /path/to/private.env -f compose.studio.yaml -f compose.connector.yaml up -d --build
+docker compose --env-file /path/to/private.env -f compose.yaml -f compose.connector.yaml up -d --build --wait
 ```
 
 ### 存储和迁移 / Data layout

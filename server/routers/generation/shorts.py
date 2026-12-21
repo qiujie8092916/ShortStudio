@@ -7,6 +7,7 @@ import json
 import math
 import os
 import shutil
+import tempfile
 import time
 import uuid
 from array import array
@@ -193,6 +194,55 @@ async def health(key: str):
     return await svc.engine_status(key)
 
 
+_sample_limit = asyncio.Semaphore(2)
+_catalog_limit = asyncio.Lock()
+
+
+@router.post("/services/catalog", dependencies=[Depends(reject_embedded_agent)])
+async def update_catalog(request: Request, user: CurrentUser):
+    if os.getenv("ARCREEL_SKIP_CATALOG_SYNC") == "1":
+        raise HTTPException(403)
+    if _catalog_limit.locked():
+        raise HTTPException(409)
+    async with _catalog_limit:
+        return {"ok": await request.app.state.sync_catalog()}
+
+
+@router.get("/services/example", dependencies=[Depends(reject_embedded_agent)])
+async def sample_footage(user: CurrentUser):
+    """A small deterministic local clip for the first edit. No external media or model calls."""
+    async with _sample_limit:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "example.mp4"
+            await svc.ffmpeg(
+                "-f",
+                "lavfi",
+                "-i",
+                "gradients=size=720x1280:rate=24:duration=4:c0=0x10234a:c1=0x684db8:c2=0xffad76:nb_colors=3:speed=0.22:seed=9",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=4",
+                "-af",
+                "volume=0.15,afade=t=in:d=0.5,afade=t=out:st=3:d=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-threads",
+                "2",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+                str(target),
+            )
+            data = await asyncio.to_thread(target.read_bytes)
+    return Response(data, media_type="video/mp4")
+
+
 @router.get("/services/status")
 async def service_status(user: CurrentUser):
     engines = svc.engines()
@@ -213,6 +263,12 @@ async def service_status(user: CurrentUser):
     free = (await asyncio.to_thread(shutil.disk_usage, get_project_manager().projects_dir)).free
     return {
         "engines": statuses,
+        "invalidEngines": svc.invalid_engines(),
+        "catalog": "blocked"
+        if os.getenv("ARCREEL_SKIP_CATALOG_SYNC") == "1"
+        else "auto"
+        if os.getenv("SHORTSTUDIO_CATALOG_SYNC") == "1"
+        else "manual",
         "text": text,
         "label": os.getenv("SHORT_TEXT_LABEL", ""),
         "free": free,
@@ -263,6 +319,7 @@ def desk(project_name: str):
         "episodes": ready,
         "single": project.get("content_mode") == "ad",
         "aspect": project.get("aspect_ratio", "9:16"),
+        "cut_fps": project.get("cut_fps", 30),
     }
 
 

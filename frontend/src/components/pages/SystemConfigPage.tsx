@@ -54,6 +54,7 @@ interface SectionDef {
 }
 
 const SECTIONS: Record<SettingsSection, SectionDef> = {
+  capabilities: { labelKey: "dashboard:settings_capabilities", icon: SlidersHorizontal, tier: "constrained" },
   providers: { labelKey: "dashboard:providers", icon: Plug, tier: "bleed" },
   "default-models": { labelKey: "dashboard:settings_default_models", icon: Film, tier: "constrained" },
   endpoints: { labelKey: "dashboard:ce_section_title", icon: Waypoints, tier: "bleed" },
@@ -78,7 +79,7 @@ const SECTION_GROUPS: { id: string; labelKey?: string; sections: SettingsSection
   {
     id: "generation",
     labelKey: "dashboard:settings_group_generation",
-    sections: ["providers", "default-models"],
+    sections: ["capabilities", "providers", "default-models"],
   },
   {
     id: "agent",
@@ -200,13 +201,10 @@ function SectionContent({ section }: { section: SettingsSection }) {
   switch (section) {
     case "providers":
       return <ProviderSection />;
+    case "capabilities":
+      return <Services />;
     case "default-models":
-      return (
-        <>
-          <Services />
-          <MediaModelSection />
-        </>
-      );
+      return <MediaModelSection />;
     case "endpoints":
       return <EndpointsSection />;
     case "media-storage":

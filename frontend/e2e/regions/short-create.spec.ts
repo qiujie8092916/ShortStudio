@@ -44,7 +44,7 @@ defineRegionScenarios("作品创作", [
     act: async (page) => {
       await write(page);
       await page.getByRole("tab", { name: "AI 会话" }).click();
-      await expect(page.getByText("请先配置文字服务", { exact: true })).toBeVisible();
+      await expect(page.getByRole("link", { name: "连接文字助手" })).toBeVisible();
       await page.getByRole("tab", { name: "指令" }).click();
       await expect(prompt(page)).toHaveValue("晚霞映照下的海浪".repeat(32));
     },

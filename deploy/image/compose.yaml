@@ -1,0 +1,31 @@
+name: shortstudio
+services:
+  studio:
+    image: ${STUDIO_IMAGE:-ghcr.io/qiujie8092916/shortstudio:0.1.0}
+    restart: unless-stopped
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:1241/health"]
+      interval: 5s
+      start_period: 90s
+      timeout: 4s
+      retries: 6
+    ports:
+      - "${STUDIO_BIND:-127.0.0.1}:${STUDIO_PORT:-8000}:1241"
+    environment:
+      AUTH_ENABLED: "true"
+      AUTH_USERNAME: ${AUTH_USERNAME:-admin}
+      AUTH_PASSWORD: ${AUTH_PASSWORD:?Set a private admin password}
+      AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET:-}
+      SHORTSTUDIO_RELEASE_REPO: ${SHORTSTUDIO_RELEASE_REPO:-}
+      SHORTSTUDIO_CATALOG_SYNC: ${SHORTSTUDIO_CATALOG_SYNC:-0}
+      SHORT_VIDEO_ENGINES: ${SHORT_VIDEO_ENGINES:-}
+      SHORT_TEXT_KEY: ${SHORT_TEXT_KEY:-}
+      SHORT_TEXT_URL: ${SHORT_TEXT_URL:-}
+      SHORT_TEXT_LABEL: ${SHORT_TEXT_LABEL:-}
+    volumes:
+      - type: bind
+        source: ${STUDIO_DATA:?Choose an absolute data directory outside the source tree}
+        target: /app/projects
+        bind:
+          create_host_path: false

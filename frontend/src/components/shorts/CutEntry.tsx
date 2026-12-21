@@ -64,7 +64,7 @@ export function useCutEntry(s: Studio, navigate: (to: string) => void) {
     const list = versionsFor(s.versions, s.plan);
     const ix = list.findIndex((v) => v.id === take?.split(":")[0]);
     const label =
-      (unit === s.plan.unit ? s.target : tr("导入视频")) + (ix >= 0 ? " · V" + (list.length - ix) : "");
+      (unit === s.plan.unit ? s.target : tr("默认剪辑方案")) + (ix >= 0 ? " · V" + (list.length - ix) : "");
     const target = { episode, unit: unit ?? "", take, label };
     return run(async () => {
       const { timelines } = await API.listEditTimelines(s.project, episode);

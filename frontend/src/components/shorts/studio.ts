@@ -39,10 +39,13 @@ export function useMedia(project: string, path?: string, attempt = 0): MediaSour
     const abort = new AbortController();
     let url: string;
     if (/\.(mp4|mov|webm|mp3|m4a|wav)$/i.test(path)) {
-      void requestJson<{ url: string; subtitles_webvtt?: string }>(api(project) + "/playback?path=" + encodeURIComponent(path), {
-        method: "POST",
-        signal: abort.signal,
-      })
+      void requestJson<{ url: string; subtitles_webvtt?: string }>(
+        api(project) + "/playback?path=" + encodeURIComponent(path),
+        {
+          method: "POST",
+          signal: abort.signal,
+        },
+      )
         .then((result) => {
           if (abort.signal.aborted) return;
           const captions = result.subtitles_webvtt
@@ -89,7 +92,14 @@ export function useLoad<T>(path: string, revision = 0): { data?: T; error?: stri
   return state?.path === path ? state : {};
 }
 
-function readDuration(file: File): Promise<number> {
+export const clipAccept = ".mp4,.mov,.m4v";
+export function inspectVideo(file: File): Promise<{ seconds: number; width: number; height: number }> {
+  if (
+    !clipAccept.split(",").some((ext) => file.name.toLowerCase().endsWith(ext)) ||
+    file.size > 200 * 1024 * 1024
+  ) {
+    return Promise.reject(Error(tr("仅支持 MP4、MOV、M4V，最大 200 MiB。")));
+  }
   return new Promise((resolve, reject) => {
     const el = document.createElement("video");
     const url = URL.createObjectURL(file);
@@ -98,7 +108,8 @@ function readDuration(file: File): Promise<number> {
       clearTimeout(timer);
       URL.revokeObjectURL(url);
       el.onerror = el.onloadedmetadata = null;
-      if (el.videoWidth && Number.isFinite(el.duration) && el.duration > 0) resolve(el.duration);
+      if (el.videoWidth && Number.isFinite(el.duration) && el.duration > 0)
+        resolve({ seconds: el.duration, width: el.videoWidth, height: el.videoHeight });
       else reject(Error(tr("无法读取视频时长，请检查文件格式")));
     }
     el.onloadedmetadata = el.onerror = done;
@@ -118,7 +129,9 @@ export function useStudio(project: string, info: Overview, initial: Desk, record
   const [start] = useState(() => creationLocation(project, initial, versions));
   const [selected, select] = useState<Version | undefined>(start?.take);
   const [busy, setBusy] = useState("");
-  const [message, tell] = useState(() => start?.missing ? tr("链接中的片段或版本已不可用，请核对当前内容。") : "");
+  const [message, tell] = useState(() =>
+    start?.missing ? tr("链接中的片段或版本已不可用，请核对当前内容。") : "",
+  );
   const [error, fail] = useState("");
   const [review, setReview] = useState<Plan>();
   const [unsafe, setUnsafe] = useState(false);
@@ -241,11 +254,13 @@ export function useStudio(project: string, info: Overview, initial: Desk, record
     let timer: number;
     const next = () => {
       timer = window.setTimeout(() => {
-        void pollVersions().catch((e: unknown) => {
-          if (!done) fail(tr(errMsg(e)));
-        }).finally(() => {
-          if (!done) next();
-        });
+        void pollVersions()
+          .catch((e: unknown) => {
+            if (!done) fail(tr(errMsg(e)));
+          })
+          .finally(() => {
+            if (!done) next();
+          });
       }, 3000);
     };
     next();
@@ -376,29 +391,10 @@ export function useStudio(project: string, info: Overview, initial: Desk, record
       fail(tr("请先保存或放弃修改"));
       return;
     }
-    if (!plan.episode || !confirm(tr("将视频添加到作品并打开剪辑？不会调用生成引擎。"))) return;
+    if (!plan.episode) return;
     return run(tr("正在导入…"), async () => {
-      const seconds = await readDuration(file);
-      const base =
-        "/projects/" + encodeURIComponent(project) + "/reference-videos/episodes/" + plan.episode + "/units";
-      const name = file.name.slice(0, 100);
-      const { unit } = await post<{ unit: { unit_id: string } }>(base, {
-        prompt: name,
-        duration_seconds: Math.max(1, Math.round(seconds)),
-        note: name,
-      });
-      try {
-        await postFileUpload(base + "/" + unit.unit_id + "/upload-video", file);
-      } catch (error) {
-        // Only remove the empty unit just created for this import, never an accepted upload.
-        const current = await reload();
-        const added = current.shots.find((x) => x.unit_id === unit.unit_id);
-        if (added && !added.generated_assets?.video_clip && added.text === name) {
-          await post(base + "/" + unit.unit_id, undefined, "DELETE");
-          await reload();
-        }
-        throw error;
-      }
+      const { seconds } = await inspectVideo(file);
+      const unit = await uploadClip(project, plan.episode, file, seconds);
       const work = await reload();
       choose(plan.episode, unit.unit_id, work);
       editTimeline(unit.unit_id, null);
@@ -495,4 +491,28 @@ export function useStudio(project: string, info: Overview, initial: Desk, record
     analyse,
     publish,
   };
+}
+
+export async function uploadClip(project: string, episode: number, file: File, seconds: number) {
+  const base =
+    "/projects/" + encodeURIComponent(project) + "/reference-videos/episodes/" + episode + "/units";
+  const name = file.name.slice(0, 100);
+  const { unit } = await post<{ unit: { unit_id: string } }>(base, {
+    prompt: name,
+    duration_seconds: Math.max(1, Math.round(seconds)),
+    note: name,
+  });
+  try {
+    await postFileUpload(base + "/" + unit.unit_id + "/upload-video", file);
+  } catch (error) {
+    // Only remove the empty unit just created for this import, never an accepted upload.
+    const current = await requestJson<Desk>(api(project));
+    const added = current.shots.find((x) => x.unit_id === unit.unit_id);
+    if (added && !added.generated_assets?.video_clip && added.text === name) {
+      await post(base + "/" + unit.unit_id, undefined, "DELETE");
+    }
+    throw error;
+  }
+
+  return unit;
 }

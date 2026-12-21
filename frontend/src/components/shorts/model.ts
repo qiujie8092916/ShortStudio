@@ -89,6 +89,7 @@ export type Desk = {
   media_names?: Record<string, string>;
   single: boolean;
   aspect: string;
+  cut_fps?: number;
 };
 export type Version = {
   task?: string;
@@ -330,7 +331,9 @@ export function mediaName(desk: Desk, path: string) {
   const file = path.split("/").pop() || path;
   const normalized = /^motion-[0-9a-f]{64}\.mp4$/.test(file);
   const short = file.replace(/^(?:motion-)?([a-f0-9]{6})[a-f0-9]{26,58}(?=\.)/, "$1");
-  const name = desk.media_names?.[path];
+  const label = desk.shots?.find((shot) => shot.generated_assets?.video_clip === path)?.note;
+  const name = desk.media_names?.[path] || (label && /\.(mp4|mov|m4v)$/i.test(label) ? label : undefined);
+  if (name && /^E\d+U\d+[.]/i.test(file)) return name;
   return (
     (normalized ? tr("动作片") + " 24 fps · " : "") + (name ? name + " · " + short.split(".")[0] : short)
   );
@@ -358,10 +361,8 @@ export function unitText(p: Plan, desk: Desk) {
 export const topics: Record<string, string> = {
   参考跟拍: "与 <Video 1> 的动作、重心和节奏同步，保留表情变化和原曲。",
   生活分享: "用生活细节开场，边整理物品边看向镜头。",
-  酒店打卡: "从窗边走到房间中央，展示自然采光和室内陈设。",
-  "旅行 Vlog": "跟随人物沿街行走，抬头看向远处，保留环境声。",
-  穿搭展示: "全身入镜，缓慢转身，展示衣料垂坠和配饰。",
-  对镜自拍: "面向镜子轻微侧身，保持手机与反射位置一致。",
+  知识教程: "先展示结果，再逐步演示关键步骤，留出观察细节的时间。",
+  创意动画: "从轮廓到细节逐步展开，保持主体和配色连贯。",
   口播: "直视镜头，按参考声线自然说出以下台词，保留呼吸和停顿。",
   剧情模仿: "先交代情境，短暂停顿后用表情完成反转。",
   音乐短片: "动作随音乐起伏，长镜头，保留情绪停顿。",

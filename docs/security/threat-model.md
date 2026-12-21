@@ -231,9 +231,9 @@ User-uploaded and provider-supplied media crosses into the bundled ffmpeg and wo
 The current Docker deployment:
 
 - Runs as root by default. The Claude Code CLI prohibits `bypassPermissions` as root. The driver advertises `approval-required` and `auto-accept-edits` and resolves the default `full-access` request to `auto-accept-edits`. In interactive sessions, CLI approval requests still go through the session approval handler. Claude Code delegated child sessions (`delegate_task`) have no approval handler: as root, approval requests are allowed only for the token-scoped ArcReel loopback MCP tools, and shell, other built-in, and third-party MCP tool requests are denied. File edits that `acceptEdits` accepts without a request remain available to `general` children; `review` children have no built-in tools. Existing volumes keep their permissions.
-- Publishes port 1241.
+- Maps the internal port to 127.0.0.1:8000 by default.
 - Uses Docker's default seccomp and AppArmor profiles without requiring `NET_ADMIN` or nested bubblewrap.
-- Mounts the environment file, the data root (`projects`), and per-engine CLI state directories (`.claude`, `.codex`, `.gemini`, `.pi`). Logs and Vertex keys are part of the data root. See the [default](../../deploy/docker-compose.yml) and [PostgreSQL](../../deploy/production/docker-compose.yml) deployment definitions.
+- Mounts one private data directory at /app/projects. Only explicitly mapped environment variables enter the container. See [Compose](../../compose.yaml). The optional connector mounts a read-only key.
 
 ## Severity calibration
 

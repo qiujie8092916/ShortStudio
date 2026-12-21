@@ -11,7 +11,6 @@ import { errMsg } from "@/utils/async";
 import { home, type Overview } from "./model";
 import { post } from "./studio";
 
-
 export function Projects({
   info,
   project,
@@ -37,21 +36,12 @@ export function Projects({
   }
   async function create(form: FormData) {
     const rawTitle = form.get("title");
-      const title = typeof rawTitle === "string" ? rawTitle.trim() : "";
+    const title = typeof rawTitle === "string" ? rawTitle.trim() : "";
     if (!title) return fail(tr("请填写作品名称"));
     setBusy(true);
     try {
-      const { name } = await post<{ name: string }>("/projects", {
-        title,
-        content_mode: "ad",
-        generation_mode: "reference_video",
-        aspect_ratio: form.get("ratio"),
-      });
-      try {
-        await post("/projects/" + encodeURIComponent(name) + "/episodes/1/blank-script");
-      } finally {
-        open(name);
-      }
+      const name = await createWork(title, form.get("ratio") === "16:9" ? "16:9" : "9:16");
+      open(name);
     } catch (e) {
       fail(tr(errMsg(e)));
     } finally {
@@ -182,4 +172,16 @@ export function Projects({
       </Dialog>
     </>
   );
+}
+
+export async function createWork(title: string, ratio: string) {
+  const { name } = await post<{ name: string }>("/projects", {
+    title,
+    content_mode: "ad",
+    generation_mode: "reference_video",
+    aspect_ratio: ratio,
+  });
+
+  await post("/projects/" + encodeURIComponent(name) + "/episodes/1/blank-script");
+  return name;
 }

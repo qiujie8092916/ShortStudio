@@ -1,3 +1,4 @@
+import { FirstVideo } from "./FirstVideo";
 import { useListChoice } from "./location";
 import { CategoryCard, CategoryLayout, useOrganizer } from "./CategoryControls";
 import { useCategories } from "./categories";
@@ -54,7 +55,7 @@ type Shelf = Record<string, { saved?: boolean; archive?: boolean }>;
 function readShelf(key: string): Shelf {
   try {
     const shelf: unknown = JSON.parse(localStorage.getItem(key) || "{}");
-    return shelf && typeof shelf === "object" && !Array.isArray(shelf) ? shelf as Shelf : {};
+    return shelf && typeof shelf === "object" && !Array.isArray(shelf) ? (shelf as Shelf) : {};
   } catch {
     return {};
   }
@@ -99,6 +100,10 @@ function Gallery({ data, reload }: { data: Overview; reload: () => void }) {
   const [panel, show] = useState(false);
   const [deleted, bin] = useState<Awaited<ReturnType<typeof API.listDeletedProjects>>>();
   const archive = useProjectExport();
+  function resume(name: string) {
+    const value = localStorage.getItem("studio.resume." + data.draft_scope + "." + name) || "";
+    return /^(?:\/episodes\/\d+\?view=edit&tl=[\w-]+|\/\?clip=[\w-]+)$/.test(value) ? value : "";
+  }
   const recent = localStorage.getItem("shorts.last");
   const drafts = new Set<string>();
   for (let i = 0; i < sessionStorage.length; i++) {
@@ -106,8 +111,8 @@ function Gallery({ data, reload }: { data: Overview; reload: () => void }) {
     if (k?.startsWith('["studio.draft",'))
       try {
         const parsed: unknown = JSON.parse(k);
-          if (!Array.isArray(parsed) || !parsed.every((value: unknown) => typeof value === "string")) continue;
-          const [, scope, name] = parsed;
+        if (!Array.isArray(parsed) || !parsed.every((value: unknown) => typeof value === "string")) continue;
+        const [, scope, name] = parsed;
         if (scope === data.draft_scope) drafts.add(name);
       } catch {
         /* unrelated entry */
@@ -246,74 +251,82 @@ function Gallery({ data, reload }: { data: Overview; reload: () => void }) {
             if (file) void run(() => bring(file));
           }}
         />
+        {data.projects.length > 0 && <FirstVideo welcome={false} reload={reload} />}
         <Projects info={data} />
       </section>
-      <div className="mb-6 flex flex-wrap items-center gap-3">
-        <Segmented<Mode>
-          label={tr("作品状态")}
-          value={mode}
-          onChange={filter}
-          items={[
-            ["all", tr("全部作品")],
-            ["saved", tr("收藏")],
-            ["archive", tr("归档")],
-          ]}
-        />
-        <div className="ml-auto flex w-full min-w-0 items-center gap-2 @3xl/studio:w-auto @3xl/studio:min-w-56 @3xl/studio:max-w-md @3xl/studio:flex-1">
-          <div className="relative min-w-0 flex-1">
-            <Search
-              aria-hidden
-              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-            />
-            <Input
-              inset="start" className="h-9"
-              type="search"
-              placeholder={tr("搜索作品名称")}
-              aria-label={tr("搜索作品")}
-              value={query}
-              onChange={(e) => search(e.target.value)}
-            />
-          </div>
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant="outline"
-                  className="h-9"
-                  aria-label={tr("排序方式") + " · " + tr(sort === "name" ? "作品名称" : "最近修改")}
-                />
-              }
+      {!data.projects.length && <FirstVideo welcome reload={reload} />}
+      {data.projects.length > 0 && (
+        <div className="mb-6 flex flex-wrap items-center gap-3">
+          <Segmented<Mode>
+            label={tr("作品状态")}
+            value={mode}
+            onChange={filter}
+            items={[
+              ["all", tr("全部作品")],
+              ["saved", tr("收藏")],
+              ["archive", tr("归档")],
+            ]}
+          />
+          <div className="ml-auto flex w-full min-w-0 items-center gap-2 @3xl/studio:w-auto @3xl/studio:min-w-56 @3xl/studio:max-w-md @3xl/studio:flex-1">
+            <div className="relative min-w-0 flex-1">
+              <Search
+                aria-hidden
+                className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                inset="start"
+                className="h-9"
+                type="search"
+                placeholder={tr("搜索作品名称")}
+                aria-label={tr("搜索作品")}
+                value={query}
+                onChange={(e) => search(e.target.value)}
+              />
+            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    className="h-9"
+                    aria-label={tr("排序方式") + " · " + tr(sort === "name" ? "作品名称" : "最近修改")}
+                  />
+                }
+              >
+                {sort === "name" ? <ArrowDownAZ /> : <Clock3 />}
+                <span className="hidden @[380px]/studio:inline">
+                  {tr(sort === "name" ? "作品名称" : "最近修改")}
+                </span>
+                <ChevronDown className="text-muted-foreground" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuRadioGroup
+                  value={sort}
+                  onValueChange={(value) => order(value === "name" ? "name" : "modified")}
+                >
+                  <DropdownMenuRadioItem closeOnClick className="min-h-9" value="modified">
+                    <Clock3 />
+                    {tr("最近修改")}
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem closeOnClick className="min-h-9" value="name">
+                    <ArrowDownAZ />
+                    {tr("作品名称")}
+                  </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              size="icon"
+              variant="outline"
+              aria-label={tr(list ? "网格视图" : "列表视图")}
+              title={tr(list ? "网格视图" : "列表视图")}
+              onClick={() => display(!list)}
             >
-              {sort === "name" ? <ArrowDownAZ /> : <Clock3 />}
-              <span className="hidden @[380px]/studio:inline">
-                {tr(sort === "name" ? "作品名称" : "最近修改")}
-              </span>
-              <ChevronDown className="text-muted-foreground" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuRadioGroup value={sort} onValueChange={(value) => order(value === "name" ? "name" : "modified")}>
-                <DropdownMenuRadioItem closeOnClick className="min-h-9" value="modified">
-                  <Clock3 />
-                  {tr("最近修改")}
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem closeOnClick className="min-h-9" value="name">
-                  <ArrowDownAZ />
-                  {tr("作品名称")}
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Button
-            size="icon"
-            variant="outline"
-            aria-label={tr(list ? "网格视图" : "列表视图")}
-            title={tr(list ? "网格视图" : "列表视图")}
-            onClick={() => display(!list)}
-          >
-            {list ? <LayoutGrid /> : <Rows3 />}
-          </Button>
+              {list ? <LayoutGrid /> : <Rows3 />}
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
       {message && (
         <p role="status" className="mb-3 break-words text-sm">
           {message}
@@ -330,173 +343,174 @@ function Gallery({ data, reload }: { data: Overview; reload: () => void }) {
         </p>
       ) : null}
       {busy && <Progress value={null} className="w-full" />}
-      <CategoryLayout tools={tools}>
-        {!items.length && (
-          <div className="st-empty" role="status">
-            {query ? (
-              <Search />
-            ) : mode === "saved" ? (
-              <Heart />
-            ) : mode === "archive" ? (
-              <Archive />
-            ) : (
-              <LayoutGrid />
-            )}
-            <strong>
-              {tr(
-                categories.selected
-                  ? "分类中暂无匹配内容"
-                  : query
-                    ? "未找到作品"
-                    : mode === "saved"
-                      ? "暂无收藏"
-                      : mode === "archive"
-                        ? "暂无归档作品"
-                        : "新建作品，从创作描述或已有视频开始。",
+      {data.projects.length > 0 && (
+        <CategoryLayout tools={tools}>
+          {data.projects.length > 0 && !items.length && (
+            <div className="st-empty" role="status">
+              {query ? (
+                <Search />
+              ) : mode === "saved" ? (
+                <Heart />
+              ) : mode === "archive" ? (
+                <Archive />
+              ) : (
+                <LayoutGrid />
               )}
-            </strong>
-            {query ? (
-              <Button variant="outline" onClick={() => search("")}>
-                {tr("清空搜索")}
-              </Button>
-            ) : mode === "saved" ? (
-              tr("点作品封面上的心形图标，将作品加入收藏。")
-            ) : mode === "archive" ? (
-              tr("在作品菜单中选择归档，稍后可在这里恢复。")
-            ) : null}
-          </div>
-        )}
-        <div className={list ? "st-list" : "st-collection st-grid"}>
-          {items.map((p) => (
-            <CategoryCard key={p.name} className="group" id={p.name} name={p.title} tools={tools}>
-              <Link href={"~" + home(p.name)} className="block">
-                <div className="st-cover">
-                  {p.cover ? (
-                    <div className="absolute inset-0">
-                      <Preview project={p.name} path={p.cover} />
+              <strong>
+                {tr(
+                  categories.selected
+                    ? "分类中暂无匹配内容"
+                    : query
+                      ? "未找到作品"
+                      : mode === "saved"
+                        ? "暂无收藏"
+                        : mode === "archive"
+                          ? "暂无归档作品"
+                          : "新建作品，从创作描述或已有视频开始。",
+                )}
+              </strong>
+              {query ? (
+                <Button variant="outline" onClick={() => search("")}>
+                  {tr("清空搜索")}
+                </Button>
+              ) : mode === "saved" ? (
+                tr("点作品封面上的心形图标，将作品加入收藏。")
+              ) : mode === "archive" ? (
+                tr("在作品菜单中选择归档，稍后可在这里恢复。")
+              ) : null}
+            </div>
+          )}
+          <div className={list ? "st-list" : "st-collection st-grid"}>
+            {items.map((p) => (
+              <CategoryCard key={p.name} className="group" id={p.name} name={p.title} tools={tools}>
+                <Link href={"~" + home(p.name) + resume(p.name)} className="block">
+                  <div className="st-cover">
+                    {p.cover ? (
+                      <div className="absolute inset-0">
+                        <Preview project={p.name} path={p.cover} />
+                      </div>
+                    ) : (
+                      <div
+                        className="st-art"
+                        data-overflow-ok="Decorative rings clipped by the cover"
+                        aria-hidden
+                        style={
+                          {
+                            "--tint": String(
+                              190 + (Array.from(p.name).reduce((sum, c) => sum + c.charCodeAt(0), 0) % 115),
+                            ),
+                          } as React.CSSProperties
+                        }
+                      >
+                        <i />
+                        <i />
+                        <i />
+                        <span>{p.aspect}</span>
+                      </div>
+                    )}
+                    {p.name === recent && (
+                      <span className="absolute bottom-3 right-3 rounded-md bg-background/90 px-2 py-1 text-xs">
+                        {tr(resume(p.name).startsWith("/episodes/") ? "继续剪辑" : "上次打开")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="st-meta">
+                    <h3 className="flex items-center justify-between gap-2 font-semibold">
+                      <span className="truncate" title={p.title}>
+                        {p.title}
+                      </span>
+                      <ArrowUpRight size={15} className="shrink-0 text-muted-foreground" />
+                    </h3>
+                    <div className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
+                      {p.modified
+                        ? new Date(p.modified * 1000).toLocaleDateString(
+                            document.documentElement.lang || undefined,
+                          )
+                        : null}
+                      {drafts.has(p.name) && (
+                        <span className="text-primary">{tr("仅本标签页暂存，关闭前请保存")}</span>
+                      )}
+                      <span className="ml-auto">
+                        {p.seconds ? tr("计划时长 ") + p.seconds + " s" : tr("草稿")}
+                      </span>
                     </div>
-                  ) : (
-                    <div
-                      className="st-art"
-                      data-overflow-ok="Decorative rings clipped by the cover"
-                      aria-hidden
-                      style={
-                        {
-                          "--tint": String(
-                            190 + (Array.from(p.name).reduce((sum, c) => sum + c.charCodeAt(0), 0) % 115),
-                          ),
-                        } as React.CSSProperties
+                  </div>
+                </Link>
+                <div className="st-card-actions">
+                  <Button
+                    size="icon"
+                    variant="secondary"
+                    aria-label={tr("收藏")}
+                    title={tr(shelf[p.name]?.saved ? "取消收藏" : "收藏")}
+                    aria-pressed={!!shelf[p.name]?.saved}
+                    onClick={() => toggle(p.name, "saved")}
+                  >
+                    <Heart className={shelf[p.name]?.saved ? "fill-primary text-primary" : ""} />
+                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          size="icon"
+                          variant="secondary"
+                          aria-label={tr("管理作品")}
+                          title={tr("管理作品")}
+                        />
                       }
                     >
-                      <i />
-                      <i />
-                      <i />
-                      <span>{p.aspect}</span>
-                    </div>
-                  )}
-                  {p.name === recent && (
-                    <span className="absolute bottom-3 right-3 rounded-md bg-background/90 px-2 py-1 text-xs">
-                      {tr("上次打开")}
-                    </span>
-                  )}
-                </div>
-                <div className="st-meta">
-                  <h3 className="flex items-center justify-between gap-2 font-semibold">
-                    <span className="truncate" title={p.title}>
-                      {p.title}
-                    </span>
-                    <ArrowUpRight size={15} className="shrink-0 text-muted-foreground" />
-                  </h3>
-                  <div className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
-                    {p.modified
-                      ? new Date(p.modified * 1000).toLocaleDateString(
-                          document.documentElement.lang || undefined,
-                        )
-                      : null}
-                    {drafts.has(p.name) && (
-                      <span className="text-primary">{tr("仅本标签页暂存，关闭前请保存")}</span>
-                    )}
-                    <span className="ml-auto">
-                      {p.seconds ? tr("计划时长 ") + p.seconds + " s" : tr("草稿")}
-                    </span>
-                  </div>
-                </div>
-              </Link>
-              <div className="st-card-actions">
-                <Button
-                  size="icon"
-                  variant="secondary"
-                  aria-label={tr("收藏")}
-                  title={tr(shelf[p.name]?.saved ? "取消收藏" : "收藏")}
-                  aria-pressed={!!shelf[p.name]?.saved}
-                  onClick={() => toggle(p.name, "saved")}
-                >
-                  <Heart className={shelf[p.name]?.saved ? "fill-primary text-primary" : ""} />
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        size="icon"
-                        variant="secondary"
-                        aria-label={tr("管理作品")}
-                        title={tr("管理作品")}
-                      />
-                    }
-                  >
-                    {" "}
-                    <Ellipsis />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    align="end"
-                    className="min-w-44 [&_[role=menuitem]]:min-h-9"
-                  >
-                    {(
-                      [
-                        ["rename", "重命名", PencilLine],
-                        ["copy", "复制作品", Copy],
-                        ["export", "导出工程", FileDown],
-                      ] as const
-                    ).map(([kind, label, Icon]) => (
+                      {" "}
+                      <Ellipsis />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="min-w-44 [&_[role=menuitem]]:min-h-9">
+                      {(
+                        [
+                          ["rename", "重命名", PencilLine],
+                          ["copy", "复制作品", Copy],
+                          ["export", "导出工程", FileDown],
+                        ] as const
+                      ).map(([kind, label, Icon]) => (
+                        <DropdownMenuItem
+                          key={kind}
+                          onClick={() => {
+                            notice("");
+                            open({ kind, work: p });
+                          }}
+                        >
+                          <Icon />
+                          {tr(label)}
+                        </DropdownMenuItem>
+                      ))}
                       <DropdownMenuItem
-                        key={kind}
+                        render={
+                          <Link href={"~" + projectSettingsPath(p.name, undefined, { from: "works" })} />
+                        }
+                      >
+                        <Settings2 />
+                        {tr("作品设置")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => toggle(p.name, "archive")}>
+                        {shelf[p.name]?.archive ? <ArchiveRestore /> : <Archive />}
+                        {tr(shelf[p.name]?.archive ? "取消归档" : "归档")}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="destructive"
                         onClick={() => {
                           notice("");
-                          open({ kind, work: p });
+                          open({ kind: "trash", work: p });
                         }}
                       >
-                        <Icon />
-                        {tr(label)}
+                        <Trash2 />
+                        {tr("移至回收站")}
                       </DropdownMenuItem>
-                    ))}
-                    <DropdownMenuItem
-                      render={<Link href={"~" + projectSettingsPath(p.name, undefined, { from: "works" })} />}
-                    >
-                      <Settings2 />
-                      {tr("作品设置")}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => toggle(p.name, "archive")}>
-                      {shelf[p.name]?.archive ? <ArchiveRestore /> : <Archive />}
-                      {tr(shelf[p.name]?.archive ? "取消归档" : "归档")}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      variant="destructive"
-                      onClick={() => {
-                        notice("");
-                        open({ kind: "trash", work: p });
-                      }}
-                    >
-                      <Trash2 />
-                      {tr("移至回收站")}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            </CategoryCard>
-          ))}
-        </div>
-      </CategoryLayout>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </CategoryCard>
+            ))}
+          </div>
+        </CategoryLayout>
+      )}
       {archive.element}
       <Dialog
         open={!!action}

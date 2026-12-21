@@ -546,11 +546,7 @@ function ClipTake({
     return result;
   });
   if (!options.length && !clip.take)
-    return (
-      <p className="text-muted-foreground">
-        {tr("当前剪辑素材")} · {tr("暂无生成版本")}
-      </p>
-    );
+    return <p className="text-muted-foreground">{tr("当前剪辑素材")}</p>;
   return (
     <section className="grid gap-1.5 rounded-lg border bg-muted/20 p-2">
       <label className="grid gap-1.5 font-medium">
