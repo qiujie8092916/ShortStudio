@@ -27,7 +27,7 @@ def test_api_keys_lifecycle_duplicate_and_cache_invalidation(db_factory, monkeyp
         assert created.status_code == 201
         body = created.json()
         assert body["name"] == "mykey"
-        assert body["key"].startswith("arc-")
+        assert body["key"].startswith("shortstudio-")
         key_id = body["id"]
 
         dup = client.post("/api/v1/api-keys", json={"name": "mykey"})

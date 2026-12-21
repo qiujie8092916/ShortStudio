@@ -71,6 +71,8 @@ export function AddCredentialModal({
   const oauthBusy = busyLoginOperation !== null;
 
   const loginOperation = useRef(0);
+  const [forwardedLogin, setForwardedLogin] = useState<string | null>(null);
+  const [loginError, setLoginError] = useState<string | null>(null);
   const probeController = useRef<AbortController | null>(null);
 
   const isLocalAcp = form.authMode === "local_acp";
@@ -98,6 +100,12 @@ export function AddCredentialModal({
         const res = await API.probeAgentOAuth(oauthScope, { signal: controller.signal });
         if (!controller.signal.aborted) {
           setOauthProbe(res);
+          if (res.logged_in && !options?.preserveCompletedLogin) {
+            setLoginError(null);
+            setOauthLogin(null);
+            setOauthCallbackInput("");
+            setForwardedLogin(null);
+          }
           setOauthProbeError(null);
         }
       } catch (err) {
@@ -135,7 +143,7 @@ export function AddCredentialModal({
 
   const applyLoginResult = (result: OAuthLoginStart) => {
     setOauthLogin(result);
-    setSubmitError(result.status === "failed" ? result.error || t("auth:login_failed") : null);
+    setLoginError(result.status === "failed" ? result.error || t("auth:login_failed") : null);
     if (result.status === "completed") {
       setOauthCallbackInput("");
       setOauthProbe(null);
@@ -161,7 +169,7 @@ export function AddCredentialModal({
         applyPolledLogin(result);
       } catch (err) {
         if (controller.signal.aborted || operation !== loginOperation.current) return;
-        setSubmitError(errMsg(err));
+        setLoginError(errMsg(err));
         if (err instanceof ApiRequestError && err.status === 404) setOauthLogin(null);
       } finally {
         inFlight = false;
@@ -177,13 +185,16 @@ export function AddCredentialModal({
   const submitLoginAction = async (request: () => Promise<OAuthLoginStart>) => {
     const operation = ++loginOperation.current;
     setBusyLoginOperation(operation);
+    probeController.current?.abort();
+    setProbingOAuth(false);
+    setLoginError(null);
     setSubmitError(null);
     setOauthProbeError(null);
     try {
       const result = await request();
       if (operation === loginOperation.current) applyLoginResult(result);
     } catch (err) {
-      if (operation === loginOperation.current) setSubmitError(errMsg(err));
+      if (operation === loginOperation.current) setLoginError(errMsg(err));
     } finally {
       setBusyLoginOperation((current) => (current === operation ? null : current));
     }
@@ -198,12 +209,24 @@ export function AddCredentialModal({
   const handleCompleteOAuthCallback = () => {
     const input = oauthCallbackInput.trim();
     if (!oauthLogin || !input) return;
-    return submitLoginAction(() =>
-      API.completeAgentOAuthCallback(oauthLogin.login_id, {
+    if (forwardedLogin === oauthLogin.login_id) return;
+    return submitLoginAction(async () => {
+      const operation = loginOperation.current;
+      const result = await API.completeAgentOAuthCallback(oauthLogin.login_id, {
         engine_kind: oauthLogin.engine_kind,
         ...(/^https?:\/\//i.test(input) ? { callback_url: input } : { code: input }),
-      }),
-    );
+      });
+      if (operation === loginOperation.current && isCodexOAuth && result.status !== "completed") {
+        setOauthCallbackInput("");
+        setForwardedLogin(oauthLogin.login_id);
+        // Only reconcile automatically if no previous account could be mistaken for this login.
+        const needsCheck = result.status === "pending" || result.error?.includes("Token exchange failed");
+        if (oauthProbe?.logged_in === false && needsCheck) {
+          void runOAuthProbe();
+        }
+      }
+      return result;
+    });
   };
 
   const completedLogin = oauthLogin?.status === "completed" ? oauthLogin : null;
@@ -219,6 +242,8 @@ export function AddCredentialModal({
     setOauthLogin(null);
     setOauthCallbackInput("");
     setBusyLoginOperation(null);
+    setForwardedLogin(null);
+    setLoginError(null);
     setOauthProbe(null);
     setOauthProbeError(null);
     setProbingOAuth(false);
@@ -415,7 +440,7 @@ export function AddCredentialModal({
                       type="button"
                       variant="outline"
                       size="xs"
-                      disabled={probingOAuth}
+                      disabled={probingOAuth || oauthBusy}
                       onClick={() => void runOAuthProbe()}
                     >
                       {probingOAuth ? (
@@ -488,7 +513,13 @@ export function AddCredentialModal({
                     </div>
                   )}
 
-                  {oauthLogin && oauthLogin.status === "pending" && (
+                  {oauthLogin?.status === "pending" && forwardedLogin === oauthLogin.login_id && (
+                    <div role="status" className="flex items-center gap-2 text-xs">
+                      <Loader2 className="size-4 animate-spin" />
+                      {t("agent_oauth_recheck")}…
+                    </div>
+                  )}
+                  {oauthLogin && oauthLogin.status === "pending" && forwardedLogin !== oauthLogin.login_id && (
                     <div className="flex flex-col gap-2 rounded-md border border-border bg-card p-3 text-xs">
                       {oauthLogin.user_code && (
                         <p className="text-muted-foreground">
@@ -565,9 +596,9 @@ export function AddCredentialModal({
               </Field>
             </div>
 
-            {submitError && (
+            {(submitError || loginError) && (
               <p role="alert" className="text-sm text-destructive">
-                {submitError}
+                {submitError || loginError}
               </p>
             )}
           </div>

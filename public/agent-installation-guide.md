@@ -1,27 +1,7 @@
-# ShortStudio 外部 Agent 接入任务
+# ShortStudio MCP
 
-你正在协助用户将当前 Agent 宿主连接到 ShortStudio。请先完成以下步骤再结束任务；后续的项目创作、质检与剪辑流程由安装好的共享 skills 与 MCP 工具说明提供。
+在客户端添加名为 shortstudio 的 Streamable HTTP 服务，地址为 {{BASE_URL}}/mcp。无需安装外部 Skills。远程连接使用 HTTPS。
+在 {{BASE_URL}}/app/settings?section=access-tokens 创建令牌，用客户端的凭据存储设置 Authorization 请求头，值为 Bearer 后接空格和令牌。不要把令牌贴进聊天或提交到仓库。
 
-## 1. 安装兼容的 ArcReel skills
-
-在当前 Agent 的工作目录中运行：
-
-```bash
-npx skills add ArcReel/skills
-```
-
-确认安装结果包含 `setup-arcreel-skills`、`video-workflow` 及配套创作与审阅技能（与内嵌 ShortStudio Agent 单源共享）。
-
-## 2. 接入 ShortStudio
-
-请立即按 `setup-arcreel-skills` 配置同一实例的宿主 MCP 服务与工作区连接；若已有连接符合 skill 的复用条件，直接复用即可。需要新令牌时，引导用户前往 [ShortStudio 设置页的「访问令牌」]({{BASE_URL}}/app/settings?section=access-tokens) 创建一个以 `arc-` 开头的访问令牌（完整令牌仅显示一次，由用户提供给所选 Agent）。按宿主与工作区的本地配置惯例持久化这一连接。
-
-MCP 端点：
-
-```text
-{{BASE_URL}}/mcp
-```
-
-## 3. 验证连接
-
-当 `list_projects` 返回结构化的 `projects` 列表，且宿主 MCP 与工作区配置均指向同一连接时，即表示接入完成（空列表同样有效）。后续的创作请求由 `video-workflow` 提供工作流指引。
+先执行 initialize、tools/list 和 list_projects，确认服务名、工具清单和结构化作品列表。连接验证到此结束。
+经用户授权创作时，使用 create_project 或已有作品名，先读 get_short_work 和 get_short_services。按工具返回的输入结构管理片段、保存草稿、提交生成和查询版本，确认选用或导出后刷新作品页。不要自动重试写入、生成或导出。仅使用当前实例实际列出的工具。

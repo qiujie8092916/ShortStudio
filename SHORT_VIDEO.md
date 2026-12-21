@@ -122,18 +122,7 @@ Start from the local sample or import your footage. Open Settings → AI capabil
 
 ### 从 CC Switch 导入
 
-管理员用配置的工作台地址登录，在「设置 → MCP 服务」或「设置 → 提示词模板 → 个人提示词」点击「从 CC Switch 导入」。勾选后预览、改名或编辑提示词，确认后逐项保存副本。一次最多选 100 项。同名项不会被覆盖。工作台不会回写 CC Switch，也不会自动同步后续修改。
-
-- MCP 支持 stdio 和 Streamable HTTP。SSE 和疑似包含凭据的参数或地址会提示手动处理。环境变量和请求头只保留待填字段名。检查命令、路径、运行依赖和敏感内容后再确认。导入的服务默认停用，需自行补全并启用。
-- 提示词以当前账号的个人模板保存。可在会话或创作描述中点「提示词」手动插入，保留草稿，发送或保存仍由你操作。请先移除敏感信息。不会修改系统模板、记忆或自动执行其中的指令。
-- 自行部署时，使用独立的 32 字节随机二进制密钥文件，限制为工作台和本机读取进程可读。服务开启登录鉴权，设置 SHORT_CC_ORIGIN 为本机工作台来源（如 http://127.0.0.1:8000），SHORT_CC_KEY_FILE 指向同一密钥的只读挂载。不要将数据库或整个用户目录挂载到容器。
-- 在安装 CC Switch 的电脑运行 `python scripts/cc_switch_bridge.py --origin http://127.0.0.1:8000 --key-file <私钥文件>`，按实际来源替换端口。默认只读打开用户目录下的 .cc-switch/cc-switch.db，可用 --database 指定。读取进程只监听回环地址，默认端口 18769，若指定 --port 请同步配置 SHORT_CC_PORT。仅在来源、签名、请求体和 45 秒有效期均匹配时返回数据。移动端不能发起本机读取。
-
-#### 使用域名
-
-将服务端 SHORT_CC_ORIGIN 和创作者电脑的 --origin 同时设为同一 HTTPS 来源（如 https://studio.example.org，不含路径和结尾斜线）。连接器脚本与 cc_switch_approval.html 保存在同一目录。服务器和本机读取器需使用同一份私密二进制密钥。只与可信的自托管站点配对。域名模式下，管理员在设置页点「连接本机」，浏览器弹出本机授权窗口，检查来源与列表后允许一次。选中条目后再次在本机核对即将发送的详情。返回站点预览并确认才写入账号。取消不写入。手机或其他设备可使用已保存的副本。导入不提供远程运行创作者电脑上命令的能力。
-
-只向外提供工作台的 HTTPS 入口。读取器端口保持回环监听。反向代理需保留请求 Origin 和浏览器窗口间的通信能力。禁止弹窗或强制隔离 opener 的站点策略会使授权失败。短期请求失效后请重新发起。
+先退出 CC Switch，在设置中的 MCP 服务或个人提示词选择 .cc-switch/cc-switch.db。浏览器本地解析文件，勾选并预览后只保存确认的项目。MCP 默认停用，环境变量和请求头中的凭据需要另行填写。无需读取器、端口或来源配置。
 
 ### 文字会话和剪辑
 
@@ -178,14 +167,6 @@ Create an empty directory outside the checkout. Set STUDIO_DATA to its absolute 
 ```sh
 docker compose --env-file /path/to/private.env -f compose.yaml config --quiet
 docker compose --env-file /path/to/private.env -f compose.yaml up -d --build --wait
-```
-
-如需连接器，在环境文件中另设 SHORT_CC_ORIGIN 和 SHORT_CC_KEY。前者是浏览器打开工作台时的完整来源，后者是服务器上独立随机密钥文件的绝对路径。可用 Python 的 secrets.token_bytes(32) 生成 32 字节随机文件。不要把密钥放在网址中。先按上文启动本机读取器，再使用下面的组合配置。未配置密钥时省略整个扩展文件，其他功能仍可使用。
-
-The optional overlay mounts only the shared reader key. Set SHORT_CC_KEY to its server-side path and SHORT_CC_ORIGIN to the exact browser origin. Keep the database on the computer running CC Switch.
-
-```sh
-docker compose --env-file /path/to/private.env -f compose.yaml -f compose.connector.yaml up -d --build --wait
 ```
 
 ### 存储和迁移 / Data layout
@@ -294,14 +275,16 @@ Videos and each asset type have separate categories. Names can repeat across typ
 - Use Default models for global choices. In a work’s settings, override individual channels or keep the global defaults.
 - On a phone, switch project memory files with the picker above the editor. In the file browser, use the back arrow in the detail view to return to the directory tree.
 
-### Optional CC Switch imports
+### CC Switch imports
 
-Sign in as an administrator on the host at the configured loopback origin. Choose MCP services or personal prompts under Settings, select entries and review them before importing. Stdio and Streamable HTTP services start disabled. Supply required credentials manually. Prompt copies are inserted into drafts on request. The importer never writes to the source database.
-
-Run `python scripts/cc_switch_bridge.py --origin http://127.0.0.1:8000 --key-file <key-file>` on the host using the actual local origin. Enable authentication and set SHORT_CC_ORIGIN and SHORT_CC_KEY_FILE on the server. Share only the private 32-byte random binary key, read-only. Use --database for a different CC Switch database location. If changing the reader port from 18769, set both --port and SHORT_CC_PORT.
-
-For HTTPS, configure the exact same origin on both sides, without a path or trailing slash. Keep cc_switch_approval.html beside the reader. Allow the local popup to communicate with its opener. Review the site and list in the first popup, then review selected details on the computer before sharing them with the site. Saving the reviewed copy requires a separate confirmation. Never expose the reader port through a reverse proxy.
+Close CC Switch and select .cc-switch/cc-switch.db in settings. Local parsing keeps the database in your browser. Only reviewed and confirmed items are sent. Imported MCP servers start disabled.
 
 ## Validation
 
 Run the project's documented gate and the focused tests in tests/unit/test_short_video.py and tests/unit/test_short_workspace.py. Use an isolated project and authenticated session for browser verification. Check that the production project remains unchanged until the new deployment is accepted. See LICENSE and NOTICE for upstream licensing and attribution.
+
+## 实例接入与持久化
+
+外部客户端直接连接实例 /mcp，服务名 shortstudio。新令牌以 shortstudio- 开头，已有令牌仍可使用。当前可用能力以 tools/list 为准。作品、草稿、任务、版本、时间线和交付结果与界面共用。禁止将密钥写入提示词或仓库。
+
+设置中的本机供应商与默认模型用于短视频编辑器，默认选择按账号保存。通用云端模型仍使用原有凭据。SHORT_CODEX_IMAGES=1 可启用 Codex OAuth 图片适配器，需容器内已安装并登录支持图片工具的 Codex。检测工具不会实际生成或验证剩余额度。OAuth 使用独立 Docker 卷挂载至 /root/.codex，迁移旧实例前先安全转移登录状态，不把凭据放入镜像。不要删除该卷。

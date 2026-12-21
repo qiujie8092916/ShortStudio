@@ -15,6 +15,8 @@ export type Grid = {
   audio: boolean;
 };
 export type Overview = {
+  preferred_engine?: string;
+  images_enabled?: boolean;
   unavailable?: string[];
   unsupported?: number;
   projects: {
@@ -251,8 +253,7 @@ export function initialPlan(
 ): Plan {
   const saved = shot && (desk.drafts[shot.unit_id] || versions.find((v) => v.plan.unit === shot.unit_id));
   if (saved && saved.text === shot?.text) return restorePlan(saved.plan, desk);
-  const preferred =
-    typeof localStorage !== "undefined" ? localStorage.getItem("studio.engine." + info.draft_scope) : null;
+  const preferred = info.preferred_engine || (typeof localStorage !== "undefined" ? localStorage.getItem("studio.engine." + info.draft_scope) : null);
   const engine =
     (preferred && Object.hasOwn(info.engines, preferred) ? preferred : Object.keys(info.engines)[0]) || "";
   const grid = info.capabilities[engine];

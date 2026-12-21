@@ -23,10 +23,15 @@ services:
       SHORT_VIDEO_ENGINES: ${SHORT_VIDEO_ENGINES:-}
       SHORT_TEXT_KEY: ${SHORT_TEXT_KEY:-}
       SHORT_TEXT_URL: ${SHORT_TEXT_URL:-}
+      SHORT_CODEX_IMAGES: ${SHORT_CODEX_IMAGES:-0}
       SHORT_TEXT_LABEL: ${SHORT_TEXT_LABEL:-}
     volumes:
+      - codex-state:/root/.codex
       - type: bind
         source: ${STUDIO_DATA:?Choose an absolute data directory outside the source tree}
         target: /app/projects
         bind:
           create_host_path: false
+
+volumes:
+  codex-state:

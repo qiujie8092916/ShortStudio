@@ -1,6 +1,8 @@
 import io
 import json
 import logging
+import re
+import sys
 from pathlib import Path
 
 import httpx2
@@ -95,7 +97,13 @@ def remote_projects(tmp_path: Path) -> ProjectManager:
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "project.json").write_text("{}", encoding="utf-8")
-    (projects_root / "escape").symlink_to(outside, target_is_directory=True)
+    if sys.platform == "win32":
+        # Directory junctions exercise the same project-root boundary without developer mode.
+        import _winapi
+
+        _winapi.CreateJunction(str(outside), str(projects_root / "escape"))
+    else:
+        (projects_root / "escape").symlink_to(outside, target_is_directory=True)
 
     return manager
 
@@ -104,7 +112,7 @@ def remote_projects(tmp_path: Path) -> ProjectManager:
 def remote_server(remote_projects: ProjectManager):
 
     async def verify_api_key(token: str):
-        return {"sub": "apikey:test", "via": "apikey"} if token == "arc-valid" else None
+        return {"sub": "apikey:test", "via": "apikey"} if token in ("arc-valid", "shortstudio-valid") else None
 
     services = Services(
         projects=remote_projects,
@@ -118,6 +126,11 @@ def remote_server(remote_projects: ProjectManager):
 
 @pytest.fixture
 def remote_batch_server(remote_projects: ProjectManager, db_factory, monkeypatch: pytest.MonkeyPatch):
+    # Test the shared declaration adapter in isolation, including the old batch protocol.
+    from server.agent_toolset.toolset import ARCREEL_MCP_TOOL_IDS
+    from server.mcp import shortstudio_tools
+
+    monkeypatch.setattr(shortstudio_tools, "SHARED", frozenset(ARCREEL_MCP_TOOL_IDS))
     from tests.fakes import bind_session_factory
 
     bind_session_factory(monkeypatch, db_factory)
@@ -556,14 +569,17 @@ def _plant_migration_failure(project_dir: Path, origin: str) -> None:
 
 @pytest.mark.parametrize("origin", ["raised", "legacy_record", "unreadable_record"])
 async def test_remote_workflow_plan_names_migration_failures_by_project_relative_path(
-    remote_projects: ProjectManager, origin: str
+    remote_projects: ProjectManager, origin: str, monkeypatch
 ) -> None:
-    """迁移失败原因经成功返回值回给远程 Agent：只带项目内相对路径，仍能定位问题文件。"""
+    """Test redaction on the legacy workflow adapter separately from the public catalog."""
+    from server.mcp import shortstudio_tools
+
+    monkeypatch.setattr(shortstudio_tools, "SHARED", frozenset({"get_workflow_plan"}))
     project_dir = remote_projects.get_project_path("demo")
     _plant_migration_failure(project_dir, origin)
 
     async def verify_api_key(token: str):
-        return {"sub": "apikey:test", "via": "apikey"} if token == "arc-valid" else None
+        return {"sub": "apikey:test", "via": "apikey"} if token in ("arc-valid", "shortstudio-valid") else None
 
     services = Services(
         projects=remote_projects,
@@ -595,13 +611,13 @@ async def test_remote_workflow_plan_names_migration_failures_by_project_relative
     assert str(project_dir.resolve()) not in message
     blocker = next(item for item in plan["blockers"] if item["code"] == MIGRATION_FAILURE_CODE)
     expected = MIGRATION_FAILURE_FILENAME if origin == "unreadable_record" else "scripts/episode_1.json"
-    assert expected in blocker["reason"]
-    assert expected in json.dumps(plan["next_action"]["args"]["details"], ensure_ascii=False)
+    assert expected in re.sub(r"\\+", "/", blocker["reason"])
+    assert expected in re.sub(r"\\+", "/", json.dumps(plan["next_action"]["args"]["details"], ensure_ascii=False))
 
 
 async def test_remote_mcp_host_initializes_first_request_and_can_restart() -> None:
     async def verify_api_key(token: str):
-        return {"sub": "apikey:test", "via": "apikey"} if token == "arc-valid" else None
+        return {"sub": "apikey:test", "via": "apikey"} if token in ("arc-valid", "shortstudio-valid") else None
 
     host = RemoteMCPHost(lambda: build_remote_mcp_server(token_verifier=ArcApiKeyVerifier(verify_api_key)))
     app = FastAPI()
@@ -649,3 +665,81 @@ async def test_remote_mcp_redacts_unexpected_tool_exception(remote_server, monke
     assert "UnexpectedToolError: Error executing tool get_project_content" in formatted_logs
     assert "sk-secret-999" not in formatted_logs
     assert "token=••••" in formatted_logs
+
+
+@pytest.mark.asyncio
+async def test_shortstudio_public_tools(remote_server, monkeypatch):
+    from server.mcp import shortstudio_tools as studio
+
+    calls = []
+
+    async def create(request, translator):
+        calls.append(request.generation_mode)
+        return {"name": "short-demo"}
+
+    async def blank(name, episode):
+        calls.append((name, episode))
+
+    async def render(project, plan, user, translator, markers):
+        assert project == "short-demo"
+        assert user.sub == "external-mcp"
+        calls.append(("render", plan.unit, markers))
+        return {"id": "fixture-ticket", "task": "fixture-task"}
+
+    async def publish(project, ticket, translator, crop, original, trim, intent):
+        calls.append((project, ticket, intent))
+        return {"version": 1}
+
+    monkeypatch.setattr(studio.editor, "generate", render)
+    monkeypatch.setattr(studio.editor, "publish", publish)
+    monkeypatch.setattr(studio, "new_project", create)
+    monkeypatch.setattr(studio, "start_episode_blank_script", blank)
+    app = _mounted(remote_server)
+    async with (
+        remote_server.session_manager.run(),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer shortstudio-valid"},
+            follow_redirects=True,
+        ) as client,
+        Client(streamable_http_client("http://localhost/mcp", http_client=client)) as session,
+    ):
+        tools = {tool.name for tool in (await session.list_tools()).tools}
+        assert {
+            "create_project",
+            "get_short_work",
+            "save_short_draft",
+            "publish_short_clip",
+            "render_short_clip",
+            "get_short_versions",
+        } <= tools
+        assert not tools.intersection({"generate_episode_script", "get_workflow_plan", "generate_videos"})
+        result = await session.call_tool("create_project", {"title": "demo"})
+        assert not result.is_error
+        assert result.structured_content["name"] == "short-demo"
+        assert calls == ["reference_video", ("short-demo", 1)]
+        submitted = await session.call_tool(
+            "render_short_clip",
+            {
+                "project": "short-demo",
+                "plan": {
+                    "unit": "E1U1",
+                    "episode": 1,
+                    "prompt": "fixture",
+                    "size": "736x1280",
+                    "frames": 73,
+                    "seed": 42,
+                    "audio": "none",
+                },
+            },
+        )
+        assert not submitted.is_error
+        assert submitted.structured_content["task"] == "fixture-task"
+        delivered = await session.call_tool(
+            "publish_short_clip",
+            {"project": "short-demo", "ticket": submitted.structured_content["id"], "intent": "export"},
+        )
+        assert not delivered.is_error
+        assert delivered.structured_content["version"] == 1
+        assert calls[-2:] == [("render", "E1U1", False), ("short-demo", "fixture-ticket", "export")]

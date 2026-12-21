@@ -1,3 +1,4 @@
+import { Services } from "@/components/shorts/Services";
 import { FormHeading } from "@/components/shared/page-shell/FormSurface";
 import {ChannelPanel} from "@/components/shared/page-shell/FormSurface";
 
@@ -388,6 +389,8 @@ export function MediaModelSection() {
         <p className="text-sm text-muted-foreground">{t("model_selection_desc")}</p>
       </header>
       <ConfigIssueNotice issues={issues} />
+      <Services compact />
+      <h3 className="text-sm font-semibold">其他供应商 · 通用模型</h3>
 
       <ChannelPanel channel="video" title={t("default_models_channel_video")}>
         {videoBackends.length > 0 ? (
@@ -415,7 +418,7 @@ export function MediaModelSection() {
             )}
           </LayeredModelFields>
         ) : (
-          <NoProviders message={t("no_video_providers_hint")} />
+          <p className="text-sm text-muted-foreground">未添加其他供应商</p>
         )}
         {recommendationNotice("video")}
 
@@ -499,7 +502,7 @@ export function MediaModelSection() {
             lifecycle={lifecycle}
           />
         ) : (
-          <NoProviders message={t("no_image_providers_hint")} />
+          <p className="text-sm text-muted-foreground">未添加其他供应商</p>
         )}
         {recommendationNotice("image")}
       </ChannelPanel>
@@ -533,7 +536,7 @@ export function MediaModelSection() {
             planRiskProviders={planRiskProviders}
           />
         ) : (
-          <NoProviders message={t("no_text_providers_hint")} />
+          <p className="text-sm text-muted-foreground">未添加其他供应商</p>
         )}
         {recommendationNotice("text")}
       </ChannelPanel>

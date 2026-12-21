@@ -2,7 +2,6 @@
 
 import asyncio
 import hashlib
-import hmac
 import json
 import math
 import os
@@ -11,6 +10,7 @@ import tempfile
 import time
 import uuid
 from array import array
+from io import BytesIO
 from pathlib import Path
 from typing import Literal
 
@@ -27,7 +27,7 @@ from lib.infra.ffmpeg import local_file_input
 from lib.infra.media_probe import probe_media
 from lib.infra.path_safety import safe_join
 from lib.project.project_manager import get_project_manager, is_reference_video_project
-from server.http.auth import CurrentUser, get_token_secret, is_auth_enabled, reject_embedded_agent
+from server.http.auth import CurrentUser, get_token_secret, reject_embedded_agent
 from server.http.i18n import Translator
 from server.routers.generation import reference_videos as units
 from server.routers.generation import studio_library as asset_routes
@@ -36,6 +36,7 @@ from server.services import (
     short_assets,
     short_text,
     studio_categories,
+    studio_images,
     studio_library,
     studio_prompts,
     studio_tools,
@@ -94,33 +95,6 @@ def play(nonce: str, request: Request):
     return FileResponse(file, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
-class ReaderRequest(BaseModel):
-    kind: Literal["prompts", "mcp"]
-    selected: list[str] | None = Field(default=None, max_length=100)
-
-
-@router.post("/personal/cc-switch", dependencies=[Depends(reject_embedded_agent)])
-def local_reader_ticket(request: Request, selection: ReaderRequest, user: CurrentUser):
-    origin = os.getenv("SHORT_CC_ORIGIN", "")
-    key_file = os.getenv("SHORT_CC_KEY_FILE", "")
-    if not key_file or not origin:
-        raise HTTPException(503, "请先启用本机 CC Switch 读取服务")
-    if not is_auth_enabled() or user.role != "admin" or request.headers.get("origin") != origin:
-        raise HTTPException(403, "请从本机地址登录管理员账号后导入")
-    if any(len(key) != 64 or not key.isalnum() for key in selection.selected or []):
-        raise HTTPException(400, "选项无效，请刷新列表")
-    try:
-        key = Path(key_file).read_bytes()
-    except OSError as exc:
-        raise HTTPException(503, "读取服务授权未就绪") from exc
-    if len(key) != 32:
-        raise HTTPException(503, "读取服务授权未就绪")
-    timestamp = int(time.time())
-    body = json.dumps(selection.model_dump(), separators=(",", ":"))
-    signature = hmac.new(key, f"{timestamp}\n{origin}\n{body}".encode(), "sha256").hexdigest()
-    return {"ticket": f"{timestamp}.{signature}", "body": body, "port": int(os.getenv("SHORT_CC_PORT", "18769"))}
-
-
 @router.get("/personal/categories/{area}", dependencies=[Depends(reject_embedded_agent)])
 def categories(area: studio_categories.Area, user: CurrentUser):
     return studio_categories.read(studio_categories.location(get_project_manager(), user.id, area))
@@ -146,11 +120,58 @@ def remove_prompt(user: CurrentUser, key: str):
     return studio_prompts.remove_snippet(studio_prompts.collection(get_project_manager(), user.id), key)
 
 
+class StudioDefaults(BaseModel):
+    video: str = ""
+    text: bool = True
+    image: bool = True
+
+
+def _settings(user):
+    return studio_prompts.collection(get_project_manager(), user.id).parent / "studio-models.json"
+
+
+def defaults(user):
+    path = _settings(user)
+    return StudioDefaults.model_validate(svc.read(path)) if path.exists() else StudioDefaults()
+
+
+@router.put("/services/defaults", dependencies=[Depends(reject_embedded_agent)])
+def save_defaults(change: StudioDefaults, user: CurrentUser):
+    if change.video and change.video not in svc.engines():
+        raise HTTPException(422, "未配置该视频模型")
+    path = _settings(user)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    svc.store(path, change.model_dump())
+    return change
+
+
+class StudioPicture(BaseModel):
+    prompt: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+
+
+@router.post("/{project_name}/image", dependencies=[Depends(reject_embedded_agent)])
+async def picture(project_name: str, request: StudioPicture, user: CurrentUser):
+    if not defaults(user).image:
+        raise HTTPException(409, "已停用 Codex 图片生成")
+    project = svc.root(project_name)
+    ext, data = await studio_images.generate(request.prompt)
+    with BytesIO(data) as stream:
+        result = await attach(
+            project_name, UploadFile(stream, filename="Codex · " + request.prompt[:48] + ext, size=len(data))
+        )
+    await asyncio.to_thread(
+        svc.store,
+        (project / result["path"]).with_suffix(".image.json"),
+        {"provider": "Codex OAuth", "prompt": request.prompt, "created": time.time(), "file": result["path"]},
+    )
+    return result
+
+
 @router.get("/{project_name}/text-chat")
 def conversations(project_name: str, user: CurrentUser):
     return {
         "provider": (os.getenv("SHORT_TEXT_LABEL") or "文字助手")
-        if os.getenv("SHORT_TEXT_URL") and os.getenv("SHORT_TEXT_KEY")
+        if defaults(user).text and os.getenv("SHORT_TEXT_URL") and os.getenv("SHORT_TEXT_KEY")
         else "",
         "threads": short_text.history(project_name, user.id),
         "new_id": uuid.uuid4().hex,
@@ -159,6 +180,8 @@ def conversations(project_name: str, user: CurrentUser):
 
 @router.post("/{project_name}/text-chat")
 async def send_text(project_name: str, user: CurrentUser, turn: short_text.Turn):
+    if not defaults(user).text:
+        raise HTTPException(409, "已停用本机文字服务")
     return await short_text.converse(project_name, user.id, turn)
 
 
@@ -180,6 +203,8 @@ def overview(user: CurrentUser):
     entries.sort(key=lambda entry: entry["modified"], reverse=True)
     engines = svc.engines()
     return {
+        "preferred_engine": defaults(user).video,
+        "images_enabled": defaults(user).image and os.getenv("SHORT_CODEX_IMAGES") == "1",
         "projects": entries,
         "unavailable": unavailable,
         "unsupported": unsupported,
@@ -262,6 +287,8 @@ async def service_status(user: CurrentUser):
             pass
     free = (await asyncio.to_thread(shutil.disk_usage, get_project_manager().projects_dir)).free
     return {
+        "defaults": defaults(user).model_dump(),
+        "image": await studio_images.available(),
         "engines": statuses,
         "invalidEngines": svc.invalid_engines(),
         "catalog": "blocked"

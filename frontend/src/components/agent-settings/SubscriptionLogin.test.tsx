@@ -148,6 +148,35 @@ describe("subscription login", () => {
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
+  it.each(["failed", "pending", "auto"])("reconciles a %s Codex callback with an authenticated CLI", async (scenario) => {
+    const status = scenario === "auto" ? "failed" : scenario;
+    const remote = { ...pending, mode: "remote_callback", engine_kind: "codex" };
+    start.mockResolvedValue(remote);
+    const callback = respondAt("POST", "/agent/oauth/login/login-1/callback", {
+      ...remote, status, error: status === "failed" ? "Token exchange failed: 400" : null,
+    });
+    openSubscription();
+    await act(async () => fireEvent.click(screen.getByTestId("oauth-engine-codex")));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "获取远程授权链接" })));
+    fireEvent.change(screen.getByPlaceholderText("粘贴回调 URL 或授权码…"), {
+      target: { value: "http://localhost:1455/auth/callback?code=fixture" },
+    });
+    if (scenario === "auto") probe.mockResolvedValue({ ...loggedIn, engine_kind: "codex" });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "完成登录" })));
+    expect(callback).toHaveBeenCalledTimes(1);
+    const add = screen.getByRole("button", { name: "添加" });
+    expect(add)[scenario === "auto" ? "toBeEnabled" : "toBeDisabled"]();
+    expect(screen.queryByRole("alert")?.textContent?.includes("400") ?? false).toBe(scenario === "failed");
+    expect(screen.queryByRole("button", { name: "完成登录" })).not.toBeInTheDocument();
+    if (scenario !== "auto") {
+      probe.mockResolvedValue({ ...loggedIn, engine_kind: "codex" });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "重新检测" })));
+    }
+    expect(screen.getByText(/已检测到登录账号：Creator B/)).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加" })).toBeEnabled();
+  });
+
   async function startOverlappingProbes() {
     const older = createDeferred<EngineAuthProbe>();
     const newer = createDeferred<EngineAuthProbe>();

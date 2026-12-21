@@ -1,3 +1,4 @@
+import { requestJson } from "@/api/transport";
 import { useMemo } from "react";
 import { create } from "zustand";
 import { API } from "@/api";
@@ -5,6 +6,13 @@ import type { SettingsSection } from "@/app-routes";
 import { fallbackOnNonAbort, reportNonAbortError } from "@/utils/async";
 import { useEndpointCatalogStore } from "./endpoint-catalog-store";
 
+
+interface LocalAvailability {
+  engines: { ready: boolean }[];
+  text: boolean;
+  image?: boolean;
+  defaults?: { text: boolean; image: boolean };
+}
 
 export interface ConfigIssue {
   key: string;
@@ -20,11 +28,12 @@ async function getConfigStatus(): Promise<{
 }> {
   const issues: ConfigIssue[] = [];
 
-  const [{ providers }, { providers: customProviders }, configRes, autoBackends] = await Promise.all([
+  const [{ providers }, { providers: customProviders }, configRes, autoBackends, local] = await Promise.all([
     API.getProviders(),
     API.listCustomProviders(),
     API.getSystemConfig(),
     API.getAutoBackends().catch(fallbackOnNonAbort("config-status:auto-backends", null)),
+    requestJson<LocalAvailability>("/shorts/services/status").catch(() => null),
   ]);
 
   const readyProviders = providers.filter((p) => p.status === "ready");
@@ -43,21 +52,26 @@ async function getConfigStatus(): Promise<{
     );
   };
 
-  if (!hasMediaType("video")) {
+  const localTypes = new Set<string>();
+  if (local?.engines?.some(e=>e.ready)) localTypes.add("video");
+  if (local?.text && local.defaults?.text !== false) localTypes.add("text");
+  if (local?.image && local.defaults?.image !== false) localTypes.add("image");
+  const available = (type:string) => localTypes.has(type) || hasMediaType(type);
+  if (!available("video")) {
     issues.push({
       key: "no-video-provider",
       section: "providers",
       label: "video_provider_not_configured",
     });
   }
-  if (!hasMediaType("image")) {
+  if (!available("image")) {
     issues.push({
       key: "no-image-provider",
       section: "providers",
       label: "image_provider_not_configured",
     });
   }
-  if (!hasMediaType("text")) {
+  if (!available("text")) {
     issues.push({
       key: "no-text-provider",
       section: "providers",
@@ -87,7 +101,7 @@ async function getConfigStatus(): Promise<{
   for (const { type, layers, auto } of defaultModels) {
     const [base, ...subs] = layers;
     const covered = subs.every((sub, index) => isSet(sub) || isSet(base) || !!auto[index]);
-    if (autoBackends && hasMediaType(type) && !covered) {
+    if (autoBackends && !localTypes.has(type) && hasMediaType(type) && !covered) {
       issues.push({
         key: `no-default-${type}-model`,
         section: "default-models",
@@ -97,7 +111,7 @@ async function getConfigStatus(): Promise<{
     }
   }
 
-  const availableMediaTypes = ["image", "video", "text", "audio"].filter(hasMediaType);
+  const availableMediaTypes = ["image", "video", "text", "audio"].filter(available);
 
   return {
     issues,

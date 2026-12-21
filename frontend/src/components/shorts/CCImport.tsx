@@ -1,7 +1,7 @@
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { tr } from "@/i18n/studioText";
-import { useEffect, useState } from "react";
+import { useId, useState } from "react";
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -24,70 +24,9 @@ type Candidate = {
 };
 type Props = { kind: Kind; refresh: () => void; existing?: string[] };
 
-type Ticket = { ticket: string; body: string; port: number };
-function isSite() {
-  return new URL(document.URL).protocol === "https:";
-}
-export function approvedRows(popup: Window, { ticket, body, port }: Ticket): Promise<Candidate[]> {
-  const local = "http://127.0.0.1:" + port;
-  return new Promise((resolve, reject) => {
-    let sent = false;
-    const timer = window.setTimeout(() => finish(), 125000);
-    const watch = window.setInterval(() => {
-      if (popup.closed) finish();
-    }, 500);
-    function finish(rows?: Candidate[]) {
-      window.removeEventListener("message", receive);
-      window.clearTimeout(timer);
-      window.clearInterval(watch);
-      popup.close();
-      if (Array.isArray(rows)) resolve(rows);
-      else reject(Error(tr("未获得本机授权，请检查连接器和站点地址后重试。")));
-    }
-    function receive(e: MessageEvent<{type?: unknown; rows?: Candidate[]}>) {
-      if (e.origin !== local || e.source !== popup) return;
-      if (!sent && e.data?.type === "studio:ready") {
-        sent = true;
-        popup.postMessage({ type: "studio:request", ticket, body }, local);
-      } else if (sent && e.data?.type === "studio:reply") finish(e.data.rows);
-    }
-    window.addEventListener("message", receive);
-    popup.location.replace(local + "/authorize#" + document.documentElement.lang.split("-")[0]);
-  });
-}
-
-async function readLocal(kind: Kind, selected?: string[]): Promise<Candidate[]> {
-  if (!isSite() && new URL(document.URL).hostname !== "127.0.0.1")
-    throw Error(tr("请用 HTTPS 域名或本机 127.0.0.1 地址登录工作台。"));
-  const popup = isSite() ? window.open("about:blank", "_blank", "popup,width=620,height=720") : null;
-  if (isSite() && !popup) throw Error(tr("请允许弹出本机授权窗口后重试。"));
-  const { ticket, body, port } = await post<Ticket>("/shorts/personal/cc-switch", { kind, selected }).catch(
-    (error) => {
-      popup?.close();
-      throw error;
-    },
-  );
-  if (popup) return approvedRows(popup, { ticket, body, port });
-  let response;
-  try {
-    response = await fetch("http://127.0.0.1:" + port + "/read", {
-      method: "POST",
-      redirect: "error",
-      credentials: "omit",
-      headers: { "Content-Type": "application/json", "X-Studio-Ticket": ticket },
-      body,
-      signal: AbortSignal.timeout(7000),
-    });
-  } catch {
-    throw Error(tr("连接不到本机读取服务，请用工作台启动器检查服务后重试。"));
-  }
-  if (!response.ok)
-    throw Error(
-      response.status === 403
-        ? tr("本机授权未通过，请刷新后重试。")
-        : tr("无法读取 CC Switch，请检查本机配置目录和版本。"),
-    );
-  return (await response.json()) as Candidate[];
+async function readLocal(file: File, kind: Kind, selected?: string[]): Promise<Candidate[]> {
+  const reader = await import("./ccDatabase");
+  return reader.readDatabase(file, kind, selected);
 }
 
 export function CCImport(props: Props) {
@@ -106,17 +45,20 @@ function ImportDialog({ kind, existing = [], refresh, close }: Props & { close: 
   const [items, set] = useState<Candidate[]>([]);
   const [chosen, select] = useState<string[]>([]);
   const [stage, step] = useState<"list" | "preview" | "result">("list");
-  const [loading, busy] = useState(!isSite());
-  const [started, start] = useState(!isSite());
+  const [loading, busy] = useState(false);
+  const [file, choose] = useState<File>();
+  const [started, start] = useState(false);
   const [error, fail] = useState("");
   const [query, search] = useState("");
   const [results, report] = useState<string[]>([]);
+  const inputId = useId();
   const mcp = kind === "mcp";
-  async function load(keys?: string[]) {
+  async function load(keys?: string[], source = file) {
+    if (!source) return;
     busy(true);
     fail("");
     try {
-      const rows = await readLocal(kind, keys);
+      const rows = await readLocal(source, kind, keys);
       if (keys && rows.length !== keys.length) throw Error(tr("来源已变化，请重新打开导入列表。"));
       set(rows);
       if (!keys) select((prev) => prev.filter((key) => rows.some((row) => row.key === key && !row.reason)));
@@ -128,23 +70,6 @@ function ImportDialog({ kind, existing = [], refresh, close }: Props & { close: 
       busy(false);
     }
   }
-  useEffect(() => {
-    if (isSite()) return;
-    let active = true;
-    void readLocal(kind)
-      .then((rows) => {
-        if (active) set(rows);
-      })
-      .catch((e) => {
-        if (active) fail(tr(errMsg(e)));
-      })
-      .finally(() => {
-        if (active) busy(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [kind]);
   const filtered = items.filter((row) =>
     [row.label, row.name, row.app, row.transport].join(" ").toLowerCase().includes(query.toLowerCase()),
   );
@@ -152,8 +77,8 @@ function ImportDialog({ kind, existing = [], refresh, close }: Props & { close: 
     if (item.reason) return tr(item.reason);
     if (stage !== "preview") return "";
     const name = item.name.trim();
-    if (mcp && (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name) || name.toLowerCase() === "arcreel"))
-      return tr("服务标识需以字母或数字开头，限 64 个字母、数字、点、下划线或短横线，不能使用保留名 arcreel");
+    if (mcp && (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name) || ["arcreel", "shortstudio"].includes(name.toLowerCase())))
+      return tr("服务标识需以字母或数字开头，限 64 个字母、数字、点、下划线或短横线，不能使用保留名 shortstudio 或 arcreel");
     if (mcp && existing.includes(name)) return tr("已有同名服务，请修改标识");
     if (!mcp && (!name || name.length > 160)) return tr("请输入 1 至 160 字的名称");
     if (
@@ -225,18 +150,22 @@ function ImportDialog({ kind, existing = [], refresh, close }: Props & { close: 
                 )
               : tr("按应用保存独立副本。请先检查内容和敏感信息，只会导入你确认的文本。")}
           </p>
-          {isSite() && !loading && (!started || error) && (
-            <div className="space-y-3">
-              <p>{tr("请在安装 CC Switch 的电脑上启动已绑定此站点的连接器。列表和所选详情需分别授权。")}</p>
-              <Button
-                onClick={() => {
+          {stage === "list" && (
+            <label htmlFor={inputId} className="block space-y-2 text-sm">
+              <span>选择 CC Switch 数据库 · .cc-switch/cc-switch.db</span>
+              <p className="text-muted-foreground">请先退出 CC Switch，再选择数据库文件。仅在浏览器内读取，确认后只提交所选条目。请检查提示词中是否包含敏感信息。</p>
+              <Input id={inputId} type="file" accept=".db,.sqlite,.sqlite3" disabled={loading}
+                onChange={(e) => {
+                  const source = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!source) return;
+                  choose(source);
+                  select([]);
+                  set([]);
                   start(true);
-                  void load();
-                }}
-              >
-                {tr("连接本机")}
-              </Button>
-            </div>
+                  void load(undefined, source);
+                }} />
+            </label>
           )}
           {loading ? (
             <p role="status">{tr("正在处理…")}</p>

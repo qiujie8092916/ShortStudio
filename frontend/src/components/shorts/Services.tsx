@@ -1,3 +1,4 @@
+import { useConfigStatusStore } from "@/stores/config-status-store";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Activity, RefreshCw } from "lucide-react";
@@ -10,7 +11,9 @@ import { Input } from "@/components/ui/input";
 import { post, useLoad } from "./studio";
 import type { Grid } from "./model";
 
-type Status = {
+type StudioServices = {
+  defaults?: { video: string; image: boolean; text: boolean };
+  image?: boolean;
   catalog: "manual" | "auto" | "blocked";
   label: string;
   text: boolean;
@@ -19,7 +22,7 @@ type Status = {
   free: number;
   engines: (Grid & { key: string; name: string; ready: boolean; adapter: string })[];
 };
-export function Services() {
+export function Services({compact=false}:{compact?:boolean}={}) {
   const { t } = useTranslation(["studio", "dashboard"]);
   const [sync, state] = useState("");
   async function check() {
@@ -32,16 +35,28 @@ export function Services() {
     }
   }
   const [rev, reload] = useState(0);
-  const { data, error } = useLoad<Status>("/shorts/services/status", rev);
+  const { data, error } = useLoad<StudioServices>("/shorts/services/status", rev);
   const key = "studio.engine." + data?.scope;
-  const [choice, set] = useState<string>();
-  const selected = choice ?? localStorage.getItem(key) ?? data?.engines[0]?.key;
+  const [saving, save] = useState(false);
+  const prefs = data?.defaults ?? {video:"",image:true,text:true};
+  const selected = prefs.video || localStorage.getItem(key) || data?.engines[0]?.key;
+  async function change(partial: Partial<typeof prefs>) {
+    save(true);
+    state("");
+    try {
+      await post("/shorts/services/defaults",{...prefs,...partial},"PUT");
+      if (partial.video) localStorage.setItem(key,partial.video);
+      reload(n=>n+1);
+      await useConfigStatusStore.getState().refresh();
+    } catch {state("保存失败，请重试");}
+    finally {save(false);}
+  }
   return (
     <section className="st-panel @container mb-6 space-y-3 text-sm">
       <div className="st-panel-caption flex flex-wrap items-center gap-2">
         <Activity aria-hidden className="size-4 shrink-0 text-primary" />
-        <h2 className="mr-auto font-semibold">{tr("AI 能力")}</h2>
-        <Button variant="outline" size="sm" onClick={() => reload((n) => n + 1)}>
+        <h2 className="mr-auto font-semibold">{compact ? "ShortStudio · 本机供应商与默认模型" : tr("AI 能力")}</h2>
+        <Button variant="outline" size="sm" onClick={() => {reload((n) => n + 1);void useConfigStatusStore.getState().refresh();}}>
           <RefreshCw />
           {tr("检查连接")}
         </Button>
@@ -49,11 +64,12 @@ export function Services() {
       {error && <p role="alert">{error}</p>}
       {data ? (
         <>
+          {!compact && <>
           <div className="flex flex-wrap items-center gap-2">
             {tr("剪辑、字幕与导出")} <Badge variant="secondary">{tr("无需模型")}</Badge>
           </div>
           <p className="text-sm text-muted-foreground">
-            {tr("普通供应商的默认模型与短视频引擎独立。配置后请在这里检查连接。")}
+            {tr("在供应商或默认模型页管理本机服务。下方可检查连接并查看部署参数。")}
           </p>
           <div className="flex flex-wrap gap-4 text-primary underline">
             <Link href="~/app/settings?section=providers">{t("dashboard:providers")}</Link>
@@ -83,13 +99,22 @@ export function Services() {
             )}
             <span role="status">{sync && tr(sync)}</span>
           </div>
+          </>}
+          {compact && sync && <p role="status">{sync}</p>}
           {data.invalidEngines && <p role="alert">{tr("服务配置有误，请检查地址、协议和帧数范围。")}</p>}
           <div className="flex flex-wrap items-center gap-2">
-            {data.label || tr("文字助手")}
+            <strong>文本 · {data.label || tr("文字助手")}</strong>
+            <label><input type="checkbox" checked={prefs.text} disabled={saving || !data.defaults} onChange={e=>void change({text:e.target.checked})}/> 用于作品文字助手</label>
             <Badge variant="secondary">{tr(data.text ? "服务在线" : "未配置或离线")}</Badge>
             <span className="ml-auto text-xs text-muted-foreground">
               {tr("服务磁盘可用")} {(data.free / 1073741824).toFixed(1)} GiB
             </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+            <strong>图片 · Codex OAuth</strong>
+            <label><input type="checkbox" checked={prefs.image} disabled={saving || !data.defaults} onChange={e=>void change({image:e.target.checked})}/> 用于作品图片生成</label>
+            <Badge variant="secondary">{data.image ? "已检测到图片工具" : "未配置或未登录"}</Badge>
+            <Link className="ml-auto text-primary underline" href="~/app/settings?section=arcreel-agent">管理 OAuth</Link>
           </div>
           {!data.engines.length && <p>{tr("本机视频引擎未配置")}</p>}
           {data.engines.map((e) => (
@@ -107,18 +132,15 @@ export function Services() {
               <Button
                 size="sm"
                 variant="outline"
-                disabled={e.key === selected}
-                onClick={() => {
-                  localStorage.setItem(key, e.key);
-                  set(e.key);
-                }}
+                disabled={saving || e.key === selected}
+                onClick={() => void change({video:e.key})}
               >
                 {tr(e.key === selected ? "默认引擎" : "设为默认")}
               </Button>
             </div>
           ))}
           <p className="text-xs text-muted-foreground">
-            {tr("默认引擎仅用于此浏览器的新内容。连接检查不会提交生成任务。")}
+            {tr("短视频默认设置保存至当前账号。已有作品保留原方案。连接检查不消耗生成额度。")}
           </p>
         </>
       ) : (

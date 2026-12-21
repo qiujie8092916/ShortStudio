@@ -323,7 +323,8 @@ def ensure_auth_password(env_path: str | None = None) -> str:
     return password
 
 
-API_KEY_PREFIX = "arc-"
+API_KEY_PREFIX = "shortstudio-"
+API_KEY_PREFIXES = (API_KEY_PREFIX, "arc-")
 API_KEY_CACHE_TTL = 300
 _API_KEY_CACHE_MAX = 512
 
@@ -424,7 +425,7 @@ def _verify_and_get_payload(token: str) -> dict:
 
 async def _verify_and_get_payload_async(token: str) -> dict:
     """异步验证 token，支持 API Key（arc- 前缀）和 JWT 两种模式。"""
-    if token.startswith(API_KEY_PREFIX):
+    if token.startswith(API_KEY_PREFIXES):
         payload = await verify_api_key(token)
         if payload is None:
             raise HTTPException(

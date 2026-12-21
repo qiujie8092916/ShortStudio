@@ -18,7 +18,7 @@ from lib.project.project_manager import ProjectManager, get_project_manager
 from lib.script.source_loader import SourceLoader
 from server.agent_toolset.remote import remote_tools
 from server.agent_toolset.toolset import AGENT_TOOLSET
-from server.http.auth import API_KEY_PREFIX
+from server.http.auth import API_KEY_PREFIXES
 from server.http.auth import verify_api_key as default_verify_api_key
 from server.services.runtime import Services
 
@@ -36,12 +36,12 @@ class ArcApiKeyVerifier(TokenVerifier):
         self._verify_api_key = verify_api_key
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        if not token.startswith(API_KEY_PREFIX):
+        if not token.startswith(API_KEY_PREFIXES):
             return None
         payload = await self._verify_api_key(token)
         if payload is None:
             return None
-        return AccessToken(token=token, client_id=payload["sub"], scopes=["arcreel"])
+        return AccessToken(token=token, client_id=payload["sub"], scopes=["shortstudio"])
 
 
 def build_remote_mcp_server(
@@ -59,18 +59,23 @@ def build_remote_mcp_server(
         projects = projects or get_project_manager()
         services = Services.defaults(projects)
 
+    from server.mcp.shortstudio_tools import SHARED, studio_tools
+
     return MCPServer(
-        "arcreel",
-        tools=remote_tools(AGENT_TOOLSET, projects=projects, services=services),
+        "shortstudio",
+        tools=remote_tools(
+            (tool for tool in AGENT_TOOLSET if tool.name in SHARED), projects=projects, services=services
+        )
+        + studio_tools(),
         token_verifier=token_verifier or ArcApiKeyVerifier(),
-        # ArcReel 只认静态 arc- API Key，没有 OAuth 授权服务器（ADR 0065），不声明 RFC 9728
+        # ShortStudio 使用实例访问令牌，没有 OAuth 授权服务器（ADR 0065），不声明 RFC 9728
         # 受保护资源元数据：MCP 规范要求元数据至少列出一个授权服务器，声明了只会把发现型客户端
         # 引进注定失败的 OAuth 流程。不设 resource_server_url 时 401 只回普通 Bearer challenge；
         # issuer_url 是 SDK 必填字段，仅在注册授权路由或声明元数据时才会对外出现，这里两者都不发生。
         auth=AuthSettings(
             issuer_url=_UNPUBLISHED_ISSUER_URL,
             resource_server_url=None,
-            required_scopes=["arcreel"],
+            required_scopes=["shortstudio"],
         ),
     )
 

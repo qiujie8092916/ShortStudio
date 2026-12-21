@@ -240,6 +240,8 @@ updates:
           - "patch"
       app-core:
         patterns:
+          - "sql.js"
+          - "@types/sql.js"
           - "wouter"
           - "zustand"
           - "eventsource-parser"

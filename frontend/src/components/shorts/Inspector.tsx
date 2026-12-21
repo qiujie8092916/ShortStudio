@@ -22,7 +22,7 @@ import {
   running,
   versionsFor,
 } from "./model";
-import { useLoad, type Studio } from "./studio";
+import { post, useLoad, type Studio } from "./studio";
 import { MediaField, ShotReferences } from "./Assets";
 import { Preview } from "./Preview";
 
@@ -30,6 +30,7 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
   const { plan: p, desk, info, grid, patch } = s;
   const versions = versionsFor(s.versions, p);
   const pending = versions.find(running);
+  const [picturePrompt, describe] = useState("");
   const [refresh, setRefresh] = useState(0);
   const status = useLoad<{ ready: boolean; adapter: string }>(
     grid ? "/shorts/engine/" + encodeURIComponent(p.engine) + "/status" : "",
@@ -66,6 +67,18 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
   return (
     <>
       <div className="relative st-fields min-h-0 flex-1 space-y-4 overflow-auto p-4">
+        {info.images_enabled && (
+          <details className="rounded-lg border p-3 text-sm">
+            <summary className="cursor-pointer">生成图片 · Codex OAuth</summary>
+            <Textarea aria-label="图片描述" placeholder="输入图片描述，生成结果将保存到本作品素材" maxLength={4000}
+              value={picturePrompt} onChange={e=>describe(e.target.value)} />
+            <Button size="sm" disabled={!!s.busy || !picturePrompt.trim()} onClick={()=>void s.run("生成图片", async()=>{
+              await post(api(s.project)+"/image",{prompt:picturePrompt.trim()});
+              await s.reload();
+              s.tell("图片已保存至作品素材");
+            })}>生成图片（使用订阅额度）</Button>
+          </details>
+        )}
         <div className="flex items-end gap-2">
           <label className="min-w-0 flex-1">
             {tr("创作类型")}

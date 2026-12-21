@@ -200,7 +200,10 @@ export function SystemConfigPage({ embeddedProject: studio }: { embeddedProject?
 function SectionContent({ section }: { section: SettingsSection }) {
   switch (section) {
     case "providers":
-      return <ProviderSection />;
+      return <><details className="relative mx-5 my-2 max-h-[50vh] shrink-0 overflow-auto rounded-lg border p-3" open>
+        <summary className="cursor-pointer text-sm font-medium">本机服务 · Tela / Codex</summary>
+        <Services compact />
+      </details><ProviderSection /></>;
     case "capabilities":
       return <Services />;
     case "default-models":

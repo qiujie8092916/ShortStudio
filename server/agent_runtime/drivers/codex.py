@@ -542,6 +542,7 @@ class _CodexOAuthLoginProcess:
     expected_callback_port: int | None = None
     expected_callback_path: str | None = None
     expected_oauth_state: str | None = None
+    callback_forwarded: bool = False
     user_code: str | None = None
     error: str | None = None
     account_ref: str | None = None
@@ -1860,13 +1861,35 @@ class CodexDriver:
             local_url = f"http://127.0.0.1:{state.expected_callback_port}{state.expected_callback_path}"
             if parsed.query:
                 local_url = f"{local_url}?{parsed.query}"
-            async with httpx2.AsyncClient(
-                timeout=10.0,
-                follow_redirects=False,
-                trust_env=False,
-                verify=default_ssl_context(trust_env=False),
-            ) as client:
-                await client.get(local_url)
+            # A pending CLI can already have exchanged the single-use code.
+            # Claim the callback before yielding, including for concurrent requests.
+            if state.callback_forwarded:
+                return self._to_oauth_response(state)
+            state.callback_forwarded = True
+            response = None
+            try:
+                async with httpx2.AsyncClient(
+                    timeout=10.0,
+                    follow_redirects=False,
+                    trust_env=False,
+                    verify=default_ssl_context(trust_env=False),
+                ) as client:
+                    response = await client.get(local_url)
+                    # Finish the CLI browser flow without following arbitrary redirects.
+                    if response.is_redirect and response.headers.get("location"):
+                        target = response.url.join(response.headers["location"])
+                        if (
+                            target.scheme == "http"
+                            and target.host in ("localhost", "127.0.0.1")
+                            and target.port == state.expected_callback_port
+                            and target.path == "/success"
+                            and not target.userinfo
+                        ):
+                            await client.get(target.copy_with(host="127.0.0.1"))
+            except httpx2.ConnectError, httpx2.ConnectTimeout:
+                if response is None:
+                    state.callback_forwarded = False
+                raise
         elif code and code.strip():
             raise ValueError("Codex remote callback requires pasting the full localhost callback URL")
         else:
