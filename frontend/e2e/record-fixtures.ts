@@ -214,6 +214,8 @@ function createNormalizer(dataDir: string): (value: unknown) => unknown {
           }
           const fixed = FIXED_VALUES.get(key);
           if (fixed !== undefined) return [key, fixed];
+          // Directory stat sizes depend on the filesystem, not on the files shown in the browser.
+          if (key === "size" && "type" in value && value.type === "directory" && typeof item === "number") return [key, 0];
           if (SIZE_KEYS.has(key) && typeof item === "number" && item > 0) return [key, FIXED_SIZE];
           return [key, normalize(item, key)];
         }),

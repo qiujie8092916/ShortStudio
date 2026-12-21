@@ -3,7 +3,7 @@
 ## 编辑项目、分集与正式脚本
 
 - **项目设置与资产**：统一经 `mcp__arcreel__patch_project`（`settings` / `table`+`entries` / `overview` 三选一）写入，涵盖画风、比例、默认/目标时长、多宫格开关、有声视频、项目级各媒体模型与推理强度、TTS 配音配置、资产定义与项目概述；禁止直接编辑 `project.json`。
-- **分集生命周期**：新建集、调整播出顺序、建空白正式脚本、删除集（移入回收站）均使用 `mcp__arcreel__manage_episode`。`action="delete"` 须先省略 `revision` 预览并向用户展示 `impact.text`，获确认后再带 `impact.revision` 提交（有活跃任务时会被拒绝）。改集标题用 `mcp__arcreel__patch_episode_meta`。
+- **作品与片段**：短视频工作台以作品为单位，需要拼接时在创作页添加片段，进入剪辑页安排顺序。不要创建、重排或删除剧集，也不要直接改写工程文件。
 - **编辑正式脚本**：先 `mcp__arcreel__get_episode_script` 取正文与 `revision`，再用一次 `mcp__arcreel__patch_episode_script` 传入 `base_revision` 与有序 `operations[]`（`update` / `insert` / `move` / `remove` / `split`）原子提交。revision 冲突时重读最新内容后重算操作。修改 `image_prompt` 或 `video_prompt` 后，已有付费产物仍可用，由用户决定是否重生成。
 
 ## 编辑源文

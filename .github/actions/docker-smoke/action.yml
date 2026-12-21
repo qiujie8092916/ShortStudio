@@ -82,7 +82,7 @@ runs:
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         create_req = urllib.request.Request(
             f"{base}/projects",
-            data=json.dumps({"title": "Docker Smoke", "generation_mode": "storyboard"}).encode(),
+            data=json.dumps({"title": "Docker Smoke", "content_mode": "ad", "generation_mode": "reference_video", "aspect_ratio": "9:16"}).encode(),
             headers=headers,
             method="POST",
         )
@@ -95,6 +95,8 @@ runs:
         with urllib.request.urlopen(read_req, timeout=15) as resp:
             detail = json.loads(resp.read())
         assert detail["project"]["title"] == "Docker Smoke", detail
+        assert detail["project"]["generation_mode"] == "reference_video", detail
+        assert detail["project"]["aspect_ratio"] == "9:16", detail
         print(name)
         PY
         )"

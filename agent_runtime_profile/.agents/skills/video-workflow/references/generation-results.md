@@ -31,7 +31,7 @@ skipped                                     （复用既有产物，不在 reque
 
 每个 `failed` / `blocked` 项都携带稳定 `problem.code`、闭集 `problem.action`（如 `retry`、`retry_artifact_download`、`fix_input`、`generate_dependency`、`replan_unit`、`configure_provider`、`confirm_request_duration`、`wait_for_task`）以及 `unit_id`、`artifact_key`、`artifact_path`。**一律按 `problem.code` 与 `problem.action` 路由后续动作**；其中 `retry_artifact_download` 必须走 `mcp__arcreel__retry_task_download` 接续取件，严禁重发生成任务。
 
-宫格按**分镜 ID** 记账：同组分镜共享一张宫格联合图，其入队与结果投影到覆盖的每个分镜；成功分镜的 `artifact_path` 为 `grids/<grid_id>.png`，未切分宫格同时列在 `grid_ids_awaiting_split`，须待用户审阅同意后再调用 `mcp__arcreel__split_grids` 落格为分镜图。
+短视频作品按片段和生成版本审片。遇到历史宫格记录时，保留原文件并说明当前工作台不提供宫格切分，不要代替用户重新生成。
 
 ## 四条独立状态轴
 

@@ -9,14 +9,14 @@
         "name": ".agents",
         "path": ".agents",
         "type": "directory",
-        "size": 4096,
+        "size": 0,
         "modified_at": "2026-01-01T08:00:00.000Z"
       },
       {
         "name": ".claude",
         "path": ".claude",
         "type": "directory",
-        "size": 4096,
+        "size": 0,
         "modified_at": "2026-01-01T08:00:00.000Z"
       },
       {
@@ -86,14 +86,14 @@
         "name": "scripts",
         "path": "scripts",
         "type": "directory",
-        "size": 4096,
+        "size": 0,
         "modified_at": "2026-01-01T08:00:00.000Z"
       },
       {
         "name": "source",
         "path": "source",
         "type": "directory",
-        "size": 4096,
+        "size": 0,
         "modified_at": "2026-01-01T08:00:00.000Z"
       },
       {
