@@ -85,11 +85,16 @@ def test_preview_cookie_scope_and_expiry(monkeypatch, tmp_path):
     assert expired.value.status_code == 401
 
 
-def test_unlabelled_text_connection(monkeypatch):
+def test_unlabelled_text_connection(monkeypatch, tmp_path):
+    from lib.project.project_manager import ProjectManager
+    from server.http.auth import CurrentUserInfo
     from server.routers.generation import shorts as router
 
+    manager = ProjectManager(tmp_path)
+    monkeypatch.setattr(router, "get_project_manager", lambda: manager)
     monkeypatch.setenv("SHORT_TEXT_URL", "http://127.0.0.1")
     monkeypatch.setenv("SHORT_TEXT_LABEL", "")
     monkeypatch.setenv("SHORT_TEXT_KEY", "demo")
     monkeypatch.setattr(router.short_text, "history", lambda *args: [])
-    assert router.conversations("demo", SimpleNamespace(id=2))["provider"]
+    user = CurrentUserInfo(id="2", sub="test")
+    assert router.conversations("demo", user)["provider"] == "文字助手"

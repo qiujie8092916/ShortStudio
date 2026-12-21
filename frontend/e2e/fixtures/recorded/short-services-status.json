@@ -3,6 +3,12 @@
   "path": "/api/v1/shorts/services/status",
   "status": 200,
   "body": {
+    "defaults": {
+      "video": "",
+      "text": true,
+      "image": true
+    },
+    "image": false,
     "engines": [
       {
         "ready": true,

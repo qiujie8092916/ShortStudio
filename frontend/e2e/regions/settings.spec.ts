@@ -132,16 +132,18 @@ defineRegionScenarios("全局设置", [
     },
   },
   {
-    name: "没有可用供应商时，默认模型各通道显示空状态并链接到供应商",
+    name: "默认模型显示本机供应商，未添加通用模型时保留音频配置入口",
     path: settings("default-models"),
     ready: async (page) => {
       await settingsReady(page);
-      await page.getByRole("heading", { name: "默认模型", level: 2 }).waitFor();
+      await page.getByRole("heading", { name: "默认模型", level: 2, exact: true }).waitFor();
     },
     act: async (page) => {
       const main = page.getByRole("main");
       await expect(page.getByRole("note", { name: "配置不完整" })).toHaveCount(0);
-      await expect(main.getByRole("link", { name: "前往「供应商」配置" })).toHaveCount(4);
+      await expect(main.getByRole("heading", { name: "ShortStudio · 本机供应商与默认模型" })).toBeVisible();
+      await expect(main.getByText("未添加其他供应商", { exact: true })).toHaveCount(3);
+      await expect(main.getByRole("link", { name: "前往「供应商」配置" })).toHaveAttribute("href", /section=providers/);
     },
   },
   {

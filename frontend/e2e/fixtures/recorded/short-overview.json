@@ -3,6 +3,8 @@
   "path": "/api/v1/shorts",
   "status": 200,
   "body": {
+    "preferred_engine": "",
+    "images_enabled": false,
     "projects": [
       {
         "name": "demo",

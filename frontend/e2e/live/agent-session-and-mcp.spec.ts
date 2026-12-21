@@ -133,18 +133,13 @@ test("agent session runs real loopback Session MCP tool call, supports SSE Last-
   await expect(page.getByRole("textbox", { name: filename })).toHaveValue(memoryBody);
 });
 
-test("remote /mcp rejects anonymous calls, accepts UI-minted API key, writes project memory, and persists across reload", async ({
+test("remote /mcp rejects anonymous calls and creates a persistent ShortStudio work with a UI-minted key", async ({
   page,
   request,
 }) => {
   await post(request, `${API}/onboarding/seen`, {});
 
-  const projectName = "live-remote-mcp";
-  await post(request, `${API}/projects`, {
-    name: projectName,
-    title: "远程 MCP 验证项目",
-    generation_mode: "reference_video",
-  });
+  const title = "远程 MCP 验证项目";
 
   // 1. Anonymous remote /mcp is always rejected (even when web UI AUTH_ENABLED=false).
   const anonMcp = await request.post("/mcp", {
@@ -173,11 +168,11 @@ test("remote /mcp rejects anonymous calls, accepts UI-minted API key, writes pro
   await expect(createdDialog).toBeVisible();
   const keyText = (await createdDialog.locator("code").textContent()) ?? "";
   const apiKey = keyText.trim();
-  expect(apiKey).toMatch(/^arc-/);
+  expect(apiKey).toMatch(/^shortstudio-/);
   await createdDialog.getByRole("button", { name: "完成" }).click();
   await expect(createdDialog).toBeHidden();
 
-  // 3. Call real POST /mcp initialize → tools/list → tools/call(write_project_memory).
+  // 3. Exercise the public ShortStudio catalog through the real MCP transport.
   const mcpHeaders: Record<string, string> = {
     Accept: "application/json, text/event-stream",
     Authorization: `Bearer ${apiKey}`,
@@ -206,10 +201,11 @@ test("remote /mcp rejects anonymous calls, accepts UI-minted API key, writes pro
     data: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
   });
   await expect(listResp).toBeOK();
-  expect(await listResp.text()).toContain("write_project_memory");
+  const tools = await listResp.text();
+  expect(tools).toContain("create_project");
+  expect(tools).toContain("get_short_work");
+  expect(tools).not.toContain("write_project_memory");
 
-  const filename = "remote-mcp-note.md";
-  const content = "# Remote MCP\nVerified via real /mcp JSON-RPC call.";
   const callResp = await request.post("/mcp", {
     headers: mcpHeaders,
     data: {
@@ -217,24 +213,18 @@ test("remote /mcp rejects anonymous calls, accepts UI-minted API key, writes pro
       id: 3,
       method: "tools/call",
       params: {
-        name: "write_project_memory",
-        arguments: {
-          project: projectName,
-          filename,
-          content,
-          mode: "replace",
-        },
+        name: "create_project",
+        arguments: { title },
       },
     },
   });
   await expect(callResp).toBeOK();
   const callBody = await callResp.text();
-  expect(callBody).toContain(filename);
+  expect(callBody).toMatch(/"episode"\s*:\s*1/);
   expect(callBody).not.toContain('"isError":true');
 
-  // 4. Verify the written memory appears in the project memory UI after a full page reload.
-  await page.goto(`/app/projects/${projectName}/settings?tab=memory`);
+  // 4. Verify the work is visible to a creator after a full reload.
+  await page.goto("/app/shorts");
   await page.reload();
-  await page.getByRole("combobox", { name: "记忆文件" }).selectOption({ label: filename });
-  await expect(page.getByRole("textbox", { name: filename })).toHaveValue(content);
+  await expect(page.getByRole("link", { name: new RegExp(title) })).toBeVisible();
 });

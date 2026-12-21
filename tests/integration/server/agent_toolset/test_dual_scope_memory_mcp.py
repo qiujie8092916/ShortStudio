@@ -22,7 +22,7 @@ pytestmark = pytest.mark.usefixtures("bound_db_factory")
 class _AllowTestKey(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         if token == "arc-test-key":
-            return AccessToken(token=token, client_id="tester", scopes=["arcreel"])
+            return AccessToken(token=token, client_id="tester", scopes=["shortstudio"])
         return None
 
 
@@ -67,6 +67,14 @@ async def test_dual_scope_memory_works_across_session_mcp_and_external_mcp_with_
         parent_tool_call_id="toolu_1",
     )
 
+    # Exercise the legacy memory adapter without exposing it in the public ShortStudio catalog.
+    from server.mcp import shortstudio_tools
+
+    monkeypatch.setattr(
+        shortstudio_tools,
+        "SHARED",
+        shortstudio_tools.SHARED | {"search_project_memory", "read_user_memory", "delete_project_memory"},
+    )
     remote_server = build_remote_mcp_server(projects=pm, services=services, token_verifier=_AllowTestKey())
     remote_app = remote_mcp_app(remote_server)
 

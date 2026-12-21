@@ -77,7 +77,7 @@ test("independent AUTH_ENABLED=true server enforces 401/login gate, real login, 
   });
   await expect(createKeyResp).toBeOK();
   const createdKey = (await createKeyResp.json()) as { id: number; key: string; expires_at: string | null };
-  expect(createdKey.key.startsWith("arc-")).toBe(true);
+  expect(createdKey.key.startsWith("shortstudio-")).toBe(true);
   expect(createdKey.expires_at).toBeTruthy();
   const expiresMs = Date.parse(createdKey.expires_at ?? "");
   const deltaDays = (expiresMs - createdBeforeMs) / (24 * 60 * 60 * 1000);
