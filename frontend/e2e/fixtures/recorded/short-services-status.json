@@ -17,6 +17,8 @@
         "audio": true
       }
     ],
+    "invalidEngines": false,
+    "catalog": "blocked",
     "text": false,
     "label": "",
     "free": 68719476736,

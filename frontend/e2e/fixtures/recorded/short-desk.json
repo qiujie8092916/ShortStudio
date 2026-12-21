@@ -48,6 +48,7 @@
       1
     ],
     "single": true,
-    "aspect": "9:16"
+    "aspect": "9:16",
+    "cut_fps": 30
   }
 }
