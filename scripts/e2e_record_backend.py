@@ -5,7 +5,7 @@
 - 目录数据：读测试目录数据 ``tests/fixtures/catalog.json``（与后端测试共用），不读出厂快照。出厂快照随发版刷新成
   目录数据仓库的最新数据。
 - 生命周期判定的「今天」：固定为这份数据的数据集日期，与根 conftest 的 ``use_test_catalog_data`` 一致。
-- 应用版本：固定为 :data:`RECORDED_APP_VERSION`。
+- 应用版本和供应商协议版本：固定为 :data:`RECORDED_APP_VERSION`。
 
 此外，智能体 CLI 状态与录制机器上装了哪些 CLI 无关，各引擎一律录成「未安装」，见 :func:`pin_agent_clis`。
 
@@ -71,6 +71,12 @@ def pin_inputs(data: CatalogData) -> None:
     def recorded_app_version(_pyproject_path: Path) -> str:
         return RECORDED_APP_VERSION
 
+    def recorded_provider_version() -> str:
+        return RECORDED_APP_VERSION
+
+    # The catalog imported this reader directly. Market routes import it at app startup.
+    query.provider_protocol_version = recorded_provider_version
+    app_version.provider_protocol_version = recorded_provider_version
     query.factory_snapshot = recorded_catalog
     lifecycle.utc_today = recorded_today
     app_version.load_app_version = recorded_app_version
