@@ -47,7 +47,7 @@ from server.routers.providers._market_installations import (
     endpoint_installation,
     endpoint_installations,
 )
-from server.routers.system.system_config import get_app_version_reader
+from server.routers.system.system_config import get_provider_version_reader
 
 logger = logging.getLogger(__name__)
 
@@ -313,7 +313,7 @@ async def list_endpoints(session: AsyncSession = Depends(get_async_session)) -> 
 async def validate_endpoint_definition(
     body: DefinitionBody,
     _t: Translator,
-    read_app_version: Annotated[Callable[[], str], Depends(get_app_version_reader)],
+    read_app_version: Annotated[Callable[[], str], Depends(get_provider_version_reader)],
     exclude_id: int | None = None,
     media_type: ImportMediaType = "video",
     session: AsyncSession = Depends(get_async_session),

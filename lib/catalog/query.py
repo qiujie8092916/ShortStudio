@@ -41,7 +41,7 @@ from arcreel_catalog_core import (
     load_catalog,
     normalize_model_name,
 )
-from lib.app_version import app_version
+from lib.app_version import provider_protocol_version
 from lib.catalog.composition import ComposedCatalog, EntrySource, compose_catalog, merge_official
 from lib.catalog.entry_matching import match_entry
 from lib.catalog.errors import ModelDiscontinuedError, ModelNotInCatalogError
@@ -630,7 +630,7 @@ def get_entry(key: EntryKey) -> CatalogEntry | None:
 
 
 def _provider_index(provider_id: str) -> _ProviderIndex | None:
-    return get_catalog_runtime().provider_index(catalog_data(), app_version(), provider_id)
+    return get_catalog_runtime().provider_index(catalog_data(), provider_protocol_version(), provider_id)
 
 
 def _indexed_models(provider_id: str) -> dict[str, _IndexedModel]:

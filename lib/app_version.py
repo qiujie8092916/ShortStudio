@@ -83,3 +83,12 @@ def bind_app_version(
 def app_version() -> str:
     """当前应用版本，按当前生命周期容器缓存一次。"""
     return get_app_version_store().version()
+
+
+def provider_protocol_version() -> str:
+    """Compatibility level of the bundled catalog and market adapters.
+
+    Upstream min_app_version values use their own release sequence. Advance
+    this baseline only after porting and testing the corresponding adapters.
+    """
+    return "0.40.0"

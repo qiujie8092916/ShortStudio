@@ -80,7 +80,7 @@ async def install_client(
         service = MarketEntryService(session_factory, http_client=lambda: network)
         app.dependency_overrides[get_async_session] = session_override
         app.dependency_overrides[get_market_entry_service] = lambda: service
-        app.dependency_overrides[system_config.get_app_version_reader] = lambda: lambda: "0.30.0"
+        app.dependency_overrides[system_config.get_provider_version_reader] = lambda: lambda: "0.30.0"
         app.include_router(market.router)
         app.include_router(custom_endpoints.router)
         register_error_handlers(app)

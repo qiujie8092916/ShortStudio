@@ -37,7 +37,7 @@ def endpoints_app(db_engine, set_error_handler_sessions) -> FastAPI:
 
     app.dependency_overrides[get_async_session] = _override_session
     app.dependency_overrides[get_current_user] = lambda: CurrentUserInfo(id="test", sub="test", role="admin")
-    app.dependency_overrides[system_config.get_app_version_reader] = lambda: lambda: "0.30.0"
+    app.dependency_overrides[system_config.get_provider_version_reader] = lambda: lambda: "0.30.0"
     app.include_router(custom_endpoints.router, prefix="/api/v1", dependencies=AUTH_DEPENDENCIES)
     app.include_router(custom_providers.router, prefix="/api/v1", dependencies=AUTH_DEPENDENCIES)
     register_error_handlers(app)

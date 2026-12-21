@@ -61,3 +61,14 @@ def test_public_report_matches_preview(monkeypatch):
 def test_invalid_engine_urls_are_excluded(url):
     with pytest.raises(ValueError, match=r"Port out of range|仅接受"):
         shorts.endpoint({"url": url})
+
+
+def test_provider_compatibility_is_independent_of_product_version():
+    from lib.app_version import provider_protocol_version
+    from lib.catalog.query import meets_min_app_version
+    from server.routers.system.system_config import get_provider_version_reader
+
+    current = get_provider_version_reader()()
+    assert current == provider_protocol_version()
+    assert meets_min_app_version("0.40.0", current)
+    assert not meets_min_app_version("999.0.0", current)

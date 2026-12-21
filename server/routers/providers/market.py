@@ -51,7 +51,7 @@ from server.routers.providers._market_installations import (
 )
 from server.routers.providers._reorder import full_permutation_error
 from server.routers.providers.custom_endpoints import CustomEndpointResponse, endpoint_response
-from server.routers.system.system_config import get_app_version_reader
+from server.routers.system.system_config import get_provider_version_reader
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +59,7 @@ router = APIRouter(prefix="/market", tags=["Market"])
 
 Service = Annotated[MarketSourceService, Depends(get_market_source_service)]
 EntryService = Annotated[MarketEntryService, Depends(get_market_entry_service)]
-AppVersionReader = Annotated[Callable[[], str], Depends(get_app_version_reader)]
+AppVersionReader = Annotated[Callable[[], str], Depends(get_provider_version_reader)]
 OfficialService = Annotated[OfficialServiceGateway, Depends(get_official_service_gateway)]
 
 ICON_CACHE_CONTROL = "private, max-age=86400"

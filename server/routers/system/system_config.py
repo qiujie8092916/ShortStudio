@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lib.agent.session_config import has_any_agent_source
-from lib.app_version import PYPROJECT_PATH, load_app_version
+from lib.app_version import PYPROJECT_PATH, load_app_version, provider_protocol_version
 from lib.backends.generation_type_buckets import (
     BUCKETS_BY_MEDIA_TYPE,
     BucketDimension,
@@ -97,6 +97,10 @@ _MEDIA_TO_OPTION_LIST = {
 @lru_cache(maxsize=1)
 def _read_app_version() -> str:
     return load_app_version(PYPROJECT_PATH)
+
+
+def get_provider_version_reader() -> Callable[[], str]:
+    return provider_protocol_version
 
 
 def get_app_version_reader() -> Callable[[], str]:
