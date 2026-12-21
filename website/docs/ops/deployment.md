@@ -4,9 +4,11 @@ title: 部署与运维
 sidebar_position: 1
 ---
 
+> **使用 ShortStudio 时**，请按[源码安装说明](https://github.com/qiujie8092916/ShortStudio/blob/main/README.md)使用 `compose.studio.yaml`。以下教程仅适用于上游 ArcReel，请勿与 ShortStudio 共用数据目录。
+
 # 部署与运维 {#deployment}
 
-本文档介绍 ArcReel 的默认部署、PostgreSQL 生产部署、环境变量、数据持久化、升级、备份与恢复、反向代理及故障排查。正式支持边界请参阅 [安全政策](https://github.com/ArcReel/ArcReel/blob/main/SECURITY.md)，完整信任边界请参阅 [安全威胁模型](https://github.com/ArcReel/ArcReel/blob/main/docs/security/threat-model.md)。
+本文档介绍 ArcReel 的默认部署、PostgreSQL 生产部署、环境变量、数据持久化、升级、备份与恢复、反向代理及故障排查。正式支持边界请参阅 [安全政策](https://github.com/qiujie8092916/ShortStudio/blob/main/SECURITY.md)，完整信任边界请参阅 [安全威胁模型](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/security/threat-model.md)。
 
 ## 部署方式选择 {#choose-deployment-mode}
 
@@ -265,7 +267,7 @@ docker compose logs -f postgres
 
 ### 5.1 升级前 {#before-upgrade}
 
-1. 阅读 [CHANGELOG](https://github.com/ArcReel/ArcReel/blob/main/CHANGELOG.md) 和目标 Release 说明（从旧版升级到 1.0.0 时一并查看 [1.0.0 升级迁移指南](../guide/upgrade-1.0.md)）；
+1. 阅读 [CHANGELOG](https://github.com/qiujie8092916/ShortStudio/blob/main/CHANGELOG.md) 和目标 Release 说明（从旧版升级到 1.0.0 时一并查看 [1.0.0 升级迁移指南](../guide/upgrade-1.0.md)）；
 2. 确认是否存在破坏性变更；
 3. 备份数据根和数据库，见[备份与恢复](#backup-and-restore)；
 4. 记录当前镜像版本；
@@ -373,7 +375,7 @@ ArcReel 1.0.0 直接支持项目结构 **`v22`（`v0.40.0` 基线）**：
 1. 保留项目目录、备份与保留副本。根据启动日志检查磁盘空间、权限、项目结构版本或损坏的文件，切勿手工修改 `project.json` 中的 `schema_version`。
 2. 若日志提示项目结构版本低于 `v22`，请先在 ArcReel `v0.40.0` 中打开并升级该项目，再切换回 1.0.0；若是磁盘空间或权限问题，修复后重启服务即可自动重试迁移。
 
-更多实现约定见[项目数据迁移说明](https://github.com/ArcReel/ArcReel/blob/main/docs/agents/project-migrations.md)。
+更多实现约定见[项目数据迁移说明](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/agents/project-migrations.md)。
 
 ### 5.6 固定版本 {#pin-version}
 
@@ -652,7 +654,7 @@ ArcReel 1.0.0 面向单用户与小团队自托管定位，已移除旧版对 `b
 安全防护与运行边界由以下机制承担：
 
 - **四级有序权限模式**：会话默认请求 `full-access`，可在对话栏或设置页选择更严格的模式。如果引擎无法执行显式请求的 `approval-required`，会话会拒绝启动。官方容器默认以 root 运行，Claude Code CLI 禁止 root 使用 `bypassPermissions`。服务进程以 root 运行时，Claude Code 驱动仅声明 `approval-required` 和 `auto-accept-edits`，默认请求会降级到 `auto-accept-edits`；以非 root 用户运行时不做此限制，默认请求保持 `full-access`。对话栏显示生效模式，可切换为 `approval-required` 逐项审批。root 下的 Claude Code 委派子会话（`delegate_task`）没有审批入口：需要审批的调用中仅放行 ArcReel 回环 MCP 工具，shell、其他内置工具与第三方 MCP 会被拒绝；`acceptEdits` 自动接受的文件编辑不受影响。已有卷可沿用原权限。
-- **进程环境密钥隔离**：媒体供应商密钥禁止进入服务端与子进程环境变量，第三方 MCP 子进程不会通过环境变量获得 `ARCREEL_API_TOKEN` 或媒体供应商密钥；注意环境变量过滤不构成文件级隔离，`stdio` 第三方 MCP 子进程与 ArcReel 服务以同一操作系统用户运行，可以读取该用户可读的文件（例如数据根下的 Vertex 凭据文件），请仅启用受信任的第三方 MCP 服务，详见[威胁模型](https://github.com/ArcReel/ArcReel/blob/main/docs/security/threat-model.md)；
+- **进程环境密钥隔离**：媒体供应商密钥禁止进入服务端与子进程环境变量，第三方 MCP 子进程不会通过环境变量获得 `ARCREEL_API_TOKEN` 或媒体供应商密钥；注意环境变量过滤不构成文件级隔离，`stdio` 第三方 MCP 子进程与 ArcReel 服务以同一操作系统用户运行，可以读取该用户可读的文件（例如数据根下的 Vertex 凭据文件），请仅启用受信任的第三方 MCP 服务，详见[威胁模型](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/security/threat-model.md)；
 - **显式 CLI 路径守卫**：自定义智能体 CLI 路径经 `realpath` 校验，禁止指向项目目录或 `runtime/managed-cli` 之外的数据目录；
 - **多引擎状态卷持久化**：容器按引擎分别挂载 `.claude`、`.codex`、`.gemini`、`.pi`，确保无桌面浏览器环境下完成的远端 OAuth 登录态在容器重建后持续生效。
 

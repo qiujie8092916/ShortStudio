@@ -63,7 +63,7 @@ ArcReel 的订阅登录严格委托各引擎官方未修改 CLI 流程，不逆�
 - **三级覆盖**：支持「实例级 → 项目级 → 会话级」覆盖，支持 `stdio` 与 `http` 传输类型。
 - **密钥安全存储**：敏感环境变量、请求头与客户端密钥统一存入服务端加密密钥库（`SecretStore`）或通过 `${ENV_VAR}` 展开，配置文件不存明文。
 - **本机 CLI 只读发现与导入**：支持只读扫描本机 Claude Code、Codex、Antigravity 已有 MCP 配置并一键导入，绝不回写外部 CLI 配置文件；导入时会按常见敏感键名/请求头名与凭据前缀规则自动剥离硬编码密钥，但未命中内置规则的自定义密钥头（如非标准鉴权头）仍可能保留在普通字段中，导入后请核对环境变量与请求头，将敏感值移入加密密钥字段。
-- **隔离边界**：进程环境变量过滤确保第三方 MCP 子进程不会通过环境变量收到 `ARCREEL_API_TOKEN` 或媒体供应商密钥；但已启用的第三方 MCP 自身凭据对所属会话的 CLI/MCP 运行环境可见，且 `stdio` 子进程与 ArcReel 服务以同一操作系统用户运行，可读取该用户有权限访问的文件（含磁盘凭据文件），详细边界见[容器权限与运行边界](../ops/deployment.md#container-permissions-and-sandbox)与[威胁模型](https://github.com/ArcReel/ArcReel/blob/main/docs/security/threat-model.md)。视觉评审子会话（`delegate_task(role="review")`）不挂载任何第三方 MCP 服务，且其内置 `arcreel` 令牌在服务端物理限定为只读工具子集；注意该只读令牌仅约束 `arcreel` MCP 工具调用面，不会限制自定义本地 ACP 可执行文件自身的宿主 Shell 或文件系统能力，请勿将其视为通用只读沙箱。
+- **隔离边界**：进程环境变量过滤确保第三方 MCP 子进程不会通过环境变量收到 `ARCREEL_API_TOKEN` 或媒体供应商密钥；但已启用的第三方 MCP 自身凭据对所属会话的 CLI/MCP 运行环境可见，且 `stdio` 子进程与 ArcReel 服务以同一操作系统用户运行，可读取该用户有权限访问的文件（含磁盘凭据文件），详细边界见[容器权限与运行边界](../ops/deployment.md#container-permissions-and-sandbox)与[威胁模型](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/security/threat-model.md)。视觉评审子会话（`delegate_task(role="review")`）不挂载任何第三方 MCP 服务，且其内置 `arcreel` 令牌在服务端物理限定为只读工具子集；注意该只读令牌仅约束 `arcreel` MCP 工具调用面，不会限制自定义本地 ACP 可执行文件自身的宿主 Shell 或文件系统能力，请勿将其视为通用只读沙箱。
 
 ## 4. 双作用域 LLM Wiki 记忆 {#llm-wiki-memory}
 

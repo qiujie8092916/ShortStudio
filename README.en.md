@@ -22,6 +22,13 @@ Start with your own footage or connect a generation engine to work from a prompt
 
 ## Run with Docker Compose
 
+Clone the source and run the following commands from the repository root.
+
+```bash
+git clone https://github.com/qiujie8092916/ShortStudio.git
+cd ShortStudio
+```
+
 > Use a separate, empty data directory and database for a new installation. ShortStudio is maintained independently. Database migrations and project formats can differ from ArcReel. Keep your existing data and backups, and avoid sharing storage between services. The `main` branch distributes source code. Pushing changes does not publish container images.
 
 Install Docker with the Compose plugin. Create an empty data directory and a private environment file outside the repository. Replace the example path and password.

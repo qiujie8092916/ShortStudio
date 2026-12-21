@@ -1,6 +1,6 @@
-# ArcReel
+# ShortStudio
 
-开源自托管、Agent 驱动的 AI 视频创作工作台：创作者经 Web 工作台、内嵌多引擎 Agent 或外部 `/mcp` 协作，完成从源文件到成片或剪映草稿的可审核生产流水线。
+开源自托管的短视频创作工作台：创作者经 Web 工作台、内嵌多引擎 Agent 或外部 `/mcp` 协作，完成从源文件到成片或剪映草稿的可审核生产流水线。
 
 三层结构为 `frontend/`（React SPA）→ `server/`（FastAPI、应用服务、Agent 运行时与 MCP）→ `lib/`（领域核心与基础设施）；项目数据落在项目目录，业务库同时兼容 SQLite 与 PostgreSQL。内嵌创作 Agent 配置源在 `agent_runtime_profile/`；市场源与模型目录的独立 uv workspace 子包在 `packages/`。
 

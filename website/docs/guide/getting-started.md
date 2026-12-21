@@ -4,6 +4,8 @@ title: 完整入门教程
 sidebar_position: 1
 ---
 
+> **使用 ShortStudio 时**，请按[源码安装说明](https://github.com/qiujie8092916/ShortStudio/blob/main/README.md)使用 `compose.studio.yaml`。以下教程仅适用于上游 ArcReel，请勿与 ShortStudio 共用数据目录。
+
 # 完整入门教程 {#getting-started}
 
 本教程带你从零开始部署 ArcReel，并完成第一条可预览、可回滚、可导出的 AI 视频。

@@ -2,15 +2,15 @@ import type * as Preset from "@docusaurus/preset-classic";
 import type { Config } from "@docusaurus/types";
 
 const config: Config = {
-  title: "ArcReel 文档中心",
-  tagline: "开源、自托管的 AI 视频创作平台",
-  favicon: "img/favicon.ico",
+  title: "ShortStudio 文档中心",
+  tagline: "开源、自托管的短视频创作工作台",
+  favicon: "img/shortstudio.svg",
 
-  url: "https://docs.arc-reel.com",
+  url: process.env.SITE_URL ?? "http://localhost:3000",
   baseUrl: "/",
 
-  organizationName: "ArcReel",
-  projectName: "ArcReel",
+  organizationName: "qiujie8092916",
+  projectName: "ShortStudio",
 
   onBrokenLinks: "throw",
   onBrokenAnchors: "throw",
@@ -37,7 +37,7 @@ const config: Config = {
         docs: {
           routeBasePath: "/",
           sidebarPath: "./sidebars.ts",
-          editUrl: "https://github.com/ArcReel/ArcReel/tree/main/website/",
+          editUrl: "https://github.com/qiujie8092916/ShortStudio/tree/main/website/",
         },
         blog: false,
         theme: {
@@ -67,23 +67,18 @@ const config: Config = {
       respectPrefersColorScheme: true,
     },
     navbar: {
-      title: "ArcReel",
+      title: "ShortStudio",
       logo: {
-        alt: "ArcReel",
-        src: "img/logo.svg",
-        srcDark: "img/logo-dark.svg",
+        alt: "ShortStudio",
+        src: "img/shortstudio.svg",
       },
       items: [
-        {
-          type: "custom-sponsors",
-          position: "right",
-        },
         {
           type: "localeDropdown",
           position: "right",
         },
         {
-          href: "https://github.com/ArcReel/ArcReel",
+          href: "https://github.com/qiujie8092916/ShortStudio",
           label: "GitHub 仓库",
           position: "right",
         },
@@ -95,8 +90,8 @@ const config: Config = {
         {
           title: "资源",
           items: [
-            { label: "ArcReel 官网", href: "https://arc-reel.com" },
-            { label: "GitHub 仓库", href: "https://github.com/ArcReel/ArcReel" },
+            { label: "上游 ArcReel", href: "https://github.com/ArcReel/ArcReel" },
+            { label: "GitHub 仓库", href: "https://github.com/qiujie8092916/ShortStudio" },
           ],
         },
       ],

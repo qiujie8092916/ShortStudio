@@ -300,7 +300,7 @@ You can also download diagnostic logs from the About section of Settings. The di
 
 ### How do I submit an actionable issue? {#how-to-report-issue}
 
-When filing a [GitHub Issue](https://github.com/ArcReel/ArcReel/issues) or asking the community for help, include:
+When requesting help with ShortStudio, include:
 
 - The ArcReel version
 - The operating system and whether you deployed with Docker, WSL, or from source

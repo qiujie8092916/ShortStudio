@@ -22,6 +22,13 @@
 
 ## 使用 Docker Compose
 
+克隆源码后，在仓库根目录执行后续命令。
+
+```bash
+git clone https://github.com/qiujie8092916/ShortStudio.git
+cd ShortStudio
+```
+
 > 首次安装请使用独立的空数据目录和数据库。ShortStudio 独立维护，数据库和作品格式可能与 ArcReel 不同。请保留原有数据和备份，避免两个服务共用同一存储。仓库的 `main` 用于源码发布，推送代码不会自动发布容器镜像。
 
 需要 Docker 与 Compose 插件。先在仓库外建立空数据目录和私有环境文件。以下示例中的路径与密码都要替换。

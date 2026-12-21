@@ -2,7 +2,7 @@
 
 欢迎贡献代码、报告 Bug 或提出功能建议。
 
-以推广某项商业服务为主要目的的贡献（例如新增某家服务的接入，或在文档中加入服务推荐与链接）不走 PR 流程，这类 PR 会被关闭；合作请联系 support@arc-reel.com。
+以推广某项商业服务为主要目的的贡献（例如新增某家服务的接入，或在文档中加入服务推荐与链接）不走 PR 流程，这类 PR 会被关闭。
 
 带 `ready-for-agent` 标签的 issue 已写好实现说明，由维护方的 coding Agent 实现。外部 PR 不会让它更快完成，只会多一轮审查，这类 PR 会被关闭。
 
@@ -10,7 +10,7 @@
 
 PR 合并前，作者需签署 CLA，签署入口会由 CLA Assistant 自动发布在 PR 评论中。
 
-ArcReel 默认贡献者使用 coding Agent 辅助开发。仓库根目录的 `AGENTS.md`（`CLAUDE.md` 是指向它的链接）是 Agent 的入口，闸门命令、测试选择与代码规范都从这里索引出去；本文只说明贡献者本人需要了解的部分。
+ShortStudio 默认贡献者使用 coding Agent 辅助开发。仓库根目录的 `AGENTS.md`（`CLAUDE.md` 是指向它的链接）是 Agent 的入口，闸门命令、测试选择与代码规范都从这里索引出去；本文只说明贡献者本人需要了解的部分。
 
 ## 本地开发环境
 
@@ -61,7 +61,7 @@ pnpm build                 # 构建中英文版本并检查链接和锚点
 
 ## 测试
 
-开发时运行 `uv run python scripts/gate.py --changed`，push 前追加 `--full` 以完整验证受影响域。后端增量快检按当前 `merge-base` 在共享缓存目录（默认 `~/.cache/arcreel/testmon-seeds/`，可通过 `ARCREEL_TESTMON_SEED_DIR` 覆盖）复用 `.testmondata` 种子：仅在冷启动全量采集全部通过后原子发布单文件快照并保留最近 2 份基线，新 worktree 命中同 `merge-base` 种子时自动继承并跳过冷启动。选域与测试说明见 [`AGENTS.md`](https://github.com/ArcReel/ArcReel/blob/main/AGENTS.md) 的「工具链与校验」一节以及 [`docs/agents/testing.md`](https://github.com/ArcReel/ArcReel/blob/main/docs/agents/testing.md)。
+开发时运行 `uv run python scripts/gate.py --changed`，push 前追加 `--full` 以完整验证受影响域。后端增量快检按当前 `merge-base` 在共享缓存目录（默认 `~/.cache/arcreel/testmon-seeds/`，可通过 `ARCREEL_TESTMON_SEED_DIR` 覆盖）复用 `.testmondata` 种子：仅在冷启动全量采集全部通过后原子发布单文件快照并保留最近 2 份基线，新 worktree 命中同 `merge-base` 种子时自动继承并跳过冷启动。选域与测试说明见 [`AGENTS.md`](https://github.com/qiujie8092916/ShortStudio/blob/main/AGENTS.md) 的「工具链与校验」一节以及 [`docs/agents/testing.md`](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/agents/testing.md)。
 
 PR 和 `main` 推送按改动选择 CI 检查。前端或后端域变更时，`e2e-live` 必须通过，跳过该作业会导致 `ci-required` 失败。Nightly 每次运行全部实机用例并汇总深度检查结果。每周巡检和发布候选运行全部域，包括容器健康检查与数据库兼容矩阵。共享配置变更后，可在 GitHub Actions 中手动运行 **Weekly and release verification** 提前验证。
 
@@ -86,28 +86,28 @@ pnpm e2e
 
 ## 代码质量
 
-代码规范的入口是 [`CODING_STANDARDS.md`](https://github.com/ArcReel/ArcReel/blob/main/CODING_STANDARDS.md)：按改动路径索引到 `docs/standards/` 下的领域规范，只收工具替代不了、需要判断的项目约定。本地审查和 PR 上的 AI reviewer 都以它为依据。
+代码规范的入口是 [`CODING_STANDARDS.md`](https://github.com/qiujie8092916/ShortStudio/blob/main/CODING_STANDARDS.md)：按改动路径索引到 `docs/standards/` 下的领域规范，只收工具替代不了、需要判断的项目约定。本地审查和 PR 上的 AI reviewer 都以它为依据。
 
 ### 依赖管理
 
-新增或升级依赖的步骤见 [`docs/agents/dependencies.md`](https://github.com/ArcReel/ArcReel/blob/main/docs/agents/dependencies.md)。
+新增或升级依赖的步骤见 [`docs/agents/dependencies.md`](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/agents/dependencies.md)。
 
 ## 文档维护
 
-[文档站](https://docs.arc-reel.com/)发布 `website/docs/` 的中文源文和 `website/i18n/en/` 的英文译文。根目录的 `CONTRIBUTING.md` 会在本地预览和构建时自动复制到文档站。修改文档站页面、README、贡献指南或站点界面文案时，请在同一个 PR 中同步更新中英文。翻译核对与校验流程见 [AGENTS.md](https://github.com/ArcReel/ArcReel/blob/main/AGENTS.md) 的文档维护指引。
+[文档站源码](https://github.com/qiujie8092916/ShortStudio/tree/main/website)包含 `website/docs/` 的中文源文和 `website/i18n/en/` 的英文译文。根目录的 `CONTRIBUTING.md` 会在本地预览和构建时自动复制到文档站。修改文档站页面、README、贡献指南或站点界面文案时，请在同一个 PR 中同步更新中英文。翻译核对与校验流程见 [AGENTS.md](https://github.com/qiujie8092916/ShortStudio/blob/main/AGENTS.md) 的文档维护指引。
 
 ### 各页职责
 
-- **README** 介绍 ArcReel 的用途，展示可公开的案例，并给出最短上手路径。
-- **用户指南** 说明创作者如何使用 ArcReel。入门教程负责首次使用路径，各主题指南负责完整操作和限制。
+- **README** 介绍 ShortStudio 的用途，展示可公开的案例，并给出最短上手路径。
+- **用户指南** 说明创作者如何使用 ShortStudio。入门教程负责首次使用路径，各主题指南负责完整操作和限制。
 - **运维文档** 说明部署、升级、备份恢复和数据库迁移。
 - **开发文档** 帮贡献者建立本地开发环境、理解架构和找到扩展入口。仓库内的标准、术语表和 ADR 提供进一步的工程约束和决策背景。
 
 ### 写作约定
 
-改动功能时，请在同一个 PR 中同步更新对应文档。写作规范见[用户文档规范](https://github.com/ArcReel/ArcReel/blob/main/docs/standards/docs.md)和[通用代码规范](https://github.com/ArcReel/ArcReel/blob/main/docs/standards/general.md)。上站页面的 Markdown 标题统一写作 `## 标题 {#english-id}`，以便中英文共用锚点。
+改动功能时，请在同一个 PR 中同步更新对应文档。写作规范见[用户文档规范](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/standards/docs.md)和[通用代码规范](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/standards/general.md)。上站页面的 Markdown 标题统一写作 `## 标题 {#english-id}`，以便中英文共用锚点。
 
-发布截图、视频和示例前，请先清除凭证、内部地址、个人信息和私有项目内容，并确认所用的小说、品牌、音乐等素材均已获得发布授权。示例应展示 ArcReel 的实际产出；如需列出费用，应同时注明币种与适用案例。
+发布截图、视频和示例前，请先清除凭证、内部地址、个人信息和私有项目内容，并确认所用的小说、品牌、音乐等素材均已获得发布授权。示例应展示 ShortStudio 的实际产出；如需列出费用，应同时注明币种与适用案例。
 
 ## 工作流程
 
@@ -157,6 +157,8 @@ chore: 构建/工具变更
 标题格式为 `type(scope): 摘要`，其中 scope 可省略。采用 Squash merge 时，PR 标题会直接作为 changelog 条目：请描述用户可感知的收益，范围词使用产品术语而非实现术语（如 status_code、内部类名等），并如实限定范围。type 取值与 changelog 分类见下文「发版流程」与 `.release-please-config.json`。
 
 ## 发版流程
+
+> ShortStudio 当前只通过 [main](https://github.com/qiujie8092916/ShortStudio/tree/main) 发布源码。推送不会自动发布镜像或创建版本。以下发版流程仅作上游历史参考。
 
 版本号与 changelog 由 [release-please](https://github.com/googleapis/release-please) 自动维护（配置见 `.release-please-config.json`，workflow 见 `.github/workflows/release-please.yml`）。**开发者无需手动 bump 版本号**，只需编写合规的 conventional commits 即可。
 

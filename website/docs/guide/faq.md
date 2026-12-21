@@ -300,7 +300,7 @@ docker compose logs arcreel
 
 ### 怎样提交一个可以有效排查的问题？ {#how-to-report-issue}
 
-提交 [GitHub Issue](https://github.com/ArcReel/ArcReel/issues) 或寻求社区帮助时，请提供：
+寻求 ShortStudio 使用帮助时，请提供以下信息。
 
 - ArcReel 版本
 - 操作系统以及 Docker、WSL 或源码部署方式

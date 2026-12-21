@@ -2,16 +2,16 @@
 
 ## Supported versions
 
-ArcReel provides security fixes for the latest release and the current `main` branch. Older releases do not receive guaranteed backports; users should upgrade before requesting a security fix.
+ShortStudio is distributed from `main`. Include the exact commit when reporting a security issue.
 
 ## Supported deployment boundary
 
-ArcReel currently supports:
+ShortStudio currently supports:
 
 - local deployments used by one trusted operator; and
 - private remote deployments used by one trusted operator, with authentication enabled and transport protected by TLS, a VPN, or a secure tunnel.
 
-Direct Internet exposure is not currently supported. Instances shared by mutually untrusted users are also unsupported because ArcReel does not provide tenant isolation, role-based access control, or per-user project authorization.
+Direct Internet exposure is not currently supported. Instances shared by mutually untrusted users are also unsupported because ShortStudio does not provide tenant isolation, role-based access control, or per-user project authorization.
 
 Setting `AUTH_ENABLED=false` removes login and token checks. Use it only when an independent network boundary confines the service to a trusted local environment.
 
@@ -19,7 +19,7 @@ See the [security threat model](docs/security/threat-model.md) for the complete 
 
 ## Reporting a vulnerability
 
-Report suspected vulnerabilities through [GitHub Private Vulnerability Reporting](https://github.com/ArcReel/ArcReel/security/advisories/new). Include the affected version or commit, prerequisites, impact, and a minimal reproducer when possible.
+For ShortStudio, check the [repository security page](https://github.com/qiujie8092916/ShortStudio/security) for a private reporting channel. If private reporting is unavailable, request a private channel without disclosing vulnerability details. For issues confirmed to affect upstream ArcReel, use [its private reporting form](https://github.com/ArcReel/ArcReel/security/advisories/new). Include the affected version or commit, prerequisites, impact, and a minimal reproducer when possible.
 
 Do not disclose an unresolved vulnerability through a public issue, discussion, chat group, support channel, or pull request.
 

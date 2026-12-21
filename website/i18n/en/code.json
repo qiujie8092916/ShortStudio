@@ -362,11 +362,11 @@
     "description": "The title of the tag list page"
   },
   "site.title": {
-    "message": "ArcReel Documentation",
+    "message": "ShortStudio Documentation",
     "description": "The documentation site title used in browser tabs and social cards"
   },
   "site.tagline": {
-    "message": "Open-source, self-hosted AI video creation platform",
+    "message": "Open-source, self-hosted workspace for short-form video creation",
     "description": "The documentation site description used in social cards"
   },
   "sponsors.label": {

@@ -4,9 +4,11 @@ title: Deployment and Operations
 sidebar_position: 1
 ---
 
+> **ShortStudio users:** [Install from source](https://github.com/qiujie8092916/ShortStudio/blob/main/README.en.md) with `compose.studio.yaml`. The following instructions are for upstream ArcReel only. Do not share its data directory with ShortStudio.
+
 # Deployment and Operations {#deployment}
 
-This document covers ArcReel's default deployment, PostgreSQL production deployment, environment variables, data persistence, upgrades, backups, restoration, reverse proxies, and troubleshooting. See the [Security Policy](https://github.com/ArcReel/ArcReel/blob/main/SECURITY.md) for the official support boundaries and the [Security Threat Model](https://github.com/ArcReel/ArcReel/blob/main/docs/security/threat-model.md) for the complete trust boundaries.
+This document covers ArcReel's default deployment, PostgreSQL production deployment, environment variables, data persistence, upgrades, backups, restoration, reverse proxies, and troubleshooting. See the [Security Policy](https://github.com/qiujie8092916/ShortStudio/blob/main/SECURITY.md) for the official support boundaries and the [Security Threat Model](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/security/threat-model.md) for the complete trust boundaries.
 
 ## Choosing a Deployment Mode {#choose-deployment-mode}
 
@@ -265,7 +267,7 @@ Do not paste complete logs directly into a public issue. Remove the following be
 
 ### 5.1 Before Upgrading {#before-upgrade}
 
-1. Read the [CHANGELOG](https://github.com/ArcReel/ArcReel/blob/main/CHANGELOG.md) and the target release notes (when upgrading from a pre-1.0 release to 1.0.0, also read the [1.0.0 Upgrade and Migration Guide](../guide/upgrade-1.0.md));
+1. Read the [CHANGELOG](https://github.com/qiujie8092916/ShortStudio/blob/main/CHANGELOG.md) and the target release notes (when upgrading from a pre-1.0 release to 1.0.0, also read the [1.0.0 Upgrade and Migration Guide](../guide/upgrade-1.0.md));
 2. Check for breaking changes;
 3. Back up the data root and the database; see [Backup and Restore](#backup-and-restore);
 4. Record the current image version;
@@ -373,7 +375,7 @@ ArcReel 1.0.0 directly supports project schema **`v22` (`v0.40.0` baseline)**:
 1. Keep the project directory, backups, and saved copies. Check the startup log for disk space, permissions, project schema version, or damaged files. Do not hand-edit `schema_version` in `project.json`.
 2. If the log reports a project schema older than `v22`, open and upgrade the project in ArcReel `v0.40.0` first before switching back to 1.0.0. For disk space or permission issues, fix the problem and restart the service so ArcReel retries the migration.
 
-See the [project data migration reference](https://github.com/ArcReel/ArcReel/blob/main/docs/agents/project-migrations.md) for implementation conventions.
+See the [project data migration reference](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/agents/project-migrations.md) for implementation conventions.
 
 ### 5.6 Pin a Version {#pin-version}
 
@@ -652,7 +654,7 @@ ArcReel 1.0.0 targets single-operator and small-team self-hosted deployments and
 Runtime safety relies on the following explicit controls:
 
 - **Four-level ordered permission model**: sessions request `full-access` by default. A stricter mode can be selected in the composer or Settings. A session refuses to start if the engine cannot enforce an explicit `approval-required` request. The official container runs as root by default, and the Claude Code CLI prohibits `bypassPermissions` as root. When the server process runs as root, the Claude Code driver advertises only `approval-required` and `auto-accept-edits`, so the default request resolves to `auto-accept-edits`. When it runs as a non-root user, this restriction does not apply and the default request stays `full-access`. The composer shows the effective mode and offers `approval-required` for individual approvals. As root, Claude Code delegated child sessions (`delegate_task`) have no approval prompt: among calls that need approval, only ArcReel loopback MCP tools are allowed, and shell, other built-in, and third-party MCP tools are denied. File edits that `acceptEdits` accepts automatically are unaffected. Existing volumes keep their permissions.
-- **Process-environment secret isolation**: media provider secrets are banned from server and child process environment variables, and third-party MCP subprocesses do not receive `ARCREEL_API_TOKEN` or media provider secrets via environment variables. Environment-variable filtering does not provide file-level isolation: `stdio` third-party MCP subprocesses run as the same OS user as ArcReel and can read files accessible to that user (such as Vertex credential files under the data root); enable only trusted MCP servers and see the [threat model](https://github.com/ArcReel/ArcReel/blob/main/docs/security/threat-model.md);
+- **Process-environment secret isolation**: media provider secrets are banned from server and child process environment variables, and third-party MCP subprocesses do not receive `ARCREEL_API_TOKEN` or media provider secrets via environment variables. Environment-variable filtering does not provide file-level isolation: `stdio` third-party MCP subprocesses run as the same OS user as ArcReel and can read files accessible to that user (such as Vertex credential files under the data root); enable only trusted MCP servers and see the [threat model](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/security/threat-model.md);
 - **Explicit CLI path guard**: configured CLI paths are resolved via `realpath` and rejected if they point inside any project directory or inside the data root outside `runtime/managed-cli`;
 - **Multi-engine state volumes**: separate mounts for `.claude`, `.codex`, `.gemini`, and `.pi` preserve headless remote OAuth sign-in state across container rebuilds.
 

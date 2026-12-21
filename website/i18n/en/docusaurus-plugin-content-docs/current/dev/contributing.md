@@ -2,14 +2,14 @@
 id: contributing
 title: Contributing Guide
 sidebar_position: 2
-custom_edit_url: https://github.com/ArcReel/ArcReel/blob/main/CONTRIBUTING.md
+custom_edit_url: https://github.com/qiujie8092916/ShortStudio/blob/main/CONTRIBUTING.md
 ---
 
 # Contributing Guide {#contributing}
 
 Contributions of code, bug reports, and feature proposals are welcome.
 
-Contributions whose main purpose is to promote a commercial service (for example, adding an integration for one particular service, or adding service recommendations and links to the docs) do not go through the PR process, and such PRs will be closed. For collaboration, contact support@arc-reel.com.
+Contributions whose main purpose is to promote a commercial service (for example, adding an integration for one particular service, or adding service recommendations and links to the docs) do not go through the PR process, and such PRs will be closed.
 
 Issues labeled `ready-for-agent` already have implementation notes and are implemented by the maintainers' coding Agent. An external PR will not get them done sooner; it only adds another round of review, so such PRs will be closed.
 
@@ -17,7 +17,7 @@ Before developing a new feature or making a large-scale change, consider opening
 
 Before a PR can be merged, its author must sign the CLA. CLA Assistant posts the signing link as a PR comment.
 
-ArcReel assumes that contributors develop with a coding Agent. `AGENTS.md` at the repository root (`CLAUDE.md` is a link to it) is the Agent's entry point; gate commands, test selection, and coding standards are all linked from there. This page covers only what contributors themselves need to know.
+ShortStudio assumes that contributors develop with a coding Agent. `AGENTS.md` at the repository root (`CLAUDE.md` is a link to it) is the Agent's entry point; gate commands, test selection, and coding standards are all linked from there. This page covers only what contributors themselves need to know.
 
 ## Local Development Environment {#local-development}
 
@@ -68,7 +68,7 @@ Site search is available in the built site. Run `pnpm serve` after building to p
 
 ## Testing {#testing}
 
-Run `uv run python scripts/gate.py --changed` during development. Add `--full` before pushing to run the complete checks for each affected domain. Incremental backend quick checks share `.testmondata` seeds across worktrees by current `merge-base` in a shared cache directory (defaults to `~/.cache/arcreel/testmon-seeds/`, overridable via `ARCREEL_TESTMON_SEED_DIR`): a single-file snapshot is published atomically only after a cold-start full collection passes (retaining the 2 most recent baselines), and new worktrees matching the same `merge-base` inherit it automatically to skip cold start. For domain and test selection, see "工具链与校验" (Toolchain and checks) in [`AGENTS.md`](https://github.com/ArcReel/ArcReel/blob/main/AGENTS.md) and [`docs/agents/testing.md`](https://github.com/ArcReel/ArcReel/blob/main/docs/agents/testing.md).
+Run `uv run python scripts/gate.py --changed` during development. Add `--full` before pushing to run the complete checks for each affected domain. Incremental backend quick checks share `.testmondata` seeds across worktrees by current `merge-base` in a shared cache directory (defaults to `~/.cache/arcreel/testmon-seeds/`, overridable via `ARCREEL_TESTMON_SEED_DIR`): a single-file snapshot is published atomically only after a cold-start full collection passes (retaining the 2 most recent baselines), and new worktrees matching the same `merge-base` inherit it automatically to skip cold start. For domain and test selection, see "工具链与校验" (Toolchain and checks) in [`AGENTS.md`](https://github.com/qiujie8092916/ShortStudio/blob/main/AGENTS.md) and [`docs/agents/testing.md`](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/agents/testing.md).
 
 Pull requests and pushes to `main` run CI checks for the affected domains. Frontend or backend changes require `e2e-live` to pass. Skipping this job fails `ci-required`. Nightly runs the full live E2E suite and reports the results of deep checks. Weekly and release-candidate runs cover all domains, including container health and database compatibility. After changing shared configuration, run **Weekly and release verification** manually in GitHub Actions to check it before the next scheduled run.
 
@@ -93,28 +93,28 @@ For parallel runs, set a separate preview port (`E2E_PORT`, default 4173) and ou
 
 ## Code Quality {#code-quality}
 
-The entry point for coding standards is [`CODING_STANDARDS.md`](https://github.com/ArcReel/ArcReel/blob/main/CODING_STANDARDS.md): it maps changed paths to the domain standards under `docs/standards/`, and it contains only project conventions that require judgment and cannot be replaced by tooling. Both local reviews and the AI reviewer on PRs use it as their basis.
+The entry point for coding standards is [`CODING_STANDARDS.md`](https://github.com/qiujie8092916/ShortStudio/blob/main/CODING_STANDARDS.md): it maps changed paths to the domain standards under `docs/standards/`, and it contains only project conventions that require judgment and cannot be replaced by tooling. Both local reviews and the AI reviewer on PRs use it as their basis.
 
 ### Dependency Management {#dependency-management}
 
-For the steps to add or upgrade a dependency, see [`docs/agents/dependencies.md`](https://github.com/ArcReel/ArcReel/blob/main/docs/agents/dependencies.md).
+For the steps to add or upgrade a dependency, see [`docs/agents/dependencies.md`](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/agents/dependencies.md).
 
 ## Documentation Maintenance {#docs-maintenance}
 
-The [documentation site](https://docs.arc-reel.com/en/) publishes the Chinese source from `website/docs/` and the English translations from `website/i18n/en/`. Local previews and builds copy the root `CONTRIBUTING.md` into the site. Update both locales in the same pull request when changing a published page, the README, this guide, or site UI copy. Follow the documentation maintenance instructions in [AGENTS.md](https://github.com/ArcReel/ArcReel/blob/main/AGENTS.md) to review and verify translations.
+The [documentation site](https://github.com/qiujie8092916/ShortStudio/tree/main/website) includes the Chinese source from `website/docs/` and the English translations from `website/i18n/en/`. Local previews and builds copy the root `CONTRIBUTING.md` into the site. Update both locales in the same pull request when changing a published page, the README, this guide, or site UI copy. Follow the documentation maintenance instructions in [AGENTS.md](https://github.com/qiujie8092916/ShortStudio/blob/main/AGENTS.md) to review and verify translations.
 
 ### Page Responsibilities {#page-responsibilities}
 
-- **README** explains what ArcReel is for, shows publishable examples, and gives the shortest path to getting started.
-- **User guides** explain how creators use ArcReel. The getting-started guide covers the first run, and topic guides cover full workflows and their limits.
+- **README** explains what ShortStudio is for, shows publishable examples, and gives the shortest path to getting started.
+- **User guides** explain how creators use ShortStudio. The getting-started guide covers the first run, and topic guides cover full workflows and their limits.
 - **Operations docs** cover deployment, upgrades, backup and recovery, and database migration.
 - **Developer docs** help contributors set up a development environment, understand the architecture, and find extension points. Repository standards, the glossary, and ADRs provide engineering constraints and decision context.
 
 ### Writing Conventions {#writing-conventions}
 
-Update the relevant documentation in the same pull request as the feature change. See the [user documentation standards](https://github.com/ArcReel/ArcReel/blob/main/docs/standards/docs.md) and [general coding standards](https://github.com/ArcReel/ArcReel/blob/main/docs/standards/general.md). Write Markdown headings in published pages as `## Heading {#english-id}` with the same anchor in both locales.
+Update the relevant documentation in the same pull request as the feature change. See the [user documentation standards](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/standards/docs.md) and [general coding standards](https://github.com/qiujie8092916/ShortStudio/blob/main/docs/standards/general.md). Write Markdown headings in published pages as `## Heading {#english-id}` with the same anchor in both locales.
 
-Before publishing screenshots, videos, or examples, remove credentials, internal addresses, personal information, and private project content. Confirm that any novels, brands, music, and other materials are cleared for publication. Show real ArcReel output and identify the currency and example whenever you list costs.
+Before publishing screenshots, videos, or examples, remove credentials, internal addresses, personal information, and private project content. Confirm that any novels, brands, music, and other materials are cleared for publication. Show real ShortStudio output and identify the currency and example whenever you list costs.
 
 ## Workflow {#workflow}
 
@@ -164,6 +164,8 @@ chore: 构建/工具变更
 The title format is `type(scope): 摘要`; scope is optional. With squash merging, the PR title becomes the changelog entry: describe the benefit users can perceive, use product terminology rather than implementation terminology (status_code, internal class names, and so on) for scope words, and qualify the scope accurately. For type values and changelog categories, see "Release Process" below and `.release-please-config.json`.
 
 ## Release Process {#release-process}
+
+> ShortStudio currently distributes source via [main](https://github.com/qiujie8092916/ShortStudio/tree/main). Pushes do not publish images or create releases. The process below is retained for upstream reference only.
 
 Version numbers and the changelog are maintained automatically by [release-please](https://github.com/googleapis/release-please) (configuration in `.release-please-config.json`, workflow in `.github/workflows/release-please.yml`). **Developers do not need to bump version numbers manually**—only write compliant conventional commits.
 

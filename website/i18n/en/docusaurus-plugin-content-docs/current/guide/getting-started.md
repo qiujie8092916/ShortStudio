@@ -4,6 +4,8 @@ title: Complete Getting Started Guide
 sidebar_position: 1
 ---
 
+> **ShortStudio users:** [Install from source](https://github.com/qiujie8092916/ShortStudio/blob/main/README.en.md) with `compose.studio.yaml`. The following instructions are for upstream ArcReel only. Do not share its data directory with ShortStudio.
+
 # Complete Getting Started Guide {#getting-started}
 
 This guide walks you through deploying ArcReel from scratch and creating your first AI video that you can preview, roll back, and export.
