@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { API } from "@/api";
+import { ProviderModelList } from "./settings/ProviderModelList";
 import type { ProviderConfigDetail } from "@/types";
 import { ProviderDetail } from "./ProviderDetail";
 
@@ -38,6 +39,20 @@ describe("ProviderDetail", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("refreshes and disables subscription models without an API key", async () => {
+    const model = {model_id:"demo", display_name:"Demo", api_model_name:"demo", media_type:"text", enabled:true, flags:[], min_app_version_satisfied:true, official:true, is_default:false, endpoint:null, min_app_version:null, price:null, lifecycle:{status:"available",shutdown_date:null,successor:null}} satisfies import("@/types").ProviderModelItem;
+    const request = vi.spyOn(API, "subscriptionModels").mockResolvedValueOnce({models:[], discoverable:true})
+      .mockResolvedValueOnce({models:[model],discoverable:true})
+      .mockResolvedValueOnce({models:[{...model, enabled:false}],discoverable:true});
+    render(<ProviderModelList providerId="openai" providerName="OpenAI" subscriptionId={7}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"获取模型"}));
+    expect(await screen.findByText("Demo")).toBeVisible();
+    fireEvent.click(screen.getByRole("switch"));
+    await waitFor(()=>expect(screen.getByRole("switch")).not.toBeChecked());
+    expect(request).toHaveBeenLastCalledWith(7, {model_id:"demo",enabled:false});
+    expect(screen.queryByRole("button",{name:"添加模型"})).not.toBeInTheDocument();
   });
 
   it("requires an active credential for discovery but allows manual model setup", async () => {

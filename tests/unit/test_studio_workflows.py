@@ -85,16 +85,15 @@ def test_preview_cookie_scope_and_expiry(monkeypatch, tmp_path):
     assert expired.value.status_code == 401
 
 
-def test_unlabelled_text_connection(monkeypatch, tmp_path):
-    from lib.project.project_manager import ProjectManager
+@pytest.mark.asyncio
+async def test_text_label_uses_selection_instead_of_legacy_environment(monkeypatch):
+    from unittest.mock import AsyncMock
+
     from server.http.auth import CurrentUserInfo
     from server.routers.generation import shorts as router
 
-    manager = ProjectManager(tmp_path)
-    monkeypatch.setattr(router, "get_project_manager", lambda: manager)
-    monkeypatch.setenv("SHORT_TEXT_URL", "http://127.0.0.1")
-    monkeypatch.setenv("SHORT_TEXT_LABEL", "")
-    monkeypatch.setenv("SHORT_TEXT_KEY", "demo")
+    monkeypatch.setenv("SHORT_TEXT_LABEL", "obsolete")
+    monkeypatch.setattr(router, "defaults", AsyncMock(return_value=router.StudioDefaults()))
     monkeypatch.setattr(router.short_text, "history", lambda *args: [])
     user = CurrentUserInfo(id="2", sub="test")
-    assert router.conversations("demo", user)["provider"] == "文字助手"
+    assert (await router.conversations("demo", user))["provider"] == "默认文本模型"

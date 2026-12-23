@@ -67,6 +67,7 @@ const PURPOSE_KEYS: Record<string, string> = {
   episode_planning: "usage_purpose_episode_planning",
   project_overview: "usage_purpose_project_overview",
   style_analysis: "usage_purpose_style_analysis",
+  studio_chat: "usage_purpose_studio_chat",
   assistant_session: "usage_purpose_assistant_session",
   endpoint_trial: "usage_purpose_endpoint_trial",
 };

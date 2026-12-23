@@ -113,7 +113,7 @@ export function taskToUsageRecordView(task: TaskItem): UsageRecordView | null {
     purpose: taskPurpose(task),
     segmentId: taskSegmentId(task),
     segmentRef: taskSegmentId(task) === null ? null :
-      task.provider_id === "local-shorts" && task.resource_ref && task.resource_id
+      (task.provider_id === "local-shorts" || (task.task_type === "reference_video" && task.provider_id?.startsWith("custom-"))) && task.resource_ref && task.resource_id
         ? { ...task.resource_ref, episode_title: task.resource_id }
         : (task.resource_ref ?? null),
     errorCode: null,

@@ -55,20 +55,20 @@ async function settingsReady(page: Page) {
 
 defineRegionScenarios("全局设置", [
   {
-    name: "AI 能力展示离线状态与可展开的本机配置",
+    name: "旧能力链接跳转到默认模型并引导添加视频供应商",
     path: settings("capabilities"),
     viewports: "both",
     a11y: "all-viewports",
     api: {
       "GET /api/v1/shorts/services/status": {
         status: 200,
-        body: { engines: [], label: "", catalog: "manual", text: false, free: 123456789, scope: "test" },
+        body: { engines: [], catalog: "manual", defaults: { video: "", text: true, image: true }, free: 123456789 },
       },
     },
     ready: async (page) => {
       await expect(page.getByText("模型目录自动同步已关闭")).toBeVisible();
-      await page.getByText("配置本机服务", { exact: true }).click();
-      await expect(page.getByText(/SHORT_VIDEO_ENGINES/)).toBeVisible();
+      await expect(page).toHaveURL(/section=default-models/);
+      await expect(page.getByText("请在供应商中添加 Tela 视频模型")).toBeVisible();
     },
   },
   {
@@ -118,6 +118,32 @@ defineRegionScenarios("全局设置", [
     },
   },
   {
+    name: "订阅文字和图片与 Tela 共存时供应商页不误报",
+    path: settings("providers"),
+    api: {
+      "GET /api/v1/system/config?studio=true": {
+        status: 200,
+        body: {
+          settings: {
+            default_text_backend: "codex:7/auto", default_image_backend: "codex:7/image_generation",
+            default_video_backend: "custom-1/h3", agent_configured: false,
+          },
+          options: {
+            text_backends: ["codex:7/auto"], image_backends: ["codex:7/image_generation"],
+            video_backends: ["custom-1/h3"], audio_backends: [],
+          },
+        },
+      },
+    },
+    ready: settingsReady,
+    act: async page => {
+      const nav = page.getByRole("navigation", { name: "设置" });
+      const flagged = nav.getByRole("link").filter({ has: page.getByRole("img", { name: "配置不完整" }) });
+      await expect(flagged).toHaveText(["ShortStudio Agent"]);
+      await expect(page.getByText(/未配置支持.*生成的供应商/)).toHaveCount(0);
+    },
+  },
+  {
     name: "缺少供应商时提示只出现在供应商分区顶部，侧栏只标记问题所属的分区",
     path: "/app/settings",
     ready: async (page) => {
@@ -132,7 +158,7 @@ defineRegionScenarios("全局设置", [
     },
   },
   {
-    name: "默认模型显示本机供应商，未添加通用模型时保留音频配置入口",
+    name: "默认模型显示短视频偏好和音频配置入口",
     path: settings("default-models"),
     ready: async (page) => {
       await settingsReady(page);
@@ -141,8 +167,8 @@ defineRegionScenarios("全局设置", [
     act: async (page) => {
       const main = page.getByRole("main");
       await expect(page.getByRole("note", { name: "配置不完整" })).toHaveCount(0);
-      await expect(main.getByRole("heading", { name: "ShortStudio · 本机供应商与默认模型" })).toBeVisible();
-      await expect(main.getByText("未添加其他供应商", { exact: true })).toHaveCount(3);
+      await expect(main.getByRole("heading", { name: "短视频创作" })).toBeVisible();
+      await expect(main.getByText("旁白配音", { exact: true })).toBeVisible();
       await expect(main.getByRole("link", { name: "前往「供应商」配置" })).toHaveAttribute("href", /section=providers/);
     },
   },

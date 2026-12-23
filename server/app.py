@@ -227,6 +227,9 @@ async def _running_app(app: FastAPI, shutdown: ShutdownController) -> AsyncGener
     warn_if_auth_disabled()
 
     await init_db()
+    from server.services.shorts import import_engines
+
+    await import_engines()
 
     layout = DataRootLayout.current()
     await migrate_data_root_layout(

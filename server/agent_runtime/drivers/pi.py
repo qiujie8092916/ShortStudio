@@ -1098,7 +1098,7 @@ class PiDriver:
     async def start_oauth_login(
         self,
         *,
-        mode: Literal["browser", "remote_callback"] = "browser",
+        mode: Literal["browser", "remote_callback", "device_code"] = "browser",
         cli_path: str | None = None,
         state_dir: str | None = None,
     ) -> OAuthLoginStart:

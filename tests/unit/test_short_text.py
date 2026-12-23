@@ -4,7 +4,6 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from scripts.shorts_text_provider import validate
 from server.services import short_text, shorts
 
 
@@ -16,15 +15,11 @@ def turn(text="a", revision=0):
 def test_media_is_not_text(text):
     with pytest.raises(ValidationError):
         turn(text)
-    with pytest.raises(ValueError, match=r"^$"):
-        validate([{"role": "user", "text": text}])
 
 
 def test_cannot_attach_files_or_override_endpoint():
     with pytest.raises(ValidationError):
         short_text.Turn.model_validate({**turn().model_dump(), "images": ["image.png"], "url": "http://example.org"})
-    with pytest.raises(ValueError, match=r"^$"):
-        validate([{"role": "user", "text": "a", "path": "secret"}])
 
 
 @pytest.mark.asyncio
@@ -32,11 +27,11 @@ async def test_context_scope_and_conflict(tmp_path, monkeypatch):
     monkeypatch.setattr(shorts, "root", lambda name: tmp_path / name)
     calls = []
 
-    async def reply(messages):
-        calls.append(validate(messages))
+    async def reply(project, user_id, source, messages):
+        calls.append(messages)
         return "ok"
 
-    monkeypatch.setattr(short_text, "reply", reply)
+    monkeypatch.setattr("server.services.short_providers.text_reply", reply)
     for i in range(7):
         await short_text.converse("project", 1, turn(str(i), 2 * i))
     assert len(calls[-1]) == 11

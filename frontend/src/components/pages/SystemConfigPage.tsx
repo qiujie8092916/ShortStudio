@@ -35,7 +35,6 @@ import { AgentConfigTab } from "./AgentConfigTab";
 import { ProviderSection } from "./ProviderSection";
 import { AboutSection } from "./settings/AboutSection";
 import { AssetLibrarySection } from "./settings/asset-library/AssetLibrarySection";
-import { Services } from "../shorts/Services";
 import { MediaStorageSection } from "./settings/media-storage/MediaStorageSection";
 import { AccessTokensSection } from "./settings/agent-access/AccessTokensSection";
 import { ExternalAgentSection } from "./settings/agent-access/ExternalAgentSection";
@@ -79,7 +78,7 @@ const SECTION_GROUPS: { id: string; labelKey?: string; sections: SettingsSection
   {
     id: "generation",
     labelKey: "dashboard:settings_group_generation",
-    sections: ["capabilities", "providers", "default-models"],
+    sections: ["providers", "default-models"],
   },
   {
     id: "agent",
@@ -200,12 +199,9 @@ export function SystemConfigPage({ embeddedProject: studio }: { embeddedProject?
 function SectionContent({ section }: { section: SettingsSection }) {
   switch (section) {
     case "providers":
-      return <><details className="relative mx-5 my-2 max-h-[50vh] shrink-0 overflow-auto rounded-lg border p-3" open>
-        <summary className="cursor-pointer text-sm font-medium">本机服务 · Tela / Codex</summary>
-        <Services compact />
-      </details><ProviderSection /></>;
+      return <ProviderSection />;
     case "capabilities":
-      return <Services />;
+      return <Redirect replace to={settingsSectionPath("default-models")} />;
     case "default-models":
       return <MediaModelSection />;
     case "endpoints":

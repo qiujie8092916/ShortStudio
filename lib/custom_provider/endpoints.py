@@ -964,7 +964,25 @@ def _build_kling_model_path_video(
     return CustomVideoBackend(provider_id=provider.provider_id, delegate=delegate, model=model_id)
 
 
+def _build_tela(provider, model_id, path_overrides=None):
+    from lib.custom_provider.tela import TelaBackend
+
+    return CustomVideoBackend(
+        provider_id=provider.provider_id, delegate=TelaBackend(provider, model_id), model=model_id
+    )
+
+
 ENDPOINT_REGISTRY: dict[str, EndpointSpec] = {
+    "tela": EndpointSpec(
+        key="tela",
+        media_type="video",
+        family="tela",
+        display_name_key="endpoint_tela_display",
+        request_method="POST",
+        request_path_template="/v1/videos",
+        build_backend=_build_tela,
+        video_max_reference_images=6,
+    ),
     "openai-chat": EndpointSpec(
         key="openai-chat",
         media_type="text",

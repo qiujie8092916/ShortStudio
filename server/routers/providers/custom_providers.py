@@ -84,7 +84,7 @@ def _validate_endpoint(value: str) -> str:
 
 
 EndpointType = Annotated[str, AfterValidator(_validate_endpoint)]
-DiscoveryFormatLiteral = Literal["openai", "google", "anthropic", "comfyui"]
+DiscoveryFormatLiteral = Literal["tela", "openai", "google", "anthropic", "comfyui"]
 ImageInputMode = Literal["default", "url"]
 
 MaxWorkers = Annotated[int | None, Field(default=None, ge=1)]
@@ -243,6 +243,7 @@ class FullUpdateProviderRequest(BaseModel):
     base_url: str
     api_key: str | None = None
     billing_mode: BillingMode | None = None
+    discovery_format: DiscoveryFormatLiteral | None = None
     models: list[ModelInput] | None = None
     image_max_workers: MaxWorkers
     video_max_workers: MaxWorkers
@@ -496,7 +497,7 @@ def _provider_to_response(
         display_name=provider.display_name,
         discovery_format=provider.discovery_format,
         base_url=provider.base_url,
-        api_key_masked=mask_secret(provider.api_key),
+        api_key_masked=mask_secret(provider.api_key) if provider.api_key else "",
         billing_mode=getattr(provider, "billing_mode", "metered"),
         models=[
             _model_to_response(
@@ -1408,6 +1409,12 @@ async def full_update_provider(
     if provider is None:
         raise HTTPException(status_code=404, detail=_t("provider_not_found"))
     stored_models = {m.model_id: m for m in await repo.list_models(provider_id)}
+    protocol = body.discovery_format or provider.discovery_format
+    if protocol != provider.discovery_format:
+        if is_comfyui_protocol(protocol) or is_comfyui_protocol(provider.discovery_format):
+            raise HTTPException(422, "ComfyUI 工作流供应商不能切换发现协议")
+        if protocol == "tela" and any(m.endpoint != "tela" for m in stored_models.values()):
+            raise HTTPException(422, "现有模型包含非 Tela 端点，请先核对模型")
     models: list[ModelInput] | None = None
     removed_model_ids: set[str] = set()
     specs: dict[str, EndpointSpec] = {}
@@ -1423,13 +1430,14 @@ async def full_update_provider(
             )
             for m in body.models
         ]
-        _check_protocol_constraints(models, provider.discovery_format, specs, _t)
+        _check_protocol_constraints(models, protocol, specs, _t)
         _check_model_capability_overrides(models, _t, specs, stored_models)
         _check_model_path_overrides(models, specs, _t)
         _check_model_image_input_mode(models, specs, _t)
     kwargs: dict = {
         "display_name": body.display_name,
         "base_url": body.base_url,
+        "discovery_format": protocol,
         "image_max_workers": body.image_max_workers,
         "video_max_workers": body.video_max_workers,
         "audio_max_workers": body.audio_max_workers,

@@ -114,6 +114,8 @@ class ProviderMeta:
     agent_protocols: tuple[str, ...] = ()
     default_agent_protocol: str | None = None
     protocol_base_urls: Mapping[str, str] = field(default_factory=dict)
+    # Subscription connections are independent of API-key credentials.
+    subscription_engine: Literal["codex", "claude_code", "acp"] | None = None
 
     def __post_init__(self) -> None:
         if self.vendor_id and self.vendor_id not in VENDOR_REGISTRY:
@@ -320,6 +322,7 @@ _DASHSCOPE_SITE_PRESETS: tuple[SitePreset, ...] = (
 
 PROVIDER_REGISTRY: dict[str, ProviderMeta] = {
     "gemini-aistudio": ProviderMeta(
+        subscription_engine="acp",
         display_name="AI Studio",
         vendor_id="google",
         plan_label_key="provider_plan_gemini_aistudio",
@@ -413,6 +416,7 @@ PROVIDER_REGISTRY: dict[str, ProviderMeta] = {
         protocol_base_urls={"openai_chat": XAI_OPENAI_BASE_URL},
     ),
     "openai": ProviderMeta(
+        subscription_engine="codex",
         display_name="OpenAI",
         vendor_id="openai",
         required_keys=["api_key"],
@@ -426,6 +430,7 @@ PROVIDER_REGISTRY: dict[str, ProviderMeta] = {
         },
     ),
     "anthropic": ProviderMeta(
+        subscription_engine="claude_code",
         display_name="Anthropic",
         vendor_id="anthropic",
         required_keys=["api_key"],

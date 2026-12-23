@@ -17,9 +17,15 @@ from urllib.parse import urlsplit
 import httpx2 as httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 
 from arcreel_market_core.video_backend_contract import VideoGenerationResult
 from lib.billing.ledger import Ledger
+from lib.billing.metering import Usage
+from lib.custom_provider import tela
+from lib.db import async_session_factory
+from lib.db.models.config import SystemSetting
+from lib.db.repositories.custom_provider_repo import CustomProviderRepository
 from lib.infra.ffmpeg import ffmpeg_executable, local_file_input
 from lib.infra.media_probe import probe_media
 from lib.infra.path_safety import safe_join
@@ -42,7 +48,7 @@ class Plan(BaseModel):
     episode: int = Field(gt=0)
     unit: str = Field(pattern=r"^E\d+U\d+$")
     prompt: str = Field(min_length=1, max_length=8000)
-    engine: str = "local"
+    engine: str = ""
     size: str = Field(pattern=r"^\d{3,4}x\d{3,4}$")
     frames: int = Field(ge=1, le=3600)
     fps: int = Field(default=24, ge=1, le=60)
@@ -79,6 +85,24 @@ class EngineGrid(BaseModel):
     step: int = Field(default=8, ge=1, le=3600)
 
 
+def reference_usage(*, duration, size, audio, images, motion, output_seconds=None):
+    """Share the original frame duration and input dimensions between quotes and settlement."""
+    return Usage(
+        quantities={
+            "output_seconds": duration if output_seconds is None else output_seconds,
+            "input_images": images,
+            "requests": 1,
+        },
+        dimensions={
+            "resolution": size,
+            "duration": duration,
+            "audio": audio,
+            "input_video": motion,
+            "reference_to_video": bool(images or motion),
+        },
+    )
+
+
 def capabilities(config):
     adapter = config.get("adapter", "tela")
     if adapter not in ("tela", "text-video-json"):
@@ -106,15 +130,8 @@ def validate_plan(config, plan):
         raise HTTPException(400, "动作参考仅支持 24 fps 的引擎")
 
 
-def invalid_engines() -> bool:
-    try:
-        raw = json.loads(os.environ.get("SHORT_VIDEO_ENGINES") or "{}")
-    except ValueError:
-        return True
-    return not isinstance(raw, dict) or set(raw) != set(engines())
-
-
 def engines():
+    """Legacy input only for migration and tasks queued before unified providers."""
     try:
         raw = json.loads(os.environ.get("SHORT_VIDEO_ENGINES") or "{}")
     except ValueError:
@@ -134,20 +151,138 @@ def engines():
     return valid
 
 
-async def engine_status(key):
-    config = engines().get(key)
+_IMPORT_KEY = "studio.tela.import.v1"
+
+
+async def _imports(session):
+    return await session.scalar(select(SystemSetting).where(SystemSetting.key == _IMPORT_KEY))
+
+
+async def import_engines():
+    """Atomically bind old plan IDs once. Never resurrect deleted providers."""
+    candidates = {k: v for k, v in engines().items() if v.get("adapter", "tela") == "tela"}
+    if not candidates:
+        return
+    async with async_session_factory() as session:
+        marker = await _imports(session)
+        aliases = json.loads(marker.value) if marker else {}
+        repo = CustomProviderRepository(session)
+        providers = await repo.list_providers_with_models()
+        # Upgrade only the original, unchanged imports once. Respect subsequent edits.
+        for alias in aliases.values():
+            if alias.get("discovery_migrated"):
+                continue
+            for provider, models in providers:
+                if (
+                    provider.provider_id == alias["provider"]
+                    and provider.base_url == alias["base_url"]
+                    and provider.discovery_format == "openai"
+                    and len(models) == 1
+                    and models[0].model_id == alias["model"]
+                    and models[0].endpoint == "tela"
+                ):
+                    provider.discovery_format = "tela"
+            alias["discovery_migrated"] = True
+        for key, cfg in candidates.items():
+            if key in aliases:
+                continue
+            model = cfg.get("model")
+            if not model:
+                try:
+                    async with await asyncio.to_thread(httpx.AsyncClient, timeout=4, trust_env=False) as client:
+                        response = await client.get(tela.base_url(endpoint(cfg)) + "/models", headers=tela.headers(cfg))
+                        response.raise_for_status()
+                        rows = response.json()["data"]
+                        if len(rows) != 1:
+                            continue
+                        model = rows[0]["id"]
+                except httpx.HTTPError, ValueError, TypeError, KeyError:
+                    continue
+            if not isinstance(model, str) or not model.strip():
+                continue
+            matches = [
+                (p, m)
+                for p, ms in providers
+                for m in ms
+                if p.base_url.rstrip("/") == cfg["url"].rstrip("/") and m.model_id == model
+            ]
+            if matches:
+                # Existing routes may have a different account. Require manual selection.
+                continue
+            provider = await repo.create_provider(
+                display_name=cfg["label"],
+                discovery_format="tela",
+                base_url=cfg["url"],
+                api_key=cfg.get("api_key") or "",
+                video_max_workers=1,
+                models=[{"model_id": model, "display_name": model, "endpoint": "tela", "is_default": True}],
+            )
+            aliases[key] = {
+                "provider": provider.provider_id,
+                "base_url": cfg["url"],
+                "model": model,
+                "grid": cfg.get("grid", {}),
+                "implicit": not cfg.get("model"),
+                "discovery_migrated": True,
+            }
+        if aliases:
+            if marker is None:
+                marker = SystemSetting(key=_IMPORT_KEY)
+                session.add(marker)
+            marker.value = json.dumps(aliases)
+            await session.commit()
+
+
+async def available_engines():
+    result = {}
+    async with async_session_factory() as session:
+        marker = await _imports(session)
+        aliases = json.loads(marker.value) if marker else {}
+        for provider, models in await CustomProviderRepository(session).list_providers_with_models():
+            for model in models:
+                if model.endpoint != "tela" or not model.is_enabled:
+                    continue
+                key = next(
+                    (
+                        k
+                        for k, v in aliases.items()
+                        if v["provider"] == provider.provider_id and v["model"] == model.model_id
+                    ),
+                    f"{provider.provider_id}:tela:{model.id}",
+                )
+                alias = aliases.get(key, {})
+                result[key] = {
+                    "adapter": "tela",
+                    "provider": provider.provider_id,
+                    "model": model.model_id,
+                    "label": provider.display_name
+                    if alias
+                    else f"{provider.display_name} · {model.display_name or model.model_id}",
+                    "url": provider.base_url,
+                    "api_key": provider.api_key,
+                    "grid": alias.get("grid", {}),
+                    "implicit_model": alias.get("implicit", False) and alias.get("base_url") == provider.base_url,
+                }
+    return result
+
+
+async def engine_status(key, config=None):
+    config = config or (await available_engines()).get(key)
     if not config:
-        raise HTTPException(400, "请在服务端配置本机引擎")
+        raise HTTPException(400, "请在默认模型中选择视频供应商")
+    details = {"adapter": config.get("adapter", "tela"), "host": urlsplit(config["url"]).hostname}
     try:
-        async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
-            result = await client.get(endpoint(config) + "/v1/models")
-            return {"ready": result.is_success, "adapter": config.get("adapter", "tela")}
-    except httpx.HTTPError:
-        return {"ready": False, "adapter": config.get("adapter", "tela")}
+        async with await asyncio.to_thread(httpx.AsyncClient, timeout=4, trust_env=False) as client:
+            result = await client.get(tela.base_url(endpoint(config)) + "/models", headers=tela.headers(config))
+            return {"ready": result.is_success, **details}
+    except httpx.HTTPError, ValueError:
+        return {"ready": False, **details}
 
 
 def endpoint(config):
     url = config["url"].rstrip("/")
+    if config.get("provider") and config.get("adapter") == "tela":
+        return tela.base_url(url)
     parts = urlsplit(url)
     if (
         parts.username is not None
@@ -250,7 +385,7 @@ def ticket_path(project, ticket):
 
 def usage_snapshot(item):
     """Only resolve the local render that produced this call, never another revision of its shot."""
-    if item.get("provider") != PROVIDER:
+    if item.get("provider") != PROVIDER and not str(item.get("provider")).startswith("custom-"):
         return None
     match = re.fullmatch(r"source/shorts/([0-9a-f]{32})\.mp4", str(item.get("output_path")))
     if not match:
@@ -360,66 +495,14 @@ def video_request(config, body):
         }
     elif adapter != "tela":
         raise ValueError("未注册的视频协议")
-    if config.get("model"):
+    if config.get("model") and not config.get("implicit_model"):
         payload["model"] = config["model"]
     return payload
 
 
-def _render_error(response: httpx.Response) -> str:
-    """Keep gateway pages and unstructured response bodies out of task history."""
-    if response.status_code >= 500:
-        return "服务暂不可用，请稍后重试"
-    if response.status_code in (401, 403):
-        return "请检查供应商授权"
-    if response.status_code == 429:
-        return "请检查配额或稍后重试"
-    try:
-        data = response.json()
-    except ValueError:
-        data = None
-    if isinstance(data, dict):
-        detail = data.get("detail") or data.get("message") or data.get("error")
-        if isinstance(detail, dict):
-            detail = detail.get("message")
-        if isinstance(detail, str) and "<" not in detail and detail.strip():
-            return " ".join(detail.split())[:240]
-    return "请检查生成参数和服务配置"
-
-
 async def render(config, payload, target, report, cancelled):
-    url = endpoint(config) + "/v1/videos"
-    async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
-        response = await client.post(url, json=payload)
-        if not response.is_success:
-            raise ValueError(f"视频服务 {response.status_code} · {_render_error(response)}")
-        job = response.json()
-        remote = job["id"]
-        if not re.fullmatch("[A-Za-z0-9_-]+", remote):
-            raise ValueError("服务返回的任务编号无效")
-        uri = url + "/" + remote
-        deadline = time.monotonic() + 7200
-        while job["status"] in ("queued", "in_progress", "running", "processing", "pending"):
-            await asyncio.to_thread(report, remote=remote, phase=job["status"], progress=job.get("progress", 0))
-            if await asyncio.to_thread(cancelled):
-                res = await client.delete(uri)
-                if res.is_success:
-                    await asyncio.to_thread(report, phase="已请求服务释放任务，算力状态请查看服务端")
-                    raise ValueError("已取消接收结果，服务端可能仍在计算")
-                await asyncio.to_thread(report, phase="服务暂不支持中断，将丢弃结果")
-            if time.monotonic() > deadline:
-                raise TimeoutError("本地服务超时")
-            await asyncio.sleep(2)
-            job = (await client.get(uri)).raise_for_status().json()
-        if job["status"] != "completed" or await asyncio.to_thread(cancelled):
-            raise ValueError(str(job.get("error") or "已放弃结果")[:500])
-        data = (await client.get(uri + "/content")).raise_for_status().content
-        await asyncio.to_thread(target.write_bytes, data)
-        await asyncio.to_thread(report, phase="正在检查视频", progress=100)
-        probe = await probe_media(target)
-        stream = probe.first_stream("video")
-        if not stream:
-            raise ValueError("未找到视频流")
-        return stream
+    endpoint(config)
+    return await tela.render(config, payload, target, report, cancelled, clock=time.monotonic)
 
 
 async def execute_short(project_name, resource_id, payload, *, task_id, user_id):
@@ -429,7 +512,13 @@ async def execute_short(project_name, resource_id, payload, *, task_id, user_id)
     state = await asyncio.to_thread(read, path)
     plan = Plan.model_validate(state["plan"])
     plan = plan.model_copy(update={"prompt": generation_prompt(plan, state.get("include_markers") is True)})
-    config = engines()[plan.engine]
+    if "short_provider" not in payload:
+        config = engines()[plan.engine or "local"]
+    else:
+        config = (await available_engines())[plan.engine]
+    provider = config.get("provider", PROVIDER)
+    if provider != payload.get("short_provider", PROVIDER):
+        raise ValueError("排队期间供应商发生变化")
     dest = path.with_suffix(".mp4")
     if resource_id != plan.unit or await asyncio.to_thread(dest.exists) or state.get("remote"):
         raise ValueError("版本已使用或镜头不匹配，请新建版本")
@@ -453,12 +542,12 @@ async def execute_short(project_name, resource_id, payload, *, task_id, user_id)
         validate_plan(config, plan)
         body = video_request(config, await prepare(plan, project, ticket))
         rel = dest.relative_to(project).as_posix()
-        model = config["label"]
-        await asyncio.to_thread(report, phase="提交本机服务")
+        model = config.get("model") if config.get("provider") else config["label"]
+        await asyncio.to_thread(report, phase="提交视频任务")
         async with Ledger().record(
             project_name=project_name,
             call_type="video",
-            provider=PROVIDER,
+            provider=provider,
             model=model,
             prompt=plan.prompt,
             resolution=plan.size,
@@ -474,13 +563,21 @@ async def execute_short(project_name, resource_id, payload, *, task_id, user_id)
             call.success(
                 VideoGenerationResult(
                     video_path=dest,
-                    provider=PROVIDER,
+                    provider=provider,
                     model=model,
                     duration_seconds=round(seconds),
                     usage_output_seconds=seconds,
                     seed=plan.seed,
                     generate_audio=plan.audio != "none",
-                )
+                ),
+                usage=reference_usage(
+                    duration=plan.frames / plan.fps,
+                    size=plan.size,
+                    audio=plan.audio != "none",
+                    images=len(plan.images),
+                    motion=bool(plan.motion),
+                    output_seconds=seconds,
+                ),
             )
         await asyncio.to_thread(
             report,
@@ -504,4 +601,6 @@ async def execute_short(project_name, resource_id, payload, *, task_id, user_id)
 
 
 def fingerprint(config):
+    if config.get("provider"):
+        config = {key: value for key, value in config.items() if key not in {"api_key", "label"}}
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()

@@ -114,6 +114,14 @@ describe("CustomProviderForm", () => {
     vi.spyOn(API, "listProviderModels").mockResolvedValue({ models: [], discoverable: false });
   });
 
+  it("restores keyless Tela and keeps discovery editable", async () => {
+    vi.spyOn(API, "listCustomEndpoints").mockResolvedValue({endpoints: []} as never);
+    renderForm({existing: {...provider([model(1,"h3","tela")]), discovery_format:"tela", api_key_masked:""}});
+    expect(await screen.findByRole("checkbox", {name:"该供应商无需密钥"})).toBeChecked();
+    expect(screen.getByRole("combobox", {name:"模型发现协议"})).toBeEnabled();
+    expect(screen.getByRole("combobox", {name:"模型发现协议"})).toHaveTextContent("Tela");
+  });
+
   it("blocks the save and names the missing field in the save bar when the provider name is empty", async () => {
     const { onSaved } = renderForm();
     fillRequiredFields();

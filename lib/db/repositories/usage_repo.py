@@ -1046,7 +1046,7 @@ class UsageRepository(BaseRepository):
             ApiCall.currency,
             ApiCall.segment_id,
             ApiCall.error_code,
-            ApiCall.purpose,
+            _usage_purpose().label("purpose"),
             ApiCall.billing_mode,
             ApiCall.api_equivalent_cost,
             ApiCall.input_tokens,
@@ -1301,13 +1301,28 @@ class UsageFilters:
     include_task_pending: bool = False
 
 
+def _usage_purpose() -> ColumnElement[str | None]:
+    # 首版短视频对话沿用了 Agent 来源，却没有 Agent 会话 ID。只兼容该批记录。
+    return case(
+        (
+            and_(
+                ApiCall.purpose == CallPurpose.ASSISTANT_SESSION,
+                ApiCall.session_id.is_(None),
+                ApiCall.provider.startswith("codex:"),
+            ),
+            CallPurpose.STUDIO_CHAT.value,
+        ),
+        else_=ApiCall.purpose,
+    )
+
+
 def _view_clauses(agent: bool | None) -> list[ColumnElement[bool]]:
     """按视图筛记录。来源为空的记录不是 Agent 记录。"""
     if agent is None:
         return []
     if agent:
-        return [ApiCall.purpose == CallPurpose.ASSISTANT_SESSION]
-    return [or_(ApiCall.purpose.is_(None), ApiCall.purpose != CallPurpose.ASSISTANT_SESSION)]
+        return [_usage_purpose() == CallPurpose.ASSISTANT_SESSION]
+    return [or_(ApiCall.purpose.is_(None), _usage_purpose() != CallPurpose.ASSISTANT_SESSION)]
 
 
 def usage_filter_clauses(filters: UsageFilters) -> list[ColumnElement[bool]]:
@@ -1424,7 +1439,13 @@ def _record_to_dict(row: ApiCall, task_type: str | None) -> dict[str, Any]:
     return {
         "id": row.id,
         "project_name": row.project_name,
-        "purpose": row.purpose,
+        "purpose": (
+            CallPurpose.STUDIO_CHAT
+            if row.purpose == CallPurpose.ASSISTANT_SESSION
+            and row.session_id is None
+            and (row.provider or "").startswith("codex:")
+            else row.purpose
+        ),
         "task_id": row.task_id,
         "task_type": task_type,
         "media_type": row.call_type,

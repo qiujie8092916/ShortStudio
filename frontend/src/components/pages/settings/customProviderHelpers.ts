@@ -26,7 +26,7 @@ export function urlPreviewFor(format: DiscoveryFormat, rawBaseUrl: string): stri
   const trimmed = rawBaseUrl.trim().replace(/\/+$/, "");
   if (!trimmed) return null;
   if (isComfyuiProtocol(format)) return `${trimmed}/system_stats`;
-  if (format === "openai") {
+  if (format === "openai" || format === "tela") {
     const base = trimmed.match(/\/v\d+$/) ? trimmed : `${trimmed}/v1`;
     return `${base}/models`;
   }

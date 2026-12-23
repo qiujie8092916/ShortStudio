@@ -13,7 +13,7 @@ interface Props {
   busyId?: number | null;
   testedId?: number | null;
   testResult?: TestConnectionResponse | null;
-  onActivate: (id: number) => void;
+  onActivate?: (id: number) => void;
   onTest: (id: number) => void;
   onEdit: (conn: AgentConnection) => void;
   onDelete: (conn: AgentConnection) => void;
@@ -68,7 +68,7 @@ export function CredentialList({
             aria-label={c.display_name}
             className={cn(
               "flex flex-col gap-3 rounded-lg border bg-card p-4",
-              c.is_active ? "border-primary/50" : "border-border",
+              onActivate && c.is_active ? "border-primary/50" : "border-border",
             )}
           >
             <div className="flex items-start gap-3">
@@ -81,7 +81,7 @@ export function CredentialList({
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <TruncatedText text={c.display_name} className="text-sm font-medium" />
-                  {c.is_active && (
+                  {onActivate && c.is_active && (
                     <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-xs text-primary">
                       <CheckCircle aria-hidden className="size-3" />
                       {t("is_active")}
@@ -108,7 +108,7 @@ export function CredentialList({
                   )}
                   {busy ? t("cred_testing") : t("cred_test_label")}
                 </Button>
-                {!c.is_active && (
+                {onActivate && !c.is_active && (
                   <Button variant="outline" size="sm" onClick={() => onActivate(c.id)} disabled={busy}>
                     {t("cred_activate_label")}
                   </Button>

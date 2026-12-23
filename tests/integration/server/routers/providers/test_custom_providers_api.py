@@ -28,6 +28,39 @@ def custom_providers_client(custom_providers_app) -> Generator[TestClient]:
 
 
 class TestCreateProvider:
+    @pytest.mark.parametrize("key", ["", "example-token"])
+    def test_tela_with_optional_key(self, custom_providers_client, key):
+        response = custom_providers_client.post(
+            "/api/v1/custom-providers",
+            json={
+                "display_name": "My Tela",
+                "discovery_format": "openai",
+                "base_url": "http://localhost:8765",
+                "api_key": key,
+                "models": [{"model_id": "h3", "display_name": "H3", "endpoint": "tela"}],
+            },
+        )
+        assert response.status_code == 201, response.text
+        assert response.json()["models"][0]["endpoint"] == "tela"
+        assert bool(response.json()["api_key_masked"]) == bool(key)
+        url = f"/api/v1/custom-providers/{response.json()['id']}"
+        payload = {
+            "display_name": "My Tela",
+            "base_url": "http://localhost:8765",
+            "image_max_workers": None,
+            "video_max_workers": 1,
+            "audio_max_workers": None,
+            "discovery_format": "tela",
+        }
+        res = custom_providers_client.put(url, json=payload)
+        assert res.status_code == 200, res.text
+        current = custom_providers_client.get(url).json()
+        assert current["discovery_format"] == "tela"
+        assert current["api_key_masked"] == response.json()["api_key_masked"]
+        assert current["models"][0]["endpoint"] == "tela"
+        payload["discovery_format"] = "comfyui"
+        assert custom_providers_client.put(url, json=payload).status_code == 422
+
     def test_create_returns_201_and_masked_structure(self, custom_providers_client: TestClient):
         resp = custom_providers_client.post(
             "/api/v1/custom-providers",

@@ -17,6 +17,7 @@ export type Grid = {
 export type Overview = {
   preferred_engine?: string;
   images_enabled?: boolean;
+  image_configured?: boolean;
   unavailable?: string[];
   unsupported?: number;
   projects: {
@@ -83,6 +84,7 @@ export type Shot = {
   generated_assets?: { thumbnail?: string; video_thumbnail?: string; video_clip?: string };
 };
 export type Desk = {
+  project_image_model?: boolean;
   shots: Shot[];
   drafts: Record<string, { text: string; plan: Plan }>;
   actors: Record<string, Actor>;
@@ -253,9 +255,9 @@ export function initialPlan(
 ): Plan {
   const saved = shot && (desk.drafts[shot.unit_id] || versions.find((v) => v.plan.unit === shot.unit_id));
   if (saved && saved.text === shot?.text) return restorePlan(saved.plan, desk);
-  const preferred = info.preferred_engine || (typeof localStorage !== "undefined" ? localStorage.getItem("studio.engine." + info.draft_scope) : null);
-  const engine =
-    (preferred && Object.hasOwn(info.engines, preferred) ? preferred : Object.keys(info.engines)[0]) || "";
+  const preferred = info.preferred_engine;
+  // Keep an unavailable preference visible until the user selects a replacement.
+  const engine = preferred || (Object.keys(info.engines).length === 1 ? Object.keys(info.engines)[0] : "");
   const grid = info.capabilities[engine];
   // Only consume a legacy prefix if its original bindings can be reconstructed.
   const text = shot?.text || "";

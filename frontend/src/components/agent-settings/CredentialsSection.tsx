@@ -30,7 +30,10 @@ import type {
 } from "@/types/agent/agent-connection";
 import { errMsg, voidCall } from "@/utils/async";
 
-export function CredentialsSection({ onChange }: { onChange?: () => void }) {
+export function CredentialsSection({ onChange, subscriptionEngine }: {
+  onChange?: () => void;
+  subscriptionEngine?: "codex" | "claude_code" | "acp";
+}) {
   const { t } = useTranslation("dashboard");
 
   const [connections, setConnections] = useState<AgentConnection[]>([]);
@@ -72,10 +75,10 @@ export function CredentialsSection({ onChange }: { onChange?: () => void }) {
 
   const handleCreate = useCallback(
     async (req: CreateAgentConnectionRequest) => {
-      await API.createAgentConnection(req);
+      await API.createAgentConnection(subscriptionEngine ? { ...req, activate: false } : req);
       await afterChange();
     },
-    [afterChange],
+    [afterChange, subscriptionEngine],
   );
 
   const handleUpdate = useCallback(
@@ -139,15 +142,17 @@ export function CredentialsSection({ onChange }: { onChange?: () => void }) {
     }
   }, [deleteTarget, afterChange]);
 
+  const visible = connections.filter((c) => subscriptionEngine
+    ? c.auth_mode === "oauth" && c.engine_kind === subscriptionEngine
+    : c.auth_mode === "local_acp");
   return (
     <section aria-labelledby="agent-connections-title" className="st-panel flex flex-col gap-4">
       <div className="flex items-start justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-1">
           <FormLabel icon={KeyRound} id="agent-connections-title" className="text-base font-medium">
-            {t("agent_credentials")}
+            {t(subscriptionEngine ? "agent_auth_mode_oauth" : "agent_auth_mode_local_acp")}
           </FormLabel>
-          <p className="text-sm text-muted-foreground">{t("agent_providers_desc")}</p>
-          <p className="text-xs text-muted-foreground">
+          {!subscriptionEngine && <p className="text-xs text-muted-foreground">
             <Trans
               t={t}
               i18nKey="agent_api_providers_redirect_hint"
@@ -160,7 +165,7 @@ export function CredentialsSection({ onChange }: { onChange?: () => void }) {
                 ),
               }}
             />
-          </p>
+          </p>}
         </div>
         <Button
           variant="outline"
@@ -175,19 +180,23 @@ export function CredentialsSection({ onChange }: { onChange?: () => void }) {
         </Button>
       </div>
 
-      <CredentialList
-        credentials={connections}
+      {visible.length > 0 && <CredentialList
+        credentials={visible}
         busyId={busyConnId}
         testedId={testedConnId}
         testResult={testResult}
-        onActivate={(id) => void handleActivate(id)}
+        onActivate={subscriptionEngine ? undefined : (id) => void handleActivate(id)}
         onTest={(id) => void handleTest(id)}
         onEdit={setEditingConn}
         onDelete={setDeleteTarget}
-      />
+      />}
 
       <AddCredentialModal
-        key={addSession}
+        key={`new-${addSession}`}
+        fixedConnection
+        initial={subscriptionEngine
+          ? { auth_mode: "oauth", engine_kind: subscriptionEngine }
+          : { auth_mode: "local_acp", engine_kind: "acp" }}
         open={addModalOpen}
         onSubmit={handleCreate}
         onClose={() => setAddModalOpen(false)}
@@ -197,6 +206,7 @@ export function CredentialsSection({ onChange }: { onChange?: () => void }) {
         key={editingConn?.id ?? "edit-empty"}
         open={editingConn !== null}
         mode="edit"
+        fixedConnection
         initial={
           editingConn
             ? {

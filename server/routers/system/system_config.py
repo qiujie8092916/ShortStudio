@@ -57,7 +57,7 @@ from lib.market.sources import PROXY_PREFIX_SETTING
 from lib.speech.narration_config import parse_tts_backend
 from lib.video_runtime.audio import default_narration_tts
 from lib.video_runtime.text import inspect_text_model_capabilities, run_text_model_test
-from server.http.auth import reject_embedded_agent
+from server.http.auth import CurrentUser, reject_embedded_agent
 from server.http.dependencies import get_config_service
 from server.http.i18n import Locale, Translator
 from server.routers._validators import validate_backend_value, validate_text_tier_reasoning_efforts
@@ -504,9 +504,11 @@ def _enabled_agent_drivers() -> frozenset[str] | None:
 
 @router.get("/system/config")
 async def get_system_config(
+    user: CurrentUser,
     svc: Annotated[ConfigService, Depends(get_config_service)],
     locale: Locale,
     session: AsyncSession = Depends(get_async_session),
+    studio: bool = False,
 ) -> dict[str, Any]:
     all_s = await svc.get_all_settings()
     video_generate_audio_raw = all_s.get("video_generate_audio", "")
@@ -545,6 +547,10 @@ async def get_system_config(
     }
 
     options = await _build_options(svc, session, locale)
+    if studio:
+        from server.routers.generation.shorts import studio_options
+
+        await studio_options(session, user, settings, options)
 
     return {"settings": settings, "options": options}
 
@@ -902,16 +908,24 @@ def _is_valid_proxy_prefix(prefix: str) -> bool:
 
 @router.patch("/system/config")
 async def patch_system_config(
+    user: CurrentUser,
     req: SystemConfigPatchRequest,
     svc: Annotated[ConfigService, Depends(get_config_service)],
     _t: Translator,
     locale: Locale,
     session: AsyncSession = Depends(get_async_session),
+    studio: bool = False,
 ) -> dict[str, Any]:
     patch: dict[str, Any] = {}
     for field_name in req.model_fields_set:
         patch[field_name] = getattr(req, field_name)
 
+    if studio:
+        from server.routers.generation.shorts import save_personal_models
+
+        await save_personal_models(session, user, patch)
+    if any(isinstance(v, str) and v.startswith("codex:") for k, v in patch.items() if "backend" in k):
+        raise HTTPException(422, "此用途不支持个人订阅模型")
     if patch.get("default_audio_backend"):
         validate_backend_value(patch["default_audio_backend"].strip(), "default_audio_backend")
     await patch_global_tts(svc, session, patch)
@@ -985,4 +999,4 @@ async def patch_system_config(
 
     await session.commit()
 
-    return await get_system_config(svc=svc, locale=locale, session=session)
+    return await get_system_config(user=user, studio=studio, svc=svc, locale=locale, session=session)

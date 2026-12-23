@@ -1,18 +1,8 @@
-import { requestJson } from "@/api/transport";
 import { useMemo } from "react";
 import { create } from "zustand";
 import { API } from "@/api";
 import type { SettingsSection } from "@/app-routes";
 import { fallbackOnNonAbort, reportNonAbortError } from "@/utils/async";
-import { useEndpointCatalogStore } from "./endpoint-catalog-store";
-
-
-interface LocalAvailability {
-  engines: { ready: boolean }[];
-  text: boolean;
-  image?: boolean;
-  defaults?: { text: boolean; image: boolean };
-}
 
 export interface ConfigIssue {
   key: string;
@@ -28,58 +18,21 @@ async function getConfigStatus(): Promise<{
 }> {
   const issues: ConfigIssue[] = [];
 
-  const [{ providers }, { providers: customProviders }, configRes, autoBackends, local] = await Promise.all([
-    API.getProviders(),
-    API.listCustomProviders(),
-    API.getSystemConfig(),
+  // Use the same enabled, account-scoped candidates as the default model picker.
+  // A connected account alone does not establish a generation capability.
+  const [{ settings, options }, autoBackends] = await Promise.all([
+    API.getSystemConfig({ studio: true }),
     API.getAutoBackends().catch(fallbackOnNonAbort("config-status:auto-backends", null)),
-    requestJson<LocalAvailability>("/shorts/services/status").catch(() => null),
   ]);
-
-  const readyProviders = providers.filter((p) => p.status === "ready");
-
-  if (customProviders.length > 0) {
-    await useEndpointCatalogStore.getState().fetch();
-  }
-  const endpointToMediaType = useEndpointCatalogStore.getState().endpointToMediaType;
-
-  const hasMediaType = (type: string) => {
-    const hasPresetProvider = readyProviders.some((p) => p.media_types.includes(type));
-    if (hasPresetProvider) return true;
-
-    return customProviders.some((cp) =>
-      cp.models.some((m) => endpointToMediaType[m.endpoint] === type && m.is_enabled)
-    );
+  const models = {
+    video: options.video_backends,
+    image: options.image_backends,
+    text: options.text_backends,
+    audio: options.audio_backends ?? [],
   };
+  const availableMediaTypes = (["image", "video", "text", "audio"] as const)
+    .filter(type => models[type].length > 0);
 
-  const localTypes = new Set<string>();
-  if (local?.engines?.some(e=>e.ready)) localTypes.add("video");
-  if (local?.text && local.defaults?.text !== false) localTypes.add("text");
-  if (local?.image && local.defaults?.image !== false) localTypes.add("image");
-  const available = (type:string) => localTypes.has(type) || hasMediaType(type);
-  if (!available("video")) {
-    issues.push({
-      key: "no-video-provider",
-      section: "providers",
-      label: "video_provider_not_configured",
-    });
-  }
-  if (!available("image")) {
-    issues.push({
-      key: "no-image-provider",
-      section: "providers",
-      label: "image_provider_not_configured",
-    });
-  }
-  if (!available("text")) {
-    issues.push({
-      key: "no-text-provider",
-      section: "providers",
-      label: "text_provider_not_configured",
-    });
-  }
-
-  const settings = configRes.settings;
   const defaultModels = [
     {
       type: "video",
@@ -97,11 +50,22 @@ async function getConfigStatus(): Promise<{
       auto: [autoBackends?.text, autoBackends?.text],
     },
   ] as const;
-  const isSet = (value: string | undefined) => !!value?.includes("/");
   for (const { type, layers, auto } of defaultModels) {
+    if (!models[type].length) {
+      issues.push({
+        key: `no-${type}-provider`,
+        section: "providers",
+        label: `${type}_provider_not_configured`,
+      });
+      continue;
+    }
     const [base, ...subs] = layers;
-    const covered = subs.every((sub, index) => isSet(sub) || isSet(base) || !!auto[index]);
-    if (autoBackends && !localTypes.has(type) && hasMediaType(type) && !covered) {
+    const covered = subs.every((sub, index) => {
+      const selected = sub || base;
+      // A disabled selection cannot silently fall back to another connection.
+      return selected ? models[type].includes(selected) : !autoBackends || !!auto[index];
+    });
+    if (!covered) {
       issues.push({
         key: `no-default-${type}-model`,
         section: "default-models",
@@ -111,12 +75,10 @@ async function getConfigStatus(): Promise<{
     }
   }
 
-  const availableMediaTypes = ["image", "video", "text", "audio"].filter(available);
-
   return {
     issues,
     availableMediaTypes,
-    isEmbeddedAgentConfigured: configRes.settings.agent_configured ?? false,
+    isEmbeddedAgentConfigured: settings.agent_configured ?? false,
   };
 }
 

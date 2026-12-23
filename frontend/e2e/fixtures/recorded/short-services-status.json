@@ -8,7 +8,6 @@
       "text": true,
       "image": true
     },
-    "image": false,
     "engines": [
       {
         "ready": true,
@@ -23,11 +22,7 @@
         "audio": true
       }
     ],
-    "invalidEngines": false,
     "catalog": "blocked",
-    "text": false,
-    "label": "",
-    "free": 68719476736,
-    "scope": "0000000000000000000000000000000000000000000000000000000000000000"
+    "free": 68719476736
   }
 }

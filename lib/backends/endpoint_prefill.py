@@ -250,6 +250,8 @@ def infer_endpoint(model_id: str, discovery_format: str, media_type: str | None 
     给了媒体类型时，名字规则推出的端点属于这个媒体类型就用它；否则在这个媒体类型内按名字族选
     （见 :data:`_FAMILY_ENDPOINTS`），选不到时取该媒体类型在当前模型发现协议下的默认端点（docs/adr/0105）。
     """
+    if discovery_format == "tela" and media_type in (None, "video"):
+        return "tela"
     by_name = _infer_endpoint_by_name(model_id, discovery_format)
     if media_type is None or _prefill_media_type(by_name) == media_type:
         return by_name
@@ -273,7 +275,11 @@ def infer_endpoint(model_id: str, discovery_format: str, media_type: str | None 
 
 def infer_media_type(model_id: str, discovery_format: str) -> str:
     """按名字推断的媒体类型，即名字规则推出的端点的媒体类型。"""
-    return _prefill_media_type(_infer_endpoint_by_name(model_id, discovery_format))
+    return (
+        "video"
+        if discovery_format == "tela"
+        else _prefill_media_type(_infer_endpoint_by_name(model_id, discovery_format))
+    )
 
 
 def _infer_endpoint_by_name(model_id: str, discovery_format: str) -> str:

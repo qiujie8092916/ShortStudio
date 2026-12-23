@@ -42,6 +42,7 @@ export interface AgentProviderGroup {
 }
 
 export interface AgentDirectConnectionOption {
+  subscription_models?: string[] | null;
   id: number;
   display_name: string;
   auth_mode: AgentAuthMode;
@@ -124,7 +125,7 @@ export interface EngineAuthProbe {
 export interface OAuthLoginStart {
   login_id: string;
   engine_kind: string;
-  mode: "browser" | "remote_callback";
+  mode: "browser" | "remote_callback" | "device_code";
   status: "pending" | "completed" | "failed";
   authorize_url: string | null;
   user_code: string | null;

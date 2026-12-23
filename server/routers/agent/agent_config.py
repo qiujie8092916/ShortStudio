@@ -81,7 +81,7 @@ from server.agent_runtime.driver import (
     OAuthLoginStart,
 )
 from server.agent_runtime.drivers.acp import AcpEngineDriver
-from server.http.auth import reject_embedded_agent
+from server.http.auth import CurrentUser, reject_embedded_agent
 from server.http.i18n import Locale, Translator
 
 logger = logging.getLogger(__name__)
@@ -169,6 +169,7 @@ class AgentProviderGroupResponse(BaseModel):
 
 
 class AgentDirectConnectionOptionResponse(BaseModel):
+    subscription_models: tuple[str, ...] | None = None
     id: int
     display_name: str
     auth_mode: AuthMode
@@ -189,6 +190,7 @@ class AgentModelOptionsResponse(BaseModel):
 
 @router.get("/model-options", response_model=AgentModelOptionsResponse)
 async def get_agent_model_options(
+    user: CurrentUser,
     registry: RegistryDep,
     locale: Locale,
     session: AsyncSession = Depends(get_async_session),
@@ -196,6 +198,7 @@ async def get_agent_model_options(
     """Return Agent-eligible direct connections and unified API provider text models."""
     options = await list_agent_model_options(
         session,
+        user_id=user.id,
         enabled_drivers=registry.engine_kinds,
         locale=locale,
     )
@@ -213,6 +216,7 @@ async def get_agent_model_options(
                 model=item.model,
                 cli_path=item.cli_path,
                 is_active=item.is_active,
+                subscription_models=item.subscription_models,
             )
             for item in options.direct_connections
         ],
@@ -809,7 +813,7 @@ async def activate_connection(
 
 class StartOAuthLoginRequest(BaseModel):
     engine_kind: str = "claude_code"
-    mode: Literal["browser", "remote_callback"] = "browser"
+    mode: Literal["browser", "remote_callback", "device_code"] = "browser"
     cli_path: str | None = None
     cli_args: list[str] | None = None
     state_dir: str | None = None
@@ -843,6 +847,8 @@ async def probe_oauth(
 async def start_oauth_login(
     registry: RegistryDep, cli_paths: InstanceCliPaths, body: StartOAuthLoginRequest, _t: Translator
 ) -> OAuthLoginStart:
+    if body.mode == "device_code" and body.engine_kind != "codex":
+        raise HTTPException(422, "Device authorization is unavailable for this provider")
     state_dir = _validated_state_dir(body.state_dir, _t)
     validated_cli_path = await _validated_connection_cli_path(
         body.cli_path, _t, allow_bare_command=(body.engine_kind == "acp")

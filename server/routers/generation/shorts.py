@@ -14,7 +14,6 @@ from io import BytesIO
 from pathlib import Path
 from typing import Literal
 
-import httpx2 as httpx
 import jwt
 import portalocker
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
@@ -22,6 +21,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from lib.artifacts.version_manager import VersionManager
+from lib.config.repository import SystemSettingRepository
+from lib.db import async_session_factory
 from lib.generation.generation_queue import get_generation_queue
 from lib.infra.ffmpeg import local_file_input
 from lib.infra.media_probe import probe_media
@@ -34,9 +35,9 @@ from server.routers.generation import studio_library as asset_routes
 from server.services import (
     shared_characters,
     short_assets,
+    short_providers,
     short_text,
     studio_categories,
-    studio_images,
     studio_library,
     studio_prompts,
     studio_tools,
@@ -121,6 +122,10 @@ def remove_prompt(user: CurrentUser, key: str):
 
 
 class StudioDefaults(BaseModel):
+    text_source: str = "configured"
+    complex_source: str = "configured"
+    t2i_source: str = "configured"
+    image_source: str = "configured"
     video: str = ""
     text: bool = True
     image: bool = True
@@ -130,49 +135,170 @@ def _settings(user):
     return studio_prompts.collection(get_project_manager(), user.id).parent / "studio-models.json"
 
 
-def defaults(user):
-    path = _settings(user)
-    return StudioDefaults.model_validate(svc.read(path)) if path.exists() else StudioDefaults()
+def _preference_key(user):
+    return "studio.defaults." + hashlib.sha256(str(user.id).encode()).hexdigest()
+
+
+async def defaults(user):
+    async with async_session_factory() as session:
+        settings = SystemSettingRepository(session)
+        key = _preference_key(user)
+        saved = await settings.get(key)
+        if saved:
+            return StudioDefaults.model_validate_json(saved)
+        path = await asyncio.to_thread(_settings, user)
+        raw = await asyncio.to_thread(svc.read, path) if await asyncio.to_thread(path.exists) else {}
+        prefs = StudioDefaults.model_validate(raw)
+        # Only migrate an explicit legacy subscription setup for the original local account.
+        if user.id == "default" and (os.getenv("SHORT_CODEX_IMAGES") == "1" or os.getenv("SHORT_CODEX_TEXT") == "1"):
+            accounts = await short_providers.subscriptions(user.id)
+            if len(accounts) == 1:
+                source = next(iter(accounts))
+                if "image_source" not in raw and os.getenv("SHORT_CODEX_IMAGES") == "1":
+                    prefs.image_source = source
+                if "text_source" not in raw and os.getenv("SHORT_CODEX_TEXT") == "1":
+                    prefs.text_source = source
+        if raw or prefs != StudioDefaults():
+            await settings.insert_if_absent(key, prefs.model_dump_json())
+            await session.commit()
+        return prefs
+
+
+PERSONAL_MODELS = {
+    "default_text_backend": ("text_source", "text"),
+    "default_image_backend": ("image_source", "image"),
+    "text_backend_complex": ("complex_source", "text"),
+    "default_image_backend_t2i": ("t2i_source", "image"),
+}
+
+
+def model_reference(source, media):
+    if source == "configured" or "/" in source:
+        return source
+    return source + ("/auto" if media == "text" else "/image_generation")
+
+
+async def studio_options(session, user, settings, options):
+    from lib.agent.subscription_models import IMAGE, enabled_models
+
+    prefs = await defaults(user)
+    for provider, connection in (await short_providers.subscriptions(user.id)).items():
+        options["provider_names"][provider] = f"OpenAI · {connection.display_name} · 订阅"
+        for model, name in (await enabled_models(session, connection)).items():
+            key = f"{provider}/{model}"
+            options["model_names"][key] = name
+            options["image_backends" if model == IMAGE else "text_backends"].append(key)
+    for key, (attr, media) in PERSONAL_MODELS.items():
+        value = model_reference(getattr(prefs, attr), media)
+        if value != "configured":
+            settings[key] = value
+            if value not in options["model_names"]:
+                options["model_names"][value] = "连接或模型不可用，请重新选择"
+
+
+async def save_personal_models(session, user, patch):
+    if not patch.keys() & PERSONAL_MODELS.keys():
+        return
+    prefs = await defaults(user)
+    changed = False
+    for key, (attr, media) in PERSONAL_MODELS.items():
+        if key not in patch:
+            continue
+        source = patch[key] or ""
+        if source.startswith("codex:"):
+            if "/" not in source or not source.partition("/")[2]:
+                raise HTTPException(422, "缺少订阅模型")
+            await short_providers.resolve_subscription(user.id, source, media)
+            setattr(prefs, attr, patch.pop(key))
+            changed = True
+        elif getattr(prefs, attr) != "configured":
+            setattr(prefs, attr, "configured")
+            changed = True
+    if changed:
+        await SystemSettingRepository(session).upsert(_preference_key(user), prefs.model_dump_json())
+
+
+def has_project_model(project, media):
+    key = "text_backend_complex" if media == "text" else "image_provider_t2i"
+    return bool(project.get(key) or project.get(f"default_{media}_backend"))
+
+
+async def effective_source(user, prefs, media, project):
+    text = media == "text"
+    bucket = "text_backend_complex" if text else "default_image_backend_t2i"
+    if has_project_model(project, media):
+        return "configured"
+    selection = prefs.complex_source if text else prefs.t2i_source
+    if selection == "configured":
+        async with async_session_factory() as session:
+            if await SystemSettingRepository(session).get(bucket):
+                return "configured"
+        selection = prefs.text_source if text else prefs.image_source
+    return model_reference(selection, media)
 
 
 @router.put("/services/defaults", dependencies=[Depends(reject_embedded_agent)])
-def save_defaults(change: StudioDefaults, user: CurrentUser):
-    if change.video and change.video not in svc.engines():
+async def save_defaults(change: StudioDefaults, user: CurrentUser):
+    previous = await defaults(user)
+    # The service controls only change switches and the preferred video engine.
+    for key, _ in PERSONAL_MODELS.values():
+        setattr(change, key, getattr(previous, key))
+    if change.video and change.video != previous.video and change.video not in await svc.available_engines():
         raise HTTPException(422, "未配置该视频模型")
-    path = _settings(user)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    svc.store(path, change.model_dump())
+    async with async_session_factory() as session:
+        await SystemSettingRepository(session).upsert(_preference_key(user), change.model_dump_json())
+        await session.commit()
     return change
 
 
 class StudioPicture(BaseModel):
+    aspect_ratio: Literal["9:16", "16:9", "1:1"] = "9:16"
     prompt: str = Field(min_length=1, max_length=4000, pattern=r"\S")
 
 
 @router.post("/{project_name}/image", dependencies=[Depends(reject_embedded_agent)])
 async def picture(project_name: str, request: StudioPicture, user: CurrentUser):
-    if not defaults(user).image:
-        raise HTTPException(409, "已停用 Codex 图片生成")
+    prefs = await defaults(user)
+    if not prefs.image:
+        raise HTTPException(409, "已停用图片生成")
     project = svc.root(project_name)
-    ext, data = await studio_images.generate(request.prompt)
+    record = await asyncio.to_thread(get_project_manager().load_project, project_name)
+    provider, model, ext, data = await short_providers.image_bytes(
+        project_name,
+        record,
+        user.id,
+        await effective_source(user, prefs, "image", record),
+        request.prompt,
+        request.aspect_ratio,
+    )
     with BytesIO(data) as stream:
         result = await attach(
-            project_name, UploadFile(stream, filename="Codex · " + request.prompt[:48] + ext, size=len(data))
+            project_name, UploadFile(stream, filename="AI · " + request.prompt[:48] + ext, size=len(data))
         )
     await asyncio.to_thread(
         svc.store,
         (project / result["path"]).with_suffix(".image.json"),
-        {"provider": "Codex OAuth", "prompt": request.prompt, "created": time.time(), "file": result["path"]},
+        {
+            "provider": provider,
+            "model": model,
+            "prompt": request.prompt,
+            "created": time.time(),
+            "file": result["path"],
+        },
     )
     return result
 
 
 @router.get("/{project_name}/text-chat")
-def conversations(project_name: str, user: CurrentUser):
+async def conversations(project_name: str, user: CurrentUser):
+    prefs = await defaults(user)
+    source = "configured"
+    if prefs.text_source != "configured" or prefs.complex_source != "configured":
+        record = await asyncio.to_thread(get_project_manager().load_project, project_name)
+        source = await effective_source(user, prefs, "text", record)
+    label = "默认文本模型" if source == "configured" else "Codex · " + source.partition("/")[2]
     return {
-        "provider": (os.getenv("SHORT_TEXT_LABEL") or "文字助手")
-        if defaults(user).text and os.getenv("SHORT_TEXT_URL") and os.getenv("SHORT_TEXT_KEY")
-        else "",
+        "provider": label if prefs.text else "",
         "threads": short_text.history(project_name, user.id),
         "new_id": uuid.uuid4().hex,
     }
@@ -180,13 +306,25 @@ def conversations(project_name: str, user: CurrentUser):
 
 @router.post("/{project_name}/text-chat")
 async def send_text(project_name: str, user: CurrentUser, turn: short_text.Turn):
-    if not defaults(user).text:
-        raise HTTPException(409, "已停用本机文字服务")
-    return await short_text.converse(project_name, user.id, turn)
+    prefs = await defaults(user)
+    if not prefs.text:
+        raise HTTPException(409, "已停用文字助手")
+    source = "configured"
+    if prefs.text_source != "configured" or prefs.complex_source != "configured":
+        record = await asyncio.to_thread(get_project_manager().load_project, project_name)
+        source = await effective_source(user, prefs, "text", record)
+    return await short_text.converse(project_name, user.id, turn, source=source)
 
 
 @router.get("")
-def overview(user: CurrentUser):
+async def overview(user: CurrentUser):
+    engines = await svc.available_engines()
+    prefs = await defaults(user)
+    prefs.image_source = await effective_source(user, prefs, "image", {})
+    return await asyncio.to_thread(_overview, user, engines, prefs)
+
+
+def _overview(user, engines, prefs):
     pm = get_project_manager()
     entries = []
     unsupported = 0
@@ -201,10 +339,10 @@ def overview(user: CurrentUser):
         except OSError, ValueError, KeyError, TypeError, AttributeError:
             unavailable.append(name)
     entries.sort(key=lambda entry: entry["modified"], reverse=True)
-    engines = svc.engines()
     return {
-        "preferred_engine": defaults(user).video,
-        "images_enabled": defaults(user).image and os.getenv("SHORT_CODEX_IMAGES") == "1",
+        "preferred_engine": prefs.video,
+        "images_enabled": prefs.image,
+        "image_configured": prefs.image_source == "configured",
         "projects": entries,
         "unavailable": unavailable,
         "unsupported": unsupported,
@@ -212,6 +350,35 @@ def overview(user: CurrentUser):
         "engines": {k: v["label"] for k, v in engines.items()},
         "capabilities": {k: svc.capabilities(v) for k, v in engines.items()},
     }
+
+
+@router.get("/engine/{key}/quote")
+async def quote(key: str, frames: int, fps: int, size: str, audio: bool, images: int, motion: bool = False):
+    from arcreel_market_core.video_backend_contract import VideoGenerationRequest
+    from server.services.admission.cost_estimation import load_video_price_source, quote_video_call
+
+    engine = (await svc.available_engines()).get(key)
+    if not engine or not engine.get("provider"):
+        return {"amount": None}
+    if not (1 <= frames <= 3600 and 1 <= fps <= 60 and 0 <= images <= 6 and len(size) <= 9):
+        raise HTTPException(422, "请检查视频参数")
+    provider, model = engine["provider"], engine["model"]
+    async with async_session_factory() as session:
+        source = await load_video_price_source(session, provider, model)
+    duration = frames / fps
+    request = VideoGenerationRequest(
+        prompt="",
+        output_path=Path("estimate.mp4"),
+        resolution=size,
+        duration_seconds=math.ceil(duration),
+        generate_audio=audio,
+        reference_images=[Path("image.png")] * images,
+    )
+    # The generic request uses whole seconds. Tela bills and displays the exact frame duration.
+    usage = svc.reference_usage(duration=duration, size=size, audio=audio, images=images, motion=motion)
+    payload = quote_video_call(provider, model, request, source, custom_usage=usage).to_payload()
+    payload["request_duration_seconds"] = duration
+    return payload
 
 
 @router.get("/engine/{key}/status")
@@ -270,36 +437,23 @@ async def sample_footage(user: CurrentUser):
 
 @router.get("/services/status")
 async def service_status(user: CurrentUser):
-    engines = svc.engines()
+    engines = await svc.available_engines()
 
     async def check(key):
-        state = await svc.engine_status(key)
+        state = await svc.engine_status(key, engines[key])
         return {**state, "key": key, "name": engines[key]["label"], **svc.capabilities(engines[key])}
 
     statuses = await asyncio.gather(*(check(key) for key in engines))
-    text = False
-    if os.getenv("SHORT_TEXT_URL") and os.getenv("SHORT_TEXT_KEY"):
-        try:
-            url, _ = short_text.config()
-            async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
-                text = (await client.get(url + "/health")).is_success
-        except httpx.HTTPError, ValueError, HTTPException:
-            pass
     free = (await asyncio.to_thread(shutil.disk_usage, get_project_manager().projects_dir)).free
     return {
-        "defaults": defaults(user).model_dump(),
-        "image": await studio_images.available(),
+        "defaults": (await defaults(user)).model_dump(),
         "engines": statuses,
-        "invalidEngines": svc.invalid_engines(),
         "catalog": "blocked"
         if os.getenv("ARCREEL_SKIP_CATALOG_SYNC") == "1"
         else "auto"
         if os.getenv("SHORTSTUDIO_CATALOG_SYNC") == "1"
         else "manual",
-        "text": text,
-        "label": os.getenv("SHORT_TEXT_LABEL", ""),
         "free": free,
-        "scope": hashlib.sha256(str(user.id).encode()).hexdigest(),
     }
 
 
@@ -339,6 +493,7 @@ def desk(project_name: str):
                 shot["current_version"] = versions.get_current_version("reference_videos", shot["unit_id"])
     return {
         "shots": shots,
+        "project_image_model": has_project_model(project, "image"),
         "drafts": drafts,
         "media": sorted(files),
         "media_names": {**names, **svc.media_labels(path)},
@@ -722,9 +877,12 @@ async def generate(project_name: str, plan: svc.Plan, user: CurrentUser, _t: Tra
     project = await asyncio.to_thread(svc.root, project_name)
     _, script, script_file = await units._read_episode_script(project_name, plan.episode, _t)
     unit = units._find_unit(script, plan.unit, _t)
-    engine = svc.engines().get(plan.engine)
+    engines = await svc.available_engines()
+    if not plan.engine:
+        plan.engine = (await defaults(user)).video or (next(iter(engines)) if len(engines) == 1 else "")
+    engine = engines.get(plan.engine)
     if not engine:
-        raise HTTPException(400, "本机视频引擎未配置")
+        raise HTTPException(400, "请在默认模型中选择可用的视频模型")
     svc.endpoint(engine)
     svc.validate_plan(engine, plan)
     hashes = {}
@@ -756,9 +914,9 @@ async def generate(project_name: str, plan: svc.Plan, user: CurrentUser, _t: Tra
             task_type="reference_video",
             media_type="video",
             resource_id=plan.unit,
-            payload={"short_render": ticket},
+            payload={"short_render": ticket, "short_provider": engine["provider"]},
             script_file=script_file,
-            provider_id=svc.PROVIDER,
+            provider_id=engine["provider"],
             user_id=user.id,
         )
     except Exception:

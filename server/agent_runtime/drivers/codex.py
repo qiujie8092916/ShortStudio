@@ -214,7 +214,7 @@ def _require_codex_cli_path(
     return path
 
 
-def _oauth_codex_home(state_dir: str | None) -> Path | None:
+def oauth_codex_home(state_dir: str | None) -> Path | None:
     configured = (state_dir or "").strip()
     if not configured:
         return None
@@ -237,10 +237,10 @@ def _session_codex_home(
 ) -> Path | None:
     if api_binding is not None:
         return _api_codex_home(api_binding.state_namespace, data_root)
-    return _oauth_codex_home(connection.state_dir if connection else None)
+    return oauth_codex_home(connection.state_dir if connection else None)
 
 
-def _codex_env(codex_home: Path | None, overrides: Mapping[str, str] | None = None) -> dict[str, str]:
+def codex_env(codex_home: Path | None, overrides: Mapping[str, str] | None = None) -> dict[str, str]:
     env = build_agent_cli_env()
     if overrides:
         env.update(overrides)
@@ -295,7 +295,7 @@ def _discover_configured_mcp_names(codex_home: Path | None, project_cwd: Path) -
     return names
 
 
-def _account_ref_from_codex_account(account: Mapping[str, Any] | None) -> tuple[str | None, str | None, str | None]:
+def account_ref_from_codex_account(account: Mapping[str, Any] | None) -> tuple[str | None, str | None, str | None]:
     if not isinstance(account, Mapping):
         return None, None, None
     acct_type = str(account.get("type") or "").strip()
@@ -533,7 +533,7 @@ def _extract_oauth_callback_expectation(authorize_url: str) -> tuple[int | None,
 class _CodexOAuthLoginProcess:
     login_id: str
     codex_login_id: str | None
-    mode: Literal["browser", "remote_callback"]
+    mode: Literal["browser", "remote_callback", "device_code"]
     cli_path: str
     state_dir: str | None
     process: asyncio.subprocess.Process | None = None
@@ -714,7 +714,7 @@ class CodexSessionHandle(SubprocessSessionHandleBase):
         self._mcp_env_vars = extra_env
         merged_overrides = dict(self._spec.env_overrides)
         merged_overrides.update(extra_env)
-        env = _codex_env(codex_home, merged_overrides)
+        env = codex_env(codex_home, merged_overrides)
         env["PWD"] = str(self._spec.project_cwd)
         return overrides, env
 
@@ -784,7 +784,7 @@ class CodexSessionHandle(SubprocessSessionHandleBase):
         if is_oauth:
             try:
                 acct_resp = await self._rpc_call("account/read", {"refreshToken": False}, deadline_seconds=10.0)
-                ref, _label, _tier = _account_ref_from_codex_account(acct_resp.get("account"))
+                ref, _label, _tier = account_ref_from_codex_account(acct_resp.get("account"))
                 if ref is not None:
                     self._account_ref = ref
             except EngineError, OSError, TimeoutError, ValueError, KeyError, TypeError:
@@ -1618,9 +1618,9 @@ class CodexDriver:
         if not resolved:
             return EngineAuthProbe(engine_kind="codex", cli_installed=False)
 
-        codex_home = await asyncio.to_thread(_oauth_codex_home, state_dir)
+        codex_home = await asyncio.to_thread(oauth_codex_home, state_dir)
         if codex_home is not None and not await asyncio.to_thread(codex_home.is_dir):
-            env = await asyncio.to_thread(_codex_env, None)
+            env = await asyncio.to_thread(codex_env, None)
             cli_version = await _probe_version(resolved, env)
             return EngineAuthProbe(
                 engine_kind="codex",
@@ -1631,7 +1631,7 @@ class CodexDriver:
                 state_dir=state_dir,
             )
 
-        env = await asyncio.to_thread(_codex_env, codex_home)
+        env = await asyncio.to_thread(codex_env, codex_home)
         cli_version = await _probe_version(resolved, env)
         try:
             acct_res, limits_res, reported_home = await _run_codex_rpc_probe(resolved, env=env)
@@ -1646,7 +1646,7 @@ class CodexDriver:
                 state_dir=state_dir,
             )
 
-        account_ref, account_label, plan_tier = _account_ref_from_codex_account(acct_res.get("account"))
+        account_ref, account_label, plan_tier = account_ref_from_codex_account(acct_res.get("account"))
         logged_in = account_ref is not None
         windows = _parse_codex_rate_limits(limits_res)
         if account_ref and windows:
@@ -1669,15 +1669,15 @@ class CodexDriver:
     async def start_oauth_login(
         self,
         *,
-        mode: Literal["browser", "remote_callback"] = "browser",
+        mode: Literal["browser", "remote_callback", "device_code"] = "browser",
         cli_path: str | None = None,
         state_dir: str | None = None,
     ) -> OAuthLoginStart:
         resolved = await asyncio.to_thread(self._find_cli_or_raise, cli_path)
-        codex_home = await asyncio.to_thread(_oauth_codex_home, state_dir)
+        codex_home = await asyncio.to_thread(oauth_codex_home, state_dir)
         if codex_home is not None:
             await asyncio.to_thread(codex_home.mkdir, parents=True, exist_ok=True)
-        env = await asyncio.to_thread(_codex_env, codex_home)
+        env = await asyncio.to_thread(codex_env, codex_home)
 
         proc = await asyncio.create_subprocess_exec(
             resolved,
@@ -1744,7 +1744,7 @@ class CodexDriver:
                                     "jsonrpc": "2.0",
                                     "id": 2,
                                     "method": "account/login/start",
-                                    "params": {"type": "chatgpt"},
+                                    "params": {"type": "chatgptDeviceCode" if mode == "device_code" else "chatgpt"},
                                 }
                             )
                             continue

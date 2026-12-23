@@ -574,7 +574,7 @@ async def run_custom_connectivity_check(
 ) -> ConnectivityResult:
     """执行自定义供应商连通性探针并返回统一结构化诊断结果。"""
     operation: ConnectivityOperation | None
-    if discovery_format in ("openai", "google", "anthropic"):
+    if discovery_format in ("openai", "google", "anthropic", "tela"):
         operation = "list_models"
     elif is_comfyui_protocol(discovery_format):
         operation = "system_stats"
@@ -589,7 +589,7 @@ async def run_custom_connectivity_check(
 
     started = time.perf_counter()
     try:
-        if discovery_format == "openai":
+        if discovery_format in ("openai", "tela"):
             custom_message = await asyncio.wait_for(
                 asyncio.to_thread(_probe_custom_openai, base_url, api_key, timeout_seconds),
                 timeout=timeout_seconds,

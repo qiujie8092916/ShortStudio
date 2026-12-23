@@ -76,6 +76,7 @@ function customProviderKey(id: number): string {
 }
 
 const DISCOVERY_FORMAT_OPTIONS: { value: DiscoveryFormat; labelKey: string }[] = [
+  { value: "tela", labelKey: "discovery_format_tela" },
   { value: "openai", labelKey: "discovery_format_openai" },
   { value: "anthropic", labelKey: "discovery_format_anthropic" },
   { value: "google", labelKey: "discovery_format_google" },
@@ -124,6 +125,7 @@ export function CustomProviderForm({
   );
 
   const wiredFormat: DiscoveryFormat | null = useMemo(() => {
+    if (initialEndpoint === "tela") return "tela";
     const descriptor = catalogEndpoints.find((item) => item.key === initialEndpoint);
     return descriptor && isComfyuiEndpoint(descriptor) ? "comfyui" : null;
   }, [catalogEndpoints, initialEndpoint]);
@@ -158,7 +160,7 @@ export function CustomProviderForm({
       };
       if (!value.displayName.trim()) fail(t("fill_provider_name"));
       if (!value.baseUrl.trim()) fail(t("fill_base_url"));
-      if (!existing && !keyOptional && !value.apiKey.trim()) fail(t("fill_api_key"));
+      if ((!existing || !existing.api_key_masked) && !keyOptional && !value.apiKey.trim()) fail(t("fill_api_key"));
       if (!existing && enabledModels.length === 0) fail(t("enable_one_model"));
       if (enabledModels.some((m) => !m.model_id.trim())) fail(t("enabled_model_needs_id"));
       const catalogPending =
@@ -192,6 +194,7 @@ export function CustomProviderForm({
       if (existing) {
         await API.fullUpdateCustomProvider(existing.id, {
           display_name: value.displayName,
+          ...(existing.discovery_format !== discoveryFormat ? { discovery_format: discoveryFormat } : {}),
           base_url: value.baseUrl,
           billing_mode: value.billingMode,
           ...(value.noApiKey ? { api_key: "" } : value.apiKey ? { api_key: value.apiKey } : {}),
@@ -288,6 +291,7 @@ export function CustomProviderForm({
   const addModel = () => {
     let endpoint: EndpointKey | undefined;
     if (isComfyui) endpoint = comfyuiEndpoints[0]?.key;
+    else if (discoveryFormat === "tela") endpoint = "tela";
     else if (discoveryFormat === "anthropic") endpoint = "anthropic-messages";
     const row = newModelRow(endpoint ? { endpoint } : undefined);
     updateModels((rows) => [...rows, row]);
@@ -375,7 +379,7 @@ export function CustomProviderForm({
     [invalidateTest, setField],
   );
 
-  const baseUrlChanged = !!existing && value.baseUrl.trim() !== existing.base_url.trim();
+  const baseUrlChanged = !!existing && (value.baseUrl.trim() !== existing.base_url.trim() || existing.discovery_format !== discoveryFormat);
   const useStoredCredential = !!existing && !value.apiKey && !baseUrlChanged && !value.noApiKey;
   const keyOptional = value.noApiKey || isComfyui;
 
@@ -479,7 +483,7 @@ export function CustomProviderForm({
     authFreeEndpoints === null
       ? []
       : (existing?.models ?? models)
-          .filter((m) => m.is_enabled && m.model_id.trim() && !authFreeEndpoints.has(m.endpoint))
+          .filter((m) => m.is_enabled && m.model_id.trim() && m.endpoint !== "tela" && !authFreeEndpoints.has(m.endpoint))
           .map((m) => m.model_id);
 
   const refreshAfterModelChange = useCallback(() => {
@@ -528,6 +532,7 @@ export function CustomProviderForm({
   const urlPreview = urlPreviewFor(discoveryFormat, value.baseUrl);
   const hasUnsetEndpoint = models.some((m) => !m.endpoint);
   const workersPlaceholder = isComfyui ? t("cp_max_workers_placeholder_comfyui") : t("cp_max_workers_placeholder");
+  const formats = DISCOVERY_FORMAT_OPTIONS.filter(({ value: format }) => !existing || format === existing.discovery_format || (format !== "comfyui" && (format !== "tela" || existing.models.every(m => m.endpoint === "tela"))));
   const protocolName = t(DISCOVERY_FORMAT_OPTIONS.find((o) => o.value === discoveryFormat)?.labelKey ?? "");
 
   const header = (
@@ -597,19 +602,19 @@ export function CustomProviderForm({
           <FieldRow
             label={t("discovery_format_label")}
             htmlFor={formatId}
-            hint={<FieldHint>{existing ? t("cp_protocol_locked_hint") : t("discovery_format_help")}</FieldHint>}
+            hint={<FieldHint>{existing?.discovery_format === "comfyui" ? t("cp_protocol_locked_hint") : t("discovery_format_help")}</FieldHint>}
           >
             <Select<DiscoveryFormat>
               value={discoveryFormat}
               onValueChange={(next) => next && setConnectionField("pickedFormat", next)}
-              disabled={!!existing}
-              items={DISCOVERY_FORMAT_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
+              disabled={existing?.discovery_format === "comfyui"}
+              items={formats.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
             >
               <SelectTrigger id={formatId} className="w-56">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {DISCOVERY_FORMAT_OPTIONS.map((o) => (
+                {formats.map((o) => (
                   <SelectItem key={o.value} value={o.value}>
                     {t(o.labelKey)}
                   </SelectItem>

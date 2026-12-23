@@ -73,7 +73,7 @@ from lib.db.repositories.credential_repository import CredentialRepository
 from lib.db.repositories.custom_endpoint_repo import CustomEndpointRepository
 from lib.db.repositories.custom_provider_repo import CustomProviderRepository
 from lib.video_runtime.model_test import run_saved_model_test
-from server.http.auth import reject_embedded_agent
+from server.http.auth import CurrentUser, reject_embedded_agent
 from server.http.i18n import Translator
 from server.routers.providers.catalog import NewEntryBody, build_new_entry
 from server.routers.providers.custom_providers import (
@@ -398,6 +398,67 @@ class ProviderModelReferences(BaseModel):
 
     settings: list[str]
     projects: list[ProjectReference]
+
+
+@router.get("/openai/subscriptions")
+async def subscription_connections(user: CurrentUser):
+    from server.services.short_providers import subscriptions
+
+    return [{"id": row.id, "name": row.display_name} for row in (await subscriptions(user.id)).values()]
+
+
+class SubscriptionToggle(BaseModel):
+    model_id: str
+    enabled: bool
+
+
+@router.get("/openai/subscriptions/{connection_id}/models")
+@router.post("/openai/subscriptions/{connection_id}/models", dependencies=[Depends(reject_embedded_agent)])
+async def subscription_models(
+    connection_id: int,
+    user: CurrentUser,
+    request: Request,
+    change: SubscriptionToggle | None = None,
+    session: AsyncSession = Depends(get_async_session),
+) -> ProviderModelsResponse:
+    import json
+
+    from lib.agent.subscription_models import AUTO, IMAGE, catalog_key, enabled_models, inventory, set_enabled
+    from lib.config.repository import SystemSettingRepository
+    from server.services import short_providers, studio_images
+
+    connection = await short_providers.resolve_subscription(user.id, f"codex:{connection_id}")
+    if request.method == "POST":
+        if change:
+            if change.model_id not in await inventory(session, connection):
+                raise HTTPException(409, "订阅模型已变化，请重新获取")
+            await set_enabled(session, connection, change.model_id, change.enabled)
+        else:
+            found = await studio_images.run_codex("", connection, image=False, discover=True)
+            models = {AUTO: "Codex · 自动", **found}
+            if await studio_images.available(connection):
+                models[IMAGE] = "Codex Image"
+            await SystemSettingRepository(session).upsert(catalog_key(connection), json.dumps(models))
+        await session.commit()
+    enabled = await enabled_models(session, connection)
+    return ProviderModelsResponse(
+        discoverable=True,
+        models=[
+            ProviderModelItem(
+                model_id=key,
+                api_model_name=key,
+                display_name=name,
+                media_type="image" if key == IMAGE else "text",
+                enabled=key in enabled,
+                is_default=False,
+                official=True,
+                flags=[],
+                price=None,
+                lifecycle=LifecycleResponse(status="available"),
+            )
+            for key, name in (await inventory(session, connection)).items()
+        ],
+    )
 
 
 async def reload_user_added_models(session: AsyncSession) -> None:

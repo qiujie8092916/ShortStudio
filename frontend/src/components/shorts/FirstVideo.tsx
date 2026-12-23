@@ -147,9 +147,9 @@ export function FirstVideo({
             <PlayCircle />
             {tr("打开示例")}
           </Button>
-          <Button variant="outline" onClick={() => navigate("~/app/settings?section=capabilities")}>
+          <Button variant="outline" onClick={() => navigate("~/app/settings?section=default-models")}>
             <Sparkles />
-            {tr("AI 能力")}
+            {tr("默认模型")}
           </Button>
         </section>
       ) : (

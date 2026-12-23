@@ -510,7 +510,7 @@ export const agentApi = {
 
   async startAgentOAuthLogin(data: {
     engine_kind?: string;
-    mode?: "browser" | "remote_callback";
+    mode?: "browser" | "remote_callback" | "device_code";
     cli_path?: string | null;
     state_dir?: string | null;
   }): Promise<OAuthLoginStart> {

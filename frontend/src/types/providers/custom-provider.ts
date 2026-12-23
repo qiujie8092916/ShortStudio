@@ -7,7 +7,7 @@ export type MediaType = "text" | "image" | "video" | "audio";
 
 export type ImageCap = "text_to_image" | "image_to_image";
 
-export type DiscoveryFormat = "openai" | "google" | "anthropic" | "comfyui";
+export type DiscoveryFormat = "tela" | "openai" | "google" | "anthropic" | "comfyui";
 
 export interface EndpointConstraints {
   sizeFixed: boolean;
@@ -173,6 +173,7 @@ export interface CustomProviderCreateRequest {
 }
 
 export interface CustomProviderFullUpdateRequest {
+  discovery_format?: DiscoveryFormat;
   display_name: string;
   base_url: string;
   api_key?: string;

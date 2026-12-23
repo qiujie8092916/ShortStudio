@@ -28,11 +28,13 @@ import { Preview } from "./Preview";
 
 export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void }) {
   const { plan: p, desk, info, grid, patch } = s;
+  const subscriptionImage = !desk.project_image_model && info.image_configured === false;
   const versions = versionsFor(s.versions, p);
   const pending = versions.find(running);
+  const [imageRatio, setImageRatio] = useState("9:16");
   const [picturePrompt, describe] = useState("");
   const [refresh, setRefresh] = useState(0);
-  const status = useLoad<{ ready: boolean; adapter: string }>(
+  const status = useLoad<{ ready: boolean; adapter: string; host?: string }>(
     grid ? "/shorts/engine/" + encodeURIComponent(p.engine) + "/status" : "",
     refresh,
   );
@@ -69,14 +71,17 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
       <div className="relative st-fields min-h-0 flex-1 space-y-4 overflow-auto p-4">
         {info.images_enabled && (
           <details className="rounded-lg border p-3 text-sm">
-            <summary className="cursor-pointer">生成图片 · Codex OAuth</summary>
+            <summary className="cursor-pointer">生成图片 · {desk.project_image_model ? "作品图片模型" : subscriptionImage ? "Codex Image · 订阅" : "默认图片模型"}</summary>
+            <NativeSelect aria-label="图片比例" value={imageRatio} onChange={e=>setImageRatio(e.target.value)}>
+              {["9:16", "16:9", "1:1"].map(ratio=><option key={ratio}>{ratio}</option>)}
+            </NativeSelect>
             <Textarea aria-label="图片描述" placeholder="输入图片描述，生成结果将保存到本作品素材" maxLength={4000}
               value={picturePrompt} onChange={e=>describe(e.target.value)} />
             <Button size="sm" disabled={!!s.busy || !picturePrompt.trim()} onClick={()=>void s.run("生成图片", async()=>{
-              await post(api(s.project)+"/image",{prompt:picturePrompt.trim()});
+              await post(api(s.project)+"/image",{prompt:picturePrompt.trim(), aspect_ratio:imageRatio});
               await s.reload();
               s.tell("图片已保存至作品素材");
-            })}>生成图片（使用订阅额度）</Button>
+            })}>{subscriptionImage ? "生成图片（使用订阅额度）" : "生成图片"}</Button>
           </details>
         )}
         <div className="flex items-end gap-2">
@@ -144,7 +149,7 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
         {!Object.keys(info.engines).length ? (
           <section className="space-y-2 rounded-lg border bg-muted/25 p-3 text-sm">
             <p>{tr("尚未配置视频引擎。可先导入视频或保存草稿。")}</p>
-            <Link className="text-primary underline" href="/settings?section=capabilities">
+            <Link className="text-primary underline" href="~/app/settings?section=providers">
               {tr("连接创作服务")}
             </Link>
           </section>
@@ -190,8 +195,8 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
                 <Button
                   size="icon"
                   variant="outline"
-                  title={tr("检查本机服务")}
-                  aria-label={tr("检查本机服务")}
+                  title={tr("检查供应商连接")}
+                  aria-label={tr("检查供应商连接")}
                   onClick={() => setRefresh(refresh + 1)}
                 >
                   <RefreshCw />
@@ -205,7 +210,7 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
                       ? tr("连接中…")
                       : (status.data.ready ? tr("可连接") : tr("未就绪或不支持模型列表")) +
                         " · " +
-                        status.data.adapter +
+                        status.data.adapter + (status.data.host ? " · " + status.data.host : "") +
                         " · " +
                         (grid.references ? tr("支持参考和声音") : tr("仅文字 · 静音")))}
               </p>
@@ -262,7 +267,7 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
                 <summary>{tr("高级采样参数")}</summary>
                 {(["seed", "steps", "cfg"] as const).map((key, i) => (
                   <label key={key}>
-                    {[tr("种子"), tr("步数 · 0 跟随引擎"), "CFG"][i]}
+                    {[tr("种子"), tr("步数 · 0 跟随引擎"), "CFG · 0 跟随引擎"][i]}
                     <Input
                       className="st-field"
                       type="number"
@@ -285,7 +290,7 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
           <span>
             {grid && (
               <>
-                {duration(p)} · {tr("暂无法估价")}
+                {duration(p)}
               </>
             )}
           </span>
@@ -330,6 +335,9 @@ export function Inspector({ s, openAssets }: { s: Studio; openAssets: () => void
 }
 export function ConfirmRender({ s }: { s: Studio }) {
   const draft = s.review;
+  const { data: quote } = useLoad<{ amount: number | null; currency?: string; billing_mode?: string }>(
+    draft ? `/shorts/engine/${encodeURIComponent(draft.engine)}/quote?frames=${draft.frames}&fps=${draft.fps}&size=${draft.size}&audio=${draft.audio !== "none"}&images=${draft.images.length}&motion=${Boolean(draft.motion)}` : "",
+  );
   const { data: motion, error } = useLoad<{ audio: boolean; video_seconds?: number; size?: string }>(
     draft?.motion ? api(s.project) + "/facts?summary_only=true&path=" + encodeURIComponent(draft.motion) : "",
   );
@@ -425,7 +433,9 @@ export function ConfirmRender({ s }: { s: Studio }) {
                 )}
               </p>
               <p className="mb-3 text-xs text-muted-foreground">
-                {tr("请求发送到本机引擎。工作台未获取报价，如引擎转接付费服务，请先核对费用。")}
+                {quote?.billing_mode === "subscription" ? "订阅包含" : quote?.amount != null
+                  ? `预计 ${quote.amount} ${quote.currency ?? ""} · 按实际输出结算`
+                  : "暂无报价，请核对供应商费用"}
               </p>
               <p className="mb-3 text-xs text-muted-foreground">
                 {draft.frames} {tr("帧")} · {tr("实际帧数可能不同，审片时可裁去多余片尾。")}

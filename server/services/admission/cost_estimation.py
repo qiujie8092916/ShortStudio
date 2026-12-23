@@ -12,6 +12,7 @@ from typing import Any, Literal
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from arcreel_market_core.video_backend_contract import VideoGenerationRequest
 from lib.artifacts.video_visual_provenance import resolve_video_aspect_ratio
 from lib.backends.image_backends.base import ImageRequestFacts
 from lib.backends.image_capabilities import (
@@ -168,12 +169,23 @@ async def load_video_price_source(session: AsyncSession, provider_id: str, model
 
 def quote_video_request_from_price(facts: VideoRequestCostFacts, source: VideoPriceSource) -> VideoRequestQuote:
     """按与结算同一个目录查询与计算器给一次视频请求报价；订阅平面不计现金成本也不记未定价。"""
+    return quote_video_call(facts.provider_id, facts.model_id, facts.provider_request(), source)
+
+
+def quote_video_call(
+    provider_id: str,
+    model_id: str,
+    request: VideoGenerationRequest,
+    source: VideoPriceSource,
+    *,
+    custom_usage: Usage | None = None,
+) -> VideoRequestQuote:
     is_subscription = source.billing_mode == "subscription"
-    if is_builtin_provider(facts.provider_id):
-        usage = builtin_video_metered_usage(facts.provider_id, facts.model_id, facts.provider_request())
+    if is_builtin_provider(provider_id):
+        usage = builtin_video_metered_usage(provider_id, model_id, request)
         cost = price_builtin_call(
-            provider=facts.provider_id,
-            model=facts.model_id,
+            provider=provider_id,
+            model=model_id,
             media_type="video",
             requests=(usage,),
             provider_multiplier=1.0 if is_subscription else source.provider_multiplier,
@@ -182,12 +194,12 @@ def quote_video_request_from_price(facts: VideoRequestCostFacts, source: VideoPr
         )
     else:
         custom = source.custom or CustomPriceSource(CustomModelPricing())
-        usage = custom.video_usage(facts.model_id, facts.provider_request())
+        usage = custom_usage or custom.video_usage(model_id, request)
         if is_subscription:
             from lib.billing.catalog_pricing import price_custom_call
 
             cost = price_custom_call(
-                model=facts.model_id,
+                model=model_id,
                 media_type="video",
                 entry_binding=custom.pricing.entry_binding,
                 requests=(usage,),
@@ -197,22 +209,22 @@ def quote_video_request_from_price(facts: VideoRequestCostFacts, source: VideoPr
             )
         else:
             cost = custom.price(
-                model=facts.model_id,
+                model=model_id,
                 media_type="video",
                 requests=(usage,),
                 provider_multiplier=source.provider_multiplier,
                 estimate=True,
             )
     duration = usage.dimensions.get("duration")
-    req_duration = duration if type(duration) is int and duration > 0 else facts.duration_seconds
+    req_duration = duration if type(duration) is int and duration > 0 else request.duration_seconds
     if is_subscription:
         equiv = round(cost.amount, 6) if isinstance(cost, Priced) else None
         currency = cost.currency if isinstance(cost, Priced) else None
         return VideoRequestQuote(
             amount=None,
             currency=currency,
-            provider_id=facts.provider_id,
-            model_id=facts.model_id,
+            provider_id=provider_id,
+            model_id=model_id,
             request_duration_seconds=req_duration,
             unpriced_reason=None,
             billing_mode="subscription",
@@ -225,8 +237,8 @@ def quote_video_request_from_price(facts: VideoRequestCostFacts, source: VideoPr
     return VideoRequestQuote(
         amount=amount,
         currency=currency,
-        provider_id=facts.provider_id,
-        model_id=facts.model_id,
+        provider_id=provider_id,
+        model_id=model_id,
         request_duration_seconds=req_duration,
         unpriced_reason=reason,
         billing_mode="metered",

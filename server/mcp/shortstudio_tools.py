@@ -66,7 +66,7 @@ async def get_short_services() -> dict[str, Any]:
 
 
 async def generate_short_image(project: str, request: editor.StudioPicture) -> dict[str, Any]:
-    """Generate an approved image with Codex OAuth and save it in project media."""
+    """Generate an approved image with the selected image source and save it in project media."""
     return await editor.picture(project, request, actor())
 
 

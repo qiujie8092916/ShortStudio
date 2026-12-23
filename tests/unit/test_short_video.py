@@ -1,5 +1,9 @@
 """Short video adapter contract. Fixtures contain no real media."""
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx2 as httpx
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -9,6 +13,48 @@ from lib.generation.generation_queue import reference_video_enqueue_payload
 from lib.generation.generation_worker import CapacityTable
 from server.routers.generation import shorts as routes
 from server.services import shorts
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress"])
+@pytest.mark.parametrize("scenario", ["deadline", "poll_timeout", "gateway_timeout", "refused", "retry", "gone"])
+async def test_render_timeout_stops_only_its_remote_job(monkeypatch, tmp_path, status, scenario):
+    requests = []
+    url = "http://localhost:8765/v1/videos"
+
+    def handle(request):
+        requests.append((request.method, str(request.url)))
+        if request.method == "POST":
+            return httpx.Response(200, json={"id": "vid_29", "status": status})
+        if request.method == "GET":
+            if scenario == "gateway_timeout":
+                return httpx.Response(504)
+            raise httpx.ReadTimeout("poll")
+        if scenario == "gone":
+            return httpx.Response(404)
+        if scenario == "retry" and len(requests) == 2:
+            raise httpx.ConnectTimeout("cancel")
+        if scenario == "refused":
+            return httpx.Response(409)
+        return httpx.Response(200, json={"deleted": True, "id": "vid_29"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(shorts.httpx, "AsyncClient", lambda **kw: client)
+    poll = scenario in ("poll_timeout", "gateway_timeout")
+    clock = iter([0, 1 if poll else 7201])
+    monkeypatch.setattr(shorts, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    monkeypatch.setattr(shorts.asyncio, "sleep", AsyncMock())
+    with pytest.raises(TimeoutError, match="本地服务超时") as exc:
+        await shorts.render(
+            {"url": "http://localhost:8765"}, {}, tmp_path / "out.mp4", lambda **kw: None, lambda: False
+        )
+    expected = [("POST", url)]
+    if poll:
+        expected.append(("GET", url + "/vid_29"))
+    attempts = {"retry": 2, "refused": 3}.get(scenario, 1)
+    assert requests == expected + [("DELETE", url + "/vid_29")] * attempts
+    assert "vid_29" in str(exc.value)
+    assert ("查不到任务" in str(exc.value)) == (scenario == "gone")
+    assert ("可能仍在计算" in str(exc.value)) == (scenario == "refused")
 
 
 def test_marker_consent_is_per_request():
@@ -31,6 +77,7 @@ def test_empty_work_is_visible_before_first_edit(tmp_path, monkeypatch):
                 "generation_mode": "reference_video",
                 "content_mode": "ad",
                 "aspect_ratio": "16:9",
+                "image_provider_t2i": "custom-2/image",
                 "characters": {},
                 "episodes": [{"episode": 1, "script_file": "scripts/episode_1.json"}],
             }
@@ -41,6 +88,7 @@ def test_empty_work_is_visible_before_first_edit(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "get_project_manager", Projects)
     monkeypatch.setattr(shorts, "root", lambda name: tmp_path)
     desk = routes.desk("new-work")
+    assert desk["project_image_model"]
     assert desk["single"]
     assert desk["aspect"] == "16:9"
     assert desk["episodes"] == desk["shots"] == []

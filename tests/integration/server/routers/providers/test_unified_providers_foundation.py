@@ -32,6 +32,17 @@ def _make_app(session_factory) -> FastAPI:
     return app
 
 
+@pytest.mark.parametrize(
+    ("channel", "driver"),
+    [("openai", "codex"), ("anthropic", "claude_code"), ("gemini-aistudio", "acp"), ("ark", None)],
+)
+def test_subscription_driver_is_scoped_to_channel(custom_providers_app_session_factory, channel, driver):
+    with TestClient(_make_app(custom_providers_app_session_factory)) as client:
+        response = client.get(f"/api/v1/providers/{channel}/config")
+        assert response.status_code == 200
+        assert response.json()["subscription_engine"] == driver
+
+
 def test_providers_api_exposes_vendor_grouping_site_presets_and_risk_hints(custom_providers_app_session_factory):
     app = _make_app(custom_providers_app_session_factory)
     with TestClient(app) as client:
@@ -242,3 +253,23 @@ def test_custom_provider_anthropic_discovery_connectivity_and_billing_mode(custo
         )
         assert updated.status_code == 200
         assert updated.json()["billing_mode"] == "metered"
+
+
+@pytest.mark.asyncio
+async def test_subscription_summary_does_not_enable_key_routes(custom_providers_app_session_factory):
+    from lib.db.repositories.agent_connection_repo import AgentConnectionRepository
+
+    factory = custom_providers_app_session_factory
+    async with factory() as session:
+        repo = AgentConnectionRepository(session)
+        await repo.create(display_name="personal", engine_kind="codex", account_ref="one")
+        await repo.create(display_name="other", engine_kind="codex", account_ref="two", user_id="another")
+        await session.commit()
+    with TestClient(_make_app(factory)) as client:
+        response = client.get("/api/v1/providers")
+        info = next(p for p in response.json()["providers"] if p["id"] == "openai")
+        assert info["subscription_count"] == 1
+        assert info["credential_count"] == 0
+        detail = client.get("/api/v1/providers/openai/config").json()
+        assert detail["subscription_count"] == 1
+        assert detail["status"] == "unconfigured"

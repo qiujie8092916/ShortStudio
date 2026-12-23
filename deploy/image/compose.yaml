@@ -20,9 +20,6 @@ services:
       SHORTSTUDIO_RELEASE_REPO: ${SHORTSTUDIO_RELEASE_REPO:-}
       SHORTSTUDIO_CATALOG_SYNC: ${SHORTSTUDIO_CATALOG_SYNC:-0}
       SHORT_VIDEO_ENGINES: ${SHORT_VIDEO_ENGINES:-}
-      SHORT_TEXT_KEY: ${SHORT_TEXT_KEY:-}
-      SHORT_TEXT_URL: ${SHORT_TEXT_URL:-}
-      SHORT_TEXT_LABEL: ${SHORT_TEXT_LABEL:-}
     volumes:
       - type: bind
         source: ${STUDIO_DATA:?Choose an absolute data directory outside the source tree}

@@ -49,6 +49,7 @@ from lib.config.service import ConfigService, ProviderConfigValueError
 from lib.custom_provider import is_custom_provider, parse_provider_id
 from lib.db import async_session_factory, get_async_session
 from lib.db.base import dt_to_iso
+from lib.db.repositories.agent_connection_repo import AgentConnectionRepository
 from lib.db.repositories.credential_repository import CredentialRepository
 from lib.db.repositories.custom_provider_repo import CustomProviderRepository
 from lib.generation.video_request_facts import ResolutionOverride, VideoRequestFactsError
@@ -56,7 +57,7 @@ from lib.i18n import render_message, translate_or
 from lib.infra.api_errors import BadRequestError, UnprocessableError
 from lib.infra.async_thread import run_sync_transaction
 from lib.infra.data_root_layout import DataRootLayout
-from server.http.auth import reject_embedded_agent
+from server.http.auth import CurrentUser, reject_embedded_agent
 from server.http.dependencies import get_config_service
 from server.http.i18n import Locale, Translator, load_display_names_or_builtin
 from server.routers._validators import split_video_backend_query
@@ -125,6 +126,7 @@ class ProviderSummary(BaseModel):
     media_types: list[str]
     capabilities: list[str]
     credential_count: int
+    subscription_count: int = 0
     models: dict[str, ModelInfoResponse]
     vendor_id: str
     vendor_name: str
@@ -172,6 +174,8 @@ class ProviderConfigResponse(BaseModel):
     media_types: list[str]
     fields: list[FieldInfo]
     supports_base_url: bool
+    subscription_engine: str | None = None
+    subscription_count: int = 0
     secret_fields: list[CredentialSecretField]
     secret_field_groups: list[list[str]]
     vendor_id: str
@@ -431,13 +435,24 @@ def _image_quality_options(provider_id: str, model_id: str) -> list[str]:
         return []
 
 
+async def _subscription_counts(session: AsyncSession, user_id: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in await AgentConnectionRepository(session).list_for_user(user_id):
+        if row.auth_mode == "oauth" and row.account_ref:
+            counts[row.engine_kind] = counts.get(row.engine_kind, 0) + 1
+    return counts
+
+
 @router.get("", response_model=ProvidersListResponse)
 async def list_providers(
+    user: CurrentUser,
+    session: Annotated[AsyncSession, Depends(get_async_session)],
     _t: Translator,
     locale: Locale,
     svc: Annotated[ConfigService, Depends(get_config_service)],
 ) -> ProvidersListResponse:
     """返回所有供应商及其状态。"""
+    subscriptions = await _subscription_counts(session, user.id)
     statuses = await svc.get_all_providers_status()
     providers = []
     for s in statuses:
@@ -479,6 +494,9 @@ async def list_providers(
                 media_types=s.media_types,
                 capabilities=s.capabilities,
                 credential_count=s.credential_count,
+                subscription_count=subscriptions.get(meta.subscription_engine, 0)
+                if meta and meta.subscription_engine
+                else 0,
                 models=models,
                 agent_protocols=list(meta.agent_protocols) if meta is not None else [],
                 default_agent_protocol=meta.default_agent_protocol if meta is not None else None,
@@ -529,6 +547,7 @@ async def get_model_video_capabilities(
 
 @router.get("/{provider_id}/config", response_model=ProviderConfigResponse)
 async def get_provider_config(
+    user: CurrentUser,
     provider_id: str,
     _t: Translator,
     locale: Locale,
@@ -574,6 +593,10 @@ async def get_provider_config(
         media_types=catalog.provider_media_types(provider_id),
         fields=fields,
         supports_base_url="base_url" in meta.optional_keys,
+        subscription_engine=meta.subscription_engine,
+        subscription_count=(await _subscription_counts(session, user.id)).get(meta.subscription_engine, 0)
+        if meta.subscription_engine
+        else 0,
         secret_fields=secret_fields,
         secret_field_groups=secret_field_groups,
         default_base_url=meta.default_base_url,

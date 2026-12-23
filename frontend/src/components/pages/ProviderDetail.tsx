@@ -2,9 +2,11 @@ import { FormLabel } from "@/components/shared/page-shell/FormSurface";
 import { SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
+import { CredentialsSection } from "@/components/agent-settings/CredentialsSection";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { API } from "@/api";
+import { NativeSelect } from "@/components/ui/native-select";
 import { errMsg, reportNonAbortError, voidCall } from "@/utils/async";
 import { ProviderIcon } from "@/components/shared/model-config/ProviderIcon";
 import { ProviderPolicyNotice } from "@/components/shared/model-config/ProviderPolicyNotice";
@@ -143,8 +145,8 @@ function ProviderDetailHeader({
         <div className="flex min-w-0 flex-col gap-1.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="text-lg font-medium">{detail.display_name}</h2>
-            <Badge variant={detail.status === "ready" ? "secondary" : "outline"}>
-              {t(STATUS_LABEL_KEY[detail.status])}
+            <Badge variant={detail.status === "ready" || detail.subscription_count ? "secondary" : "outline"}>
+              {t(detail.subscription_count && detail.status === "unconfigured" ? "agent_auth_mode_subscription" : STATUS_LABEL_KEY[detail.status])}
             </Badge>
           </div>
           {detail.description && (
@@ -184,6 +186,20 @@ export function ProviderDetail({ providerId, initialModelId, channels, onSelectC
   const [multiplierError, setMultiplierError] = useState<string | null>(null);
   const loadError = detailError ?? multiplierError;
   const [reloadKey, setReloadKey] = useState(0);
+  const [accounts, setAccounts] = useState<{id:number; name:string}[]>([]);
+  const [modelConnection, setModelConnection] = useState("");
+  const hasCodex = detail?.subscription_engine === "codex" && !!detail.subscription_count;
+  useEffect(() => {
+    if (!hasCodex) return;
+    const controller = new AbortController();
+    void API.listOpenAISubscriptions(controller.signal)
+      .then(rows => { if (!controller.signal.aborted) setAccounts(rows); })
+      .catch(err => reportNonAbortError("providers:subscriptions", err));
+    return () => controller.abort();
+  }, [hasCodex, detail]);
+  const account = hasCodex && modelConnection !== "api"
+    ? accounts.find(a => String(a.id) === modelConnection) ?? accounts[0]
+    : undefined;
   const detailRef = useRef<ProviderConfigDetail | null>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
   const advancedHeadingId = useId();
@@ -342,6 +358,9 @@ export function ProviderDetail({ providerId, initialModelId, channels, onSelectC
       footer={<SaveBar unit={unit} className="w-full" />}
     >
       <div className="st-detail-stack flex flex-col gap-5">
+        {detail.subscription_engine && (
+          <CredentialsSection key={providerId} subscriptionEngine={detail.subscription_engine} onChange={handleCredentialChanged} />
+        )}
         <CredentialList
           providerId={providerId}
           supportsBaseUrl={detail.supports_base_url}
@@ -382,11 +401,20 @@ export function ProviderDetail({ providerId, initialModelId, channels, onSelectC
           {!multiplierValid && <FieldHint tone="warn">{t("cp_multiplier_invalid")}</FieldHint>}
         </section>
 
+        {hasCodex && accounts.length > 0 && (
+          <NativeSelect aria-label={t("model_connection")} value={account?.id ?? "api"}
+            onChange={event => setModelConnection(event.target.value)}>
+            {accounts.map(a => <option key={a.id} value={a.id}>{a.name} · {t("agent_auth_mode_subscription")}</option>)}
+            <option value="api">OpenAI API · API Key</option>
+          </NativeSelect>
+        )}
         <ProviderModelList
+          key={providerId + (account?.id ?? "api")}
+          subscriptionId={account?.id}
           providerId={providerId}
           providerName={detail.display_name}
-          needsCredential={detail.status === "unconfigured"}
-          initialModelId={initialModelId}
+          needsCredential={!account && detail.status === "unconfigured"}
+          initialModelId={account ? undefined : initialModelId}
           onModelsChanged={onSaved}
           providerMultiplier={multiplier.multiplier}
           mediaTypes={detail.media_types}

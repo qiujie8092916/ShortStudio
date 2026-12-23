@@ -94,11 +94,11 @@ export function TextTierFields({
       label,
       caption: t(captionKey),
       value: value[key],
-      options,
+      options: key === "simple" ? options.filter(v => !v.startsWith("codex:")) : options,
       effective: fallbacks?.[key] || undefined,
       auto,
       configured: Boolean(effortValue),
-      extra: reasoningMode ? (
+      extra: reasoningMode && !effectiveBackend.startsWith("codex:") ? (
         <TextReasoningEffortControl
           mode={reasoningMode}
           tierKey={key}

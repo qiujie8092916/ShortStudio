@@ -271,6 +271,7 @@ export function AgentSessionConfigBar({
   const controlsDisabled = disabled || switching;
   const lockedEngine =
     hasExistingSession && sessionConfig?.engine_kind !== "legacy_sdk" ? (sessionConfig?.engine_kind ?? null) : null;
+  const directModels = draft?.sourceKind === "direct" ? options.direct_connections.find(c => c.id === draft.connectionId)?.subscription_models : null;
   const hasAnyOption = options.direct_connections.length > 0 || options.provider_groups.length > 0;
   const selectedProviderModel = useMemo(
     () => findSelectedProviderModel(draft, options.provider_groups),
@@ -484,6 +485,14 @@ export function AgentSessionConfigBar({
                 )}
               </div>
 
+              {draft && directModels && directModels.length > 0 && (
+                <select aria-label={t("dashboard:pm_heading")} className="w-full rounded border bg-background p-1 text-sm"
+                  value={draft.model ?? "auto"} disabled={controlsDisabled}
+                  onChange={e => setDraftOverride({...draft, model: e.target.value === "auto" ? null : e.target.value})}>
+                  {!directModels.includes(draft.model ?? "auto") && <option disabled value={draft.model ?? "auto"}>{draft.model ?? "—"}</option>}
+                  {directModels.map(id => <option key={id} value={id}>{id === "auto" ? t("dashboard:auto_select") : id}</option>)}
+                </select>
+              )}
               {selectedProviderModel && selectedProviderModel.model.engine_options.length > 1 && (
                 <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
                   <label htmlFor="agent-engine-override-select" className="text-xs text-muted-foreground">

@@ -1,15 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { API } from "@/api";
-import type { GetSystemConfigResponse, ProviderInfo } from "@/types";
+import type { GetSystemConfigResponse } from "@/types";
 import { useConfigStatusStore } from "./config-status-store";
-import { useEndpointCatalogStore } from "./endpoint-catalog-store";
 
 function makeConfigResponse(overrides?: Partial<GetSystemConfigResponse["settings"]>): GetSystemConfigResponse {
   return {
     settings: {
       default_video_backend: "gemini/veo-3",
       default_image_backend: "gemini/imagen-4",
-      default_text_backend: "",
+      default_text_backend: "gemini/flash",
       text_backend_simple: "",
       text_backend_complex: "",
       video_generate_audio: true,
@@ -22,218 +21,106 @@ function makeConfigResponse(overrides?: Partial<GetSystemConfigResponse["setting
     options: {
       video_backends: ["gemini/veo-3"],
       image_backends: ["gemini/imagen-4"],
-      text_backends: [],
+      text_backends: ["gemini/flash"],
     },
   };
-}
-
-function makeProviders(overrides?: Partial<ProviderInfo>[]): { providers: ProviderInfo[] } {
-  const defaults: ProviderInfo[] = [
-    {
-      id: "gemini",
-      display_name: "Google Gemini",
-      description: "Google Gemini API",
-      status: "unconfigured",
-      media_types: ["image", "video"],
-      capabilities: [],
-      credential_count: 0,
-      models: {},
-    },
-  ];
-  if (overrides) {
-    return { providers: overrides.map((o, i) => ({ ...defaults[i], ...o })) };
-  }
-  return { providers: defaults };
 }
 
 describe("config-status-store", () => {
   beforeEach(() => {
     useConfigStatusStore.setState(useConfigStatusStore.getInitialState(), true);
-    useEndpointCatalogStore.setState(useEndpointCatalogStore.getInitialState(), true);
     vi.restoreAllMocks();
+    vi.spyOn(API, "getAutoBackends").mockResolvedValue({ text: null, t2i: null, i2i: null, i2v: null, r2v: null });
     vi.spyOn(API, "getSystemConfig").mockResolvedValue(makeConfigResponse());
   });
 
-  it("reports one issue per missing required media type", async () => {
-    vi.spyOn(API, "getProviders").mockResolvedValue(makeProviders());
-    vi.spyOn(API, "listCustomProviders").mockResolvedValue({ providers: [] });
-
-    await useConfigStatusStore.getState().fetch();
-
-    const { issues, initialized, isEmbeddedAgentConfigured } = useConfigStatusStore.getState();
-    expect(initialized).toBe(true);
-    expect(isEmbeddedAgentConfigured).toBe(false);
-    expect(issues.find((i) => i.key === "anthropic")).toBeUndefined();
-    expect(issues.find((i) => i.key === "no-video-provider")).toBeTruthy();
-    expect(issues.find((i) => i.key === "no-image-provider")).toBeTruthy();
-    expect(issues.find((i) => i.key === "no-text-provider")).toBeTruthy();
-    expect(issues).toHaveLength(3);
+  it("uses the account model catalog even when the preset has no API key", async () => {
+    const config = makeConfigResponse({
+      default_text_backend: "codex:7/auto",
+      default_image_backend: "codex:7/image_generation",
+      default_video_backend: "custom-1/h3",
+    });
+    config.options = {
+      text_backends: ["codex:7/auto"],
+      image_backends: ["codex:7/image_generation"],
+      video_backends: ["custom-1/h3"],
+    };
+    vi.spyOn(API, "getSystemConfig").mockResolvedValue(config);
+    const { refresh } = useConfigStatusStore.getState();
+    await refresh();
+    expect(useConfigStatusStore.getState().issues).toEqual([]);
+    expect(API.getSystemConfig).toHaveBeenCalledWith({ studio: true });
+    config.options.image_backends = [];
+    config.options.text_backends = ["codex:7/other"];
+    await refresh();
+    expect(useConfigStatusStore.getState().issues.map(i => i.key)).toEqual(["no-image-provider", "no-default-text-model"]);
   });
 
-  it("reports no issues when all configured", async () => {
-    vi.spyOn(API, "getProviders").mockResolvedValue(
-      makeProviders([{ id: "gemini", display_name: "Google Gemini", status: "ready", media_types: ["image", "video", "text"], capabilities: [], credential_count: 1, models: {} }]),
-    );
-    vi.spyOn(API, "listCustomProviders").mockResolvedValue({ providers: [] });
-    vi.spyOn(API, "getSystemConfig").mockResolvedValue(
-      makeConfigResponse({ agent_configured: true }),
-    );
-
+  it("reports only missing providers when there are no enabled models", async () => {
+    const config = makeConfigResponse();
+    config.options = { image_backends: [], video_backends: [], text_backends: [] };
+    vi.mocked(API.getSystemConfig).mockResolvedValue(config);
     await useConfigStatusStore.getState().fetch();
+    const state = useConfigStatusStore.getState();
+    expect(state.initialized).toBe(true);
+    expect(state.isEmbeddedAgentConfigured).toBe(false);
+    expect(state.issues.map(i => i.key)).toEqual(["no-video-provider", "no-image-provider", "no-text-provider"]);
+  });
 
-    const { issues, isComplete, isEmbeddedAgentConfigured } = useConfigStatusStore.getState();
-    expect(issues).toHaveLength(0);
-    expect(isComplete).toBe(true);
-    expect(isEmbeddedAgentConfigured).toBe(true);
+  it("accepts enabled presets and exposes agent status independently", async () => {
+    vi.mocked(API.getSystemConfig).mockResolvedValue(makeConfigResponse({ agent_configured: true }));
+    await useConfigStatusStore.getState().fetch();
+    expect(useConfigStatusStore.getState().isEmbeddedAgentConfigured).toBe(true);
+    expect(useConfigStatusStore.getState().issues).toEqual([]);
+  });
+
+  it("checks auto resolution per bucket and respects explicit overrides", async () => {
+    const config = makeConfigResponse({ default_video_backend: "", default_image_backend: "" });
+    vi.mocked(API.getSystemConfig).mockResolvedValue(config);
+    vi.mocked(API.getAutoBackends).mockResolvedValue({
+      text: null, i2v: "custom-1/h3", r2v: "custom-1/h3", t2i: "gemini/imagen-4", i2i: null,
+    });
+    const { refresh } = useConfigStatusStore.getState();
+    await refresh();
+    expect(useConfigStatusStore.getState().issues.map(i => i.key)).toEqual(["no-default-image-model"]);
+    config.settings.default_image_backend_i2i = "gemini/imagen-4";
+    await refresh();
+    expect(useConfigStatusStore.getState().issues).toEqual([]);
+  });
+
+  it("does not mistake failed auto resolution requests for missing providers", async () => {
+    vi.mocked(API.getAutoBackends).mockRejectedValue(new Error("offline"));
+    vi.mocked(API.getSystemConfig).mockResolvedValue(makeConfigResponse({ default_text_backend: "" }));
+    await useConfigStatusStore.getState().fetch();
+    expect(useConfigStatusStore.getState().issues).toEqual([]);
   });
 
   it("allows fetch to retry after a transient error", async () => {
-    vi.spyOn(API, "getProviders")
-      .mockRejectedValueOnce(new Error("temporary failure"))
-      .mockResolvedValueOnce(makeProviders());
-    vi.spyOn(API, "listCustomProviders").mockResolvedValue({ providers: [] });
-
-    await useConfigStatusStore.getState().fetch();
+    vi.mocked(API.getSystemConfig).mockRejectedValueOnce(new Error("temporary failure"));
+    const { fetch } = useConfigStatusStore.getState();
+    await fetch();
     expect(useConfigStatusStore.getState().initialized).toBe(false);
-
-    await useConfigStatusStore.getState().fetch();
-
-    expect(API.getProviders).toHaveBeenCalledTimes(2);
+    await fetch();
     expect(useConfigStatusStore.getState().initialized).toBe(true);
-    expect(useConfigStatusStore.getState().issues.length).toBeGreaterThan(0);
   });
 
-  it("resets initialized when a later refresh fails, so stale capabilities are not trusted", async () => {
-    vi.spyOn(API, "getProviders")
-      .mockResolvedValueOnce(
-        makeProviders([
-          {
-            id: "dashscope",
-            display_name: "DashScope",
-            status: "ready",
-            media_types: ["image", "video", "text", "audio"],
-            capabilities: [],
-            credential_count: 1,
-            models: {},
-          },
-        ]),
-      )
-      .mockRejectedValueOnce(new Error("temporary failure"));
-    vi.spyOn(API, "listCustomProviders").mockResolvedValue({ providers: [] });
-
-    await useConfigStatusStore.getState().fetch();
-    expect(useConfigStatusStore.getState().initialized).toBe(true);
+  it.each(["custom-1/voice", "dashscope/voice"])("detects %s and drops stale capabilities on failure", async model => {
+    const config = makeConfigResponse({ agent_configured: true });
+    config.options.audio_backends = [model];
+    vi.mocked(API.getSystemConfig).mockResolvedValueOnce(config).mockRejectedValueOnce(new Error("offline"));
+    const { refresh } = useConfigStatusStore.getState();
+    await refresh();
     expect(useConfigStatusStore.getState().hasMediaType("audio")).toBe(true);
-
-    await useConfigStatusStore.getState().refresh();
-
+    await refresh();
     expect(useConfigStatusStore.getState().initialized).toBe(false);
     expect(useConfigStatusStore.getState().availableMediaTypes).toEqual([]);
     expect(useConfigStatusStore.getState().isEmbeddedAgentConfigured).toBe(false);
   });
 
-  it("detects audio capability from an enabled custom provider model", async () => {
-    vi.spyOn(API, "getProviders").mockResolvedValue(
-      makeProviders([
-        {
-          id: "gemini",
-          display_name: "Google Gemini",
-          status: "ready",
-          media_types: ["image", "video", "text"],
-          capabilities: [],
-          credential_count: 1,
-          models: {},
-        },
-      ]),
-    );
-    vi.spyOn(API, "listCustomProviders").mockResolvedValue({
-      providers: [
-        {
-          id: 1,
-          display_name: "Local TTS",
-          discovery_format: "openai",
-          base_url: "http://localhost:8000/v1",
-          api_key_masked: "sk-***",
-          created_at: "2026-01-01T00:00:00Z",
-          image_max_workers: null,
-          video_max_workers: null,
-          audio_max_workers: null,
-          models: [
-            {
-              id: 1,
-              model_id: "tts-1",
-              display_name: "tts-1",
-              endpoint: "openai-tts",
-              is_default: true,
-              is_enabled: true,
-              resolution: null,
-              qualities: [],
-              multiplier: 1,
-              entry_binding: null,
-              matched_entry: null,
-              system_capabilities: null,
-              capability_overrides: null,
-              path_overrides: null,
-              requests: [],
-            },
-          ],
-        },
-      ],
-    });
-    useEndpointCatalogStore.setState({
-      initialized: true,
-      endpointToMediaType: { "openai-tts": "audio" },
-    });
-
+  it("does not require audio", async () => {
     await useConfigStatusStore.getState().fetch();
-
-    const state = useConfigStatusStore.getState();
-    expect(state.hasMediaType("audio")).toBe(true);
-    expect(state.issues).toHaveLength(0);
-  });
-
-  it("exposes hasMediaType for audio without flagging it as a config issue", async () => {
-    vi.spyOn(API, "getProviders").mockResolvedValue(
-      makeProviders([
-        {
-          id: "dashscope",
-          display_name: "DashScope",
-          status: "ready",
-          media_types: ["image", "video", "text", "audio"],
-          capabilities: [],
-          credential_count: 1,
-          models: {},
-        },
-      ]),
-    );
-    vi.spyOn(API, "listCustomProviders").mockResolvedValue({ providers: [] });
-
-    await useConfigStatusStore.getState().fetch();
-
-    expect(useConfigStatusStore.getState().hasMediaType("audio")).toBe(true);
-    expect(useConfigStatusStore.getState().issues).toHaveLength(0);
-  });
-
-  it("reports audio unavailable when no ready provider supports it, still without an issue entry", async () => {
-    vi.spyOn(API, "getProviders").mockResolvedValue(
-      makeProviders([
-        {
-          id: "gemini",
-          display_name: "Google Gemini",
-          status: "ready",
-          media_types: ["image", "video", "text"],
-          capabilities: [],
-          credential_count: 1,
-          models: {},
-        },
-      ]),
-    );
-    vi.spyOn(API, "listCustomProviders").mockResolvedValue({ providers: [] });
-
-    await useConfigStatusStore.getState().fetch();
-
     expect(useConfigStatusStore.getState().hasMediaType("audio")).toBe(false);
-    expect(useConfigStatusStore.getState().issues).toHaveLength(0);
+    expect(useConfigStatusStore.getState().issues).toEqual([]);
   });
 
   it("coalesces a refresh requested while one is in flight instead of dropping it", async () => {
@@ -241,26 +128,10 @@ describe("config-status-store", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    let providersCall = 0;
-    vi.spyOn(API, "getProviders").mockImplementation(async () => {
-      providersCall += 1;
-      if (providersCall === 1) {
-        await gate;
-        return makeProviders();
-      }
-      return makeProviders([
-        {
-          id: "gemini",
-          display_name: "Google Gemini",
-          status: "ready",
-          media_types: ["image", "video", "text"],
-          capabilities: [],
-          credential_count: 1,
-          models: {},
-        },
-      ]);
+    vi.mocked(API.getSystemConfig).mockImplementationOnce(async () => {
+      await gate;
+      return makeConfigResponse({ default_text_backend: "" });
     });
-    vi.spyOn(API, "listCustomProviders").mockResolvedValue({ providers: [] });
 
     const store = useConfigStatusStore.getState();
     const first = store.refresh();
@@ -271,7 +142,7 @@ describe("config-status-store", () => {
     await first;
     await second;
 
-    expect(API.getProviders).toHaveBeenCalledTimes(2);
+    expect(API.getSystemConfig).toHaveBeenCalledTimes(2);
     expect(useConfigStatusStore.getState().issues).toHaveLength(0);
     expect(useConfigStatusStore.getState().isComplete).toBe(true);
     expect(useConfigStatusStore.getState().pendingRefresh).toBe(false);

@@ -110,7 +110,12 @@ def _lease_key(path: Path) -> str:
 @contextmanager
 def hold_work_file(path: Path) -> Generator[Path]:
     """登记 ``path`` 正在使用，期间清理不会删除它。可嵌套，线程安全。"""
-    key = _lease_key(path)
+    with _hold_resolved_work_file(path, _lease_key(path)):
+        yield path
+
+
+@contextmanager
+def _hold_resolved_work_file(path: Path, key: str) -> Generator[Path]:
     with _LEASE_GUARD:
         _LEASES[key] += 1
     try:
@@ -121,6 +126,15 @@ def hold_work_file(path: Path) -> Generator[Path]:
             if _LEASES[key] <= 0:
                 del _LEASES[key]
             _LAST_USED[key] = time.time()
+
+
+async def register_work_files(stack: contextlib.ExitStack, files: list[Path]) -> None:
+    """Resolve real paths off-loop, then acquire leases without cancellation points."""
+    if not files:
+        return
+    keys = await asyncio.to_thread(lambda: [_lease_key(path) for path in files])
+    for path, key in zip(files, keys, strict=True):
+        stack.enter_context(_hold_resolved_work_file(path, key))
 
 
 @contextmanager
@@ -708,8 +722,7 @@ async def held_work_files(
             await ensure_work_file(project_path, relative_path, session_factory=session_factory)
 
     with contextlib.ExitStack() as stack:
-        for relative_path in paths:
-            stack.enter_context(hold_work_file(project_path / relative_path))
+        await register_work_files(stack, [project_path / relative_path for relative_path in paths])
         fetches = [asyncio.create_task(_ensure(relative_path)) for relative_path in paths]
         try:
             await asyncio.gather(*fetches)

@@ -53,7 +53,9 @@ def _normalized_script_file(script_file: str | None) -> str | None:
 
 
 _VIDEO_EXECUTION_IDENTITY_KEYS = frozenset({"video_provider_i2v", "video_provider_r2v"})
-_REFERENCE_VIDEO_ENQUEUE_PAYLOAD_KEYS = frozenset({"script_file", "reference_request_options", "short_render"})
+_REFERENCE_VIDEO_ENQUEUE_PAYLOAD_KEYS = frozenset(
+    {"script_file", "reference_request_options", "short_render", "short_provider"}
+)
 
 
 _LEGACY_TEXT_PAYLOAD_KEYS = frozenset({"projects_root"})

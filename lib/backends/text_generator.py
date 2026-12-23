@@ -53,6 +53,7 @@ class TextGenerator:
         user_id: str = DEFAULT_USER_ID,
         registered_max_output_tokens: int | None = None,
         custom_model: bool = False,
+        billing_mode: str | None = None,
         reasoning_effort: ReasoningEffort | None = None,
     ):
         require_provider_pair("text", backend, provider_id)
@@ -60,6 +61,7 @@ class TextGenerator:
         self.ledger = ledger
         self._provider_id = provider_id
         self._purpose = purpose
+        self._billing_mode = billing_mode
         self._user_id = user_id
         self._max_output_tokens = effective_max_output_tokens(registered_max_output_tokens)
         self._custom_model = custom_model
@@ -133,6 +135,7 @@ class TextGenerator:
             provider=self._provider_id,
             user_id=self._user_id,
             purpose=self._purpose,
+            billing_mode=self._billing_mode,
         ) as call:
             requests_recorded = False
 

@@ -170,7 +170,7 @@ class OAuthLoginStart(BaseModel):
 
     login_id: str
     engine_kind: str
-    mode: Literal["browser", "remote_callback"]
+    mode: Literal["browser", "remote_callback", "device_code"]
     status: Literal["pending", "completed", "failed"]
     authorize_url: str | None = None
     user_code: str | None = None
@@ -271,7 +271,7 @@ class AgentEngineDriver(Protocol):
     async def start_oauth_login(
         self,
         *,
-        mode: Literal["browser", "remote_callback"] = "browser",
+        mode: Literal["browser", "remote_callback", "device_code"] = "browser",
         cli_path: str | None = None,
         state_dir: str | None = None,
     ) -> OAuthLoginStart: ...

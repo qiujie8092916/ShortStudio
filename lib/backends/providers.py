@@ -79,15 +79,16 @@ class CallStatus(StrEnum):
 
 
 class CallPurpose(StrEnum):
-    """一次供应商调用被发起的原因（GLOSSARY.md「来源（purpose）」词条的七个取值）。
+    """一次供应商调用被发起的原因（GLOSSARY.md「来源（purpose）」词条）。
 
-    生成任务经 ``api_calls.task_id`` 回指它服务的任务，其余六个是无任务的调用各自的来源。
+    生成任务经 ``api_calls.task_id`` 回指它服务的任务，其余是无任务的调用各自的来源。
     """
 
     SCRIPT_GENERATION = "script_generation"
     EPISODE_PLANNING = "episode_planning"
     PROJECT_OVERVIEW = "project_overview"
     STYLE_ANALYSIS = "style_analysis"
+    STUDIO_CHAT = "studio_chat"
     ASSISTANT_SESSION = "assistant_session"
     ENDPOINT_TRIAL = "endpoint_trial"
     GENERATION_TASK = "generation_task"

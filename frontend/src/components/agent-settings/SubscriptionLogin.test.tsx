@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "@/test/deferred";
 import type { EngineAuthProbe, OAuthLoginStart } from "@/types/agent/agent-connection";
 import { AddCredentialModal } from "./AddCredentialModal";
+import { CredentialsSection } from "./CredentialsSection";
 
 const loggedOut: EngineAuthProbe = {
   engine_kind: "claude_code",
@@ -71,6 +72,46 @@ describe("subscription login", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps OpenAI subscriptions separate from other providers and local commands", async () => {
+    respondAt("GET", "/agent/connections", { connections: [
+      { id: 1, display_name: "My Codex", auth_mode: "oauth", engine_kind: "codex" },
+      { id: 2, display_name: "Other subscription", auth_mode: "oauth", engine_kind: "claude_code" },
+      { id: 3, display_name: "Local command", auth_mode: "local_acp", engine_kind: "acp" },
+    ] });
+    render(<CredentialsSection subscriptionEngine="codex" />);
+    await screen.findByText("My Codex");
+    expect(screen.queryByText("Other subscription")).not.toBeInTheDocument();
+    expect(screen.queryByText("Local command")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "添加接入" }));
+    await waitFor(() => expect(probe).toHaveBeenCalled());
+    expect(new URL(probe.mock.calls[0][0].url).searchParams.get("engine_kind")).toBe("codex");
+    expect(screen.queryByTestId("oauth-engine-claude")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("auth-mode-local-acp")).not.toBeInTheDocument();
+  });
+
+  it("uses Codex device authorization without asking for a callback", async () => {
+    start.mockResolvedValue({ ...pending, engine_kind: "codex", mode: "device_code", user_code: "TEST-1234" });
+    render(<AddCredentialModal open fixedConnection initial={{ engine_kind: "codex" }} onSubmit={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "设备代码登录" }));
+    expect(await screen.findByText(/TEST-1234/)).toBeVisible();
+    expect(await start.mock.calls[0][0].json()).toMatchObject({ engine_kind: "codex", mode: "device_code" });
+    expect(screen.queryByDisplayValue(/localhost\/auth/)).not.toBeInTheDocument();
+  });
+
+  it("saves a subscription without activating it as the Agent default", async () => {
+    respondAt("GET", "/agent/connections", { connections: [] });
+    const create = respondAt("POST", "/agent/connections", {});
+    probe.mockResolvedValueOnce({ ...loggedIn, engine_kind: "codex" });
+    render(<CredentialsSection subscriptionEngine="codex" />);
+    fireEvent.click(screen.getByRole("button", { name: "添加接入" }));
+    await screen.findByText(/已检测到登录账号：Creator B/);
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(await create.mock.calls[0][0].json()).toMatchObject({
+      ...account, auth_mode: "oauth", engine_kind: "codex", activate: false,
+    });
   });
 
   it("cancels pending polls on login replacement and dialog close", async () => {

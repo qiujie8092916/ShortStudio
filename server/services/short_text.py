@@ -2,11 +2,9 @@
 
 import asyncio
 import hashlib
-import os
 import re
 import time
 
-import httpx2 as httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -39,34 +37,10 @@ def history(name, user_id):
     return shorts.read(path) if path.exists() else []
 
 
-def config():
-    url = os.getenv("SHORT_TEXT_URL")
-    key = os.getenv("SHORT_TEXT_KEY")
-    if not url or not key:
-        raise HTTPException(503, "未配置文字服务")
-    return shorts.endpoint({"url": url}), {"Authorization": "Bearer " + key}
-
-
-async def reply(messages):
-    url, headers = config()
-    try:
-        async with httpx.AsyncClient(timeout=165, trust_env=False) as client:
-            response = await client.post(url + "/text", json=messages, headers=headers)
-            if response.status_code == 429:
-                raise HTTPException(409, "文字服务正在处理其他会话，请稍后再试")
-            response.raise_for_status()
-            text = response.json()["text"]
-            if not isinstance(text, str) or not 0 < len(text) <= 8000:
-                raise ValueError
-            return text
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        raise HTTPException(502, "文字服务未能应答，请检查本机连接和登录状态") from exc
-
-
 _guard = asyncio.Lock()
 
 
-async def converse(name, user_id, turn):
+async def converse(name, user_id, turn, *, source="configured"):
     threads = await asyncio.to_thread(history, name, user_id)
     active = next((x for x in threads if x["id"] == turn.thread), None)
     if active is None:
@@ -75,7 +49,10 @@ async def converse(name, user_id, turn):
         raise HTTPException(409, "会话已更新，请重新打开")
     question = {"role": "user", "text": turn.text}
     messages = [{"role": m["role"], "text": m["text"]} for m in active["messages"][-10:]]
-    answer = await reply([*messages, question])
+    messages.append(question)
+    from server.services.short_providers import text_reply
+
+    answer = await text_reply(name, user_id, source, messages)
     async with _guard:
         current = await asyncio.to_thread(history, name, user_id)
         existing = next((x for x in current if x["id"] == turn.thread), None)

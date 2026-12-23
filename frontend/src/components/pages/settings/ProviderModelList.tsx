@@ -40,6 +40,7 @@ type Filter = "all" | "enabled";
 interface Props {
   providerId: string;
   providerName: string;
+  subscriptionId?: number;
   custom?: CustomProviderContext;
   needsCredential?: boolean;
   initialModelId?: string;
@@ -63,6 +64,7 @@ function addRequestFor(
 export function ProviderModelList({
   providerId,
   providerName,
+  subscriptionId,
   custom,
   needsCredential,
   initialModelId,
@@ -71,6 +73,8 @@ export function ProviderModelList({
   mediaTypes,
 }: Props) {
   const { t } = useTranslation(["dashboard", "common"]);
+  const subscription = subscriptionId;
+  const [refreshing, setRefreshing] = useState(false);
   const pushToast = useAppStore((s) => s.pushToast);
   const endpoints = useEndpointCatalogStore((s) => s.endpoints);
   const [models, setModels] = useState<ProviderModelItem[] | null>(null);
@@ -115,7 +119,9 @@ export function ProviderModelList({
     const controller = new AbortController();
     listLoadingRef.current = true;
     voidCall(
-      API.listProviderModels(providerId, { signal: controller.signal })
+      (subscription
+        ? API.subscriptionModels(subscription, undefined, controller.signal)
+        : API.listProviderModels(providerId, { signal: controller.signal }))
         .then((res) => {
           if (controller.signal.aborted) return;
           setModels(res.models);
@@ -130,7 +136,23 @@ export function ProviderModelList({
         }),
     );
     return () => controller.abort();
-  }, [providerId, reloadKey, providerMultiplier]);
+  }, [providerId, reloadKey, providerMultiplier, subscription]);
+
+  async function refreshSubscription() {
+    if (!subscription) return;
+    setRefreshing(true);
+    try {
+      const result = await API.subscriptionModels(subscription, "refresh");
+      setModels(result.models);
+      setLoadError(null);
+      pushToast(t("subscription_models_updated"), "success");
+      onModelsChanged?.();
+    } catch (err) {
+      pushToast(errMsg(err), "error");
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   const hasEndpoints = models?.some((m) => m.endpoint) ?? false;
   useEffect(() => {
@@ -141,6 +163,12 @@ export function ProviderModelList({
     async (model: ProviderModelItem, enabled: boolean) => {
       setPending((prev) => new Set(prev).add(model.model_id));
       try {
+        if (subscription) {
+          const result = await API.subscriptionModels(subscription, {model_id: model.model_id, enabled});
+          setModels(result.models);
+          onModelsChanged?.();
+          return;
+        }
         const updated = await API.setProviderModelEnabled(providerId, model.model_id, enabled);
         setModels((prev) => prev?.map((m) => (m.model_id === updated.model_id ? updated : m)) ?? prev);
         if (listLoadingRef.current) setReloadKey((k) => k + 1);
@@ -158,7 +186,7 @@ export function ProviderModelList({
         });
       }
     },
-    [providerId, pushToast, t, onModelsChanged],
+    [providerId, pushToast, t, onModelsChanged, subscription],
   );
 
   const handleSheetSaved = useCallback(
@@ -382,18 +410,18 @@ export function ProviderModelList({
           <Button
             size="sm"
             variant="outline"
-            disabled={!models || needsCredential}
+            disabled={!models || needsCredential || refreshing || pending.size > 0}
             aria-describedby={needsCredential ? headingId + "-credential" : undefined}
-            onClick={() => setFetchOpen(true)}
+            onClick={() => subscription ? void refreshSubscription() : setFetchOpen(true)}
           >
-            <CloudDownload aria-hidden data-icon="inline-start" />
+            {refreshing ? <Loader2 className="animate-spin" /> : <CloudDownload aria-hidden data-icon="inline-start" />}
             {t("pm_fetch_models")}
           </Button>
         )}
-        <Button size="sm" variant="outline" disabled={!models} onClick={() => setAddOpen(true)}>
+        {!subscription && <Button size="sm" variant="outline" disabled={!models} onClick={() => setAddOpen(true)}>
           <Plus aria-hidden data-icon="inline-start" />
           {t("pm_add_model")}
-        </Button>
+        </Button>}
       </div>
     </div>
   );
@@ -520,7 +548,7 @@ export function ProviderModelList({
             </ToggleGroupItem>
           </ToggleGroup>
 
-          <div className="flex flex-wrap items-center gap-2">
+          {!subscription && <div className="flex flex-wrap items-center gap-2">
             {testRunner.running ? (
               <>
                 {testRunner.batchProgress && (
@@ -559,7 +587,7 @@ export function ProviderModelList({
                 </Button>
               </>
             )}
-          </div>
+          </div>}
         </div>
       )}
 
@@ -614,6 +642,7 @@ export function ProviderModelList({
                     </span>
                     <span className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
                       <TruncatedText text={model.model_id} focusable={versionUnmet} className="font-mono" />
+                      {subscription && <span>{t("agent_auth_mode_subscription")}</span>}
                       {price && <span>{price}</span>}
                       {model.endpoint && <span>{endpointLabel(model.endpoint)}</span>}
                     </span>
@@ -624,7 +653,7 @@ export function ProviderModelList({
                 return (
                   <li key={model.model_id} className="flex flex-col gap-1.5 py-1 pr-2 pl-3">
                     <div className="flex items-center gap-2.5">
-                      {!versionUnmet && (
+                      {!subscription && !versionUnmet && (
                         <Checkbox
                           checked={selectedIds.has(model.model_id)}
                           disabled={testRunner.running}
@@ -635,11 +664,11 @@ export function ProviderModelList({
                       <Switch
                         size="sm"
                         checked={model.enabled}
-                        disabled={versionUnmet || pending.has(model.model_id)}
+                        disabled={versionUnmet || refreshing || (subscription ? pending.size > 0 : pending.has(model.model_id))}
                         aria-label={t("pm_enable_model", { name })}
                         onCheckedChange={(checked) => voidCall(setEnabled(model, checked))}
                       />
-                      {versionUnmet ? (
+                      {subscription || versionUnmet ? (
                         <div className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1">{details}</div>
                       ) : (
                         <>

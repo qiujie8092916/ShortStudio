@@ -125,7 +125,7 @@ export function formFromProvider(
     pickedFormat: provider.discovery_format,
     baseUrl: provider.base_url,
     apiKey: "",
-    noApiKey: false,
+    noApiKey: provider.api_key_masked === "",
     billingMode: provider.billing_mode ?? "metered",
     models: [],
     imageMaxWorkers: workersToStr(provider.image_max_workers),

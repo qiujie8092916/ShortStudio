@@ -40,6 +40,7 @@ export interface ProviderInfo {
   display_name: string;
   description: string;
   status: "ready" | "unconfigured" | "error";
+  subscription_count?: number;
   media_types: string[];
   capabilities: string[];
   credential_count: number;
@@ -77,9 +78,11 @@ export interface ProviderConfigDetail {
   display_name: string;
   description: string;
   status: "ready" | "unconfigured" | "error";
+  subscription_count?: number;
   media_types?: string[];
   fields: ProviderField[];
   supports_base_url: boolean;
+  subscription_engine?: "codex" | "claude_code" | "acp" | null;
   secret_fields: CredentialSecretField[];
   secret_field_groups: string[][];
   vendor_id?: string;

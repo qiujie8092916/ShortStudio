@@ -50,6 +50,7 @@ CUSTOM_ONLY_ENDPOINTS: Mapping[str, str] = MappingProxyType(
         "openai-images-generations": "image",
         "openrouter-images": "image",
         "newapi-video": "video",
+        "tela": "video",
         "openrouter-video": "video",
         "v2-video-generations": "video",
         "xai-video": "video",

@@ -40,8 +40,8 @@ import { API_BASE, throwIfNotOk, withAuth, apiTransport } from "./transport";
 import type { UsageRecordsQuery, UsageSessionsQuery, UsageSummaryQuery } from "./types";
 
 export const systemApi = {
-  async getSystemConfig(options: { signal?: AbortSignal } = {}): Promise<GetSystemConfigResponse> {
-    return apiTransport.request("/system/config", { signal: options.signal });
+  async getSystemConfig(options: { signal?: AbortSignal; studio?: boolean } = {}): Promise<GetSystemConfigResponse> {
+    return apiTransport.request(options.studio ? "/system/config?studio=true" : "/system/config", { signal: options.signal });
   },
 
   async getModelCandidates(options: { signal?: AbortSignal } = {}): Promise<ModelCandidatesResponse> {
@@ -143,8 +143,8 @@ export const systemApi = {
     return { blob, filename };
   },
 
-  async updateSystemConfig(patch: SystemConfigPatch): Promise<GetSystemConfigResponse> {
-    return apiTransport.request("/system/config", {
+  async updateSystemConfig(patch: SystemConfigPatch, studio = false): Promise<GetSystemConfigResponse> {
+    return apiTransport.request(studio ? "/system/config?studio=true" : "/system/config", {
       method: "PATCH",
       body: JSON.stringify(patch),
     });

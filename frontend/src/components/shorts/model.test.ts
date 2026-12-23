@@ -30,6 +30,12 @@ const desk: Desk = {
 const shot = { episode: 2, unit_id: "E2U1", duration_seconds: 3, text: "Test" };
 const plan = initialPlan(desk, info, 2, shot);
 
+it("does not silently switch a missing preferred engine to the first available model", () => {
+  const unavailable = initialPlan(desk, { ...info, preferred_engine: "removed" }, 2, shot);
+  expect(unavailable.engine).toBe("removed");
+  expect(initialPlan(desk, info, 2, shot).engine).toBe("one");
+});
+
 it("keeps the saved plan only while the underlying unit still matches", () => {
   const saved = { ...plan, prompt: "Revised", cfg: 0.5, frames: 33 };
   const work = { ...desk, drafts: { E2U1: { text: "Test", plan: saved } } };

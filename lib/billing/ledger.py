@@ -219,6 +219,7 @@ class Ledger:
         purpose: CallPurpose | None = None,
         session_id: str | None = None,
         inputs: object | None = None,
+        billing_mode: str | None = None,
     ) -> AsyncGenerator[LedgerCall]:
         """记账括号：进入落 pending，块内 ``call.success(result)`` 声明成功。
 
@@ -242,6 +243,7 @@ class Ledger:
             purpose=purpose,
             session_id=session_id,
             inputs=inputs,
+            **({"billing_mode": billing_mode} if billing_mode else {}),
         )
         call = LedgerCall(call_id, call_type=call_type)
         try:

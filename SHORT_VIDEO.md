@@ -4,9 +4,9 @@ Modified distribution, 2026-12-17. Powered by ArcReel — https://github.com/Arc
 
 [中文入门](website/docs/guide/getting-started.md) · [First cut](website/i18n/en/docusaurus-plugin-content-docs/current/guide/getting-started.md)
 
-**0.1.0** · 首页可直接使用本地示例或导入视频。设置 → AI 能力查看已接入的协议、生成限制和可用空间。模型目录默认不联网更新，可在此手动检查，或在私有配置设置 `SHORTSTUDIO_CATALOG_SYNC=1` 开启每日检查。
+**0.1.0** · 首页可直接使用本地示例或导入视频。设置 → 默认模型查看已接入的协议、生成限制和可用空间。模型目录默认不联网更新，可在此手动检查，或在私有配置设置 `SHORTSTUDIO_CATALOG_SYNC=1` 开启每日检查。
 
-Start from the local sample or import your footage. Open Settings → AI capabilities for supported inputs, service checks and available disk space. Catalog updates are off by default. Check manually or set `SHORTSTUDIO_CATALOG_SYNC=1` for daily updates.
+Start from the local sample or import your footage. Open Settings → Default models for supported inputs, service checks and available disk space. Catalog updates are off by default. Check manually or set `SHORTSTUDIO_CATALOG_SYNC=1` for daily updates.
 
 ## 中文
 
@@ -73,7 +73,7 @@ Start from the local sample or import your footage. Open Settings → AI capabil
 
 首页使用作品卡片，可搜索、排序、收藏、归档、重命名、复制、导入或导出工程包。收藏和归档只在当前账号的当前浏览器生效，归档的作品仍在工程目录内。移入回收站会影响其他使用者，请留意恢复期限。复制会临时在浏览器中打包工程，需要足够的内存和磁盘空间。打包前检查对话、人物、媒体和提示词。右上角查看当前运行和排队数量。打开「使用记录」切换制作任务、模型调用、AI 会话和构成。工作台首页默认所有作品，作品内默认当前作品，可以切换范围。队列中成功的工作台视频任务可直接点「审看候选版本」，打开对应片段的播放器。任务编号和调用费用分别由队列和账本管理。未定价的服务不能按免费估算。停止接收结果后，外部引擎可能仍在计算。
 
-在设置的默认模型页检查本地服务。引擎偏好仅影响当前浏览器的新内容。首次保存后可添加片段。审片时选另一候选版进行对比，可核对参数、同步播放、逐帧定位、记录问题。备注按账号和候选版保存。媒体技术检查提供音画时长、低频波形和估算拍点，需人工试听和审片。选用处理版会把裁切或音轨处理结果写成新版本。历史按钮可恢复已选素材的旧版。
+在设置的默认模型页检查视频连接。跟拍引擎偏好按账号保存，已有草稿保留原选择。首次保存后可添加片段。审片时选另一候选版进行对比，可核对参数、同步播放、逐帧定位、记录问题。备注按账号和候选版保存。媒体技术检查提供音画时长、低频波形和估算拍点，需人工试听和审片。选用处理版会把裁切或音轨处理结果写成新版本。历史按钮可恢复已选素材的旧版。
 
 在人物参考图中设置默认面部、身形与人物档案。已有草稿保留原引用。项目文件支持视频最大 1 GiB，图片、音频最大 128 MiB。素材处理可截取画面、提取音频、裁剪、转换帧率，输出为新文件。单次选区最长 5 分钟。
 
@@ -88,6 +88,10 @@ Start from the local sample or import your footage. Open Settings → AI capabil
 - 服务重启后若生成任务缺少可接续的编号，请核对使用记录和引擎状态，避免重复提交。草稿目录采用作品名与时间线名。剪映草稿支持手写和分时字幕，旧草稿包需要重新导出才能包含新增的字幕轨。
 
 ### 专业配置
+
+在「设置 → 供应商」中打开 OpenAI、Anthropic 或 Google AI Studio，管理对应的 Codex、Claude Code 或 Antigravity 订阅连接。添加订阅不会切换智能体默认模型。本地 ACP 命令仍在智能体设置中。在 OpenAI 页选择 Codex 连接并获取模型后，在「默认模型」分别选择文本和图片模型。已有任务保留原选择。
+
+Open OpenAI, Anthropic or Google AI Studio under Settings → Providers to manage Codex, Claude Code or Antigravity subscriptions. Adding a connection leaves the default agent model unchanged. Local ACP commands remain in Agent settings. Fetch models for your Codex connection under OpenAI, then select text and image models separately in Default models. Existing jobs keep their original settings.
 
 - 在「设置 → 供应商」里先选服务和渠道，再添加并启用密钥。密钥弹窗内的操作独立生效。计费倍率等页面级修改由底部的「保存」提交，「放弃修改」只撤销尚未提交的内容。
 - 搜索已添加的模型时可以输入名称、模型 ID 或调用端点，再按启用状态筛选。远端模型发现需要可用凭证，仍可手动添加。自定义供应商在窄屏上按行显示模型，展开可编辑端点和能力参数。
@@ -133,22 +137,26 @@ Start from the local sample or import your footage. Open Settings → AI capabil
 片段可设置尾帧定格、整段字幕以及配乐起点、入出点、音量与淡入淡出。可手写或导入 UTF-8 SRT 分时字幕，时间相对剪辑后的片段起点，每段最多 300 条，每条最多 180 字，按时间顺序排列且不重叠。分时字幕优先于整段手写字幕，手写字幕覆盖该片段原字幕。无本地识别服务时请手动处理，不会自动下载模型。可下载 SRT 或通过 MP4 渲染烧入。手写字幕不写入剪映草稿。带自定义字幕的新修订需要本版本读取。超出时间线的配乐会在截断处自动淡出。
 
 
-「AI 会话」请求独立的文字服务。可先将当前内容的文字加入编辑框，核对后发送。仅发送本轮文字和本会话最近五轮问答。回复可填入指令框，确认保存后才会改动作品。历史按用户保存在工程 source/shorts 目录，分享工程前请检查。输入框按用户、作品和会话在当前标签页暂存，Ctrl / Cmd + Enter 可发送。原工程 Agent 从会话面板单独进入，工具权限独立。
+「AI 会话」使用所选文字模型。可先将当前内容的文字加入编辑框，核对后发送。仅发送本轮文字和本会话最近五轮问答。回复可填入指令框，确认保存后才会改动作品。历史按用户保存在工程 source/shorts 目录，分享工程前请检查。输入框按用户、作品和会话在当前标签页暂存，Ctrl / Cmd + Enter 可发送。原工程 Agent 从会话面板单独进入，工具权限独立。
 
-服务端可设置 SHORT_TEXT_URL、SHORT_TEXT_LABEL、SHORT_TEXT_KEY。文字服务在本机监听，用独立随机密钥认证。使用示例适配器时，请先在宿主机登录支持相关隔离选项的 Codex CLI，运行 `python scripts/shorts_text_provider.py --token-file <密钥文件>`。密钥文件仅含 32 字节随机数的 64 位十六进制表示，置于仓库和工程之外。默认地址为 http://127.0.0.1:18768，Docker Desktop 可通过 host.docker.internal 访问。工作台要启用登录保护，仅在可信网络内使用。文字会经 CLI 发送到模型服务商，有权使用该工作台的用户可消耗该账户用量。不要将密钥粘贴到会话。
+在供应商详情连接账号，再在默认模型中分别选择文字、图片和视频。Codex 文字与图片复用已登录账号，Agent 保留自己的选择。图片也可使用默认图片模型（包括已配置的 ComfyUI 工作流）。
 
 时间线中点选视频片段后，可改变播放顺序、修改入出点和原声音量、设定下一切点的转场，或从该处放置已上传的配乐。每次修改生成新修订。版本卡上可直接下载已采用的各版成片。用量详情分别显示请求规格、实测产出和已记录的最近一次版本导出。独立时间线的成片以剪辑页的导出记录为准。
 
 1. 从 /app/shorts 打开已有作品，或在「新作品」输入名称、选择画幅。工作台复用项目创建和空白脚本接口。单个作品无需选择分集。新片段保存后成为原项目的视频单元。人物、会话、剪辑与用量页有独立入口，剪辑页只显示时间线及渲染操作。在「资产」页选择人物、商品与穿搭、场景或道具。旧作品不支持商品实体时，仍可直接导入穿搭参考图。
 2. 可选导入商品或造型图片。来源地址只记录出处，不自动访问网站。要让模型使用图片，在创作描述中按核对页的实际顺序引用。切换创作类型可插入场景提纲。
 3. 参考跟拍可将带声音的视频转换成 24 fps 动作片，查看 40 ms 窗内的低频峰值。峰值只供定位，请试听并校正。标记单独存档，模型实际收到的动作说明以创作描述为准。原声锁定使用同一动作文件的音轨，不能与独立声线共用。
-4. 检查本机服务，核对实际提示、帧数、种子与素材后再提交。排队时可以取消，运行中只保证请求停止接收，远端可能仍在计算。无报价时显示未定价。
+4. 检查供应商连接，核对实际提示、帧数、种子与素材后再提交。排队时可以取消，运行中只保证请求停止接收，远端可能仍在计算。无报价时显示未定价。
 5. 先核对原声、身份和连续性。选用和导出可以独立操作，设为当前版本会保留草稿描述。想沿用旧参数时另行载入并保存。
 6. 项目 source/shorts 目录包含草稿、输入、输出和渲染记录，导出或共享工程时应一并检查这些文件。不要将真实项目、凭据、模型或运行日志提交到代码仓库。
 
+Tela 视频服务返回任务编号后，排队和生成共用两小时等待上限。超过上限或查询进度超时时，工作台会按编号请求取消，遇到临时错误最多尝试三次。若提示可能仍在计算，请先核对引擎任务再重试。取消不会关闭共享引擎，模型可能仍占用显存。提交时未收到编号的请求无法自动取消。
+
+Once the Tela video service returns a job ID, the two-hour limit covers both queuing and rendering. If the limit expires or a progress check times out, the studio requests cancellation by ID, making up to three attempts for transient errors. If the job may still be running, check the engine before retrying. Cancellation leaves the shared engine running, so model memory may stay allocated. Requests that time out before returning an ID cannot be cancelled automatically.
+
 ### Text conversations and timeline edits
 
-The optional text service receives the editable message and up to five preceding exchanges. By default, replies are applied manually. An optional edit mode can change the unsaved description and timing notes after the user confirms the request. Conversation history is stored per user inside the project. Check it before sharing a project. The original agent has separate tool permissions. Configure SHORT_TEXT_URL, SHORT_TEXT_LABEL and SHORT_TEXT_KEY on the server. The provider accepts a bearer-authenticated POST to /text containing alternating role and text objects and returns a text field. For the optional Codex CLI adapter, sign in on the host and run `python scripts/shorts_text_provider.py --token-file <path>` with a separate random 32-byte lowercase hex key outside the repository and projects. The adapter listens on loopback port 18768. Model requests use the host account and send text to its provider. Require authentication and restrict access to trusted users.
+The optional text service receives the editable message and up to five preceding exchanges. By default, replies are applied manually. An optional edit mode can change the unsaved description and timing notes after the user confirms the request. Conversation history is stored per user inside the project. Check it before sharing a project. The original agent has separate tool permissions. Choose a text model or a connected Codex account in Default models. No separate text proxy is needed.
 
 Select a clip to reorder, trim, mix source sound, add a transition or place uploaded music. Changes append timeline revisions. Download exports directly from the render card. Call details separate generated duration from the latest exported duration.
 
@@ -178,18 +186,11 @@ docker compose --env-file /path/to/private.env -f compose.yaml up -d --build --w
 
 ## Configuration / 服务配置
 
-Set SHORT_VIDEO_ENGINES on the server as a JSON object and restart the application. Each key identifies one administratively configured local service. The browser cannot supply arbitrary destinations. In Docker Desktop use host.docker.internal for a service on the host. For native installations use 127.0.0.1. No model files or external services are installed by this feature.
+在供应商页添加自定义供应商，填写服务地址及 API Key，或勾选「该供应商无需密钥」。添加视频模型并选择 Tela 端点。需要独立定价时，在模型详情新建并绑定独立条目。报价按请求帧数和帧率计算，结算使用实际输出时长。没有价格也能生成。
 
-```json
-{
-  "local": {"label":"Local video","adapter":"tela","url":"http://127.0.0.1:8765"},
-  "text": {"label":"Text video","adapter":"text-video-json","model":"example","url":"http://127.0.0.1:8766"}
-}
-```
+SHORT_VIDEO_ENGINES 仅用于旧实例兼容。启动时对有明确模型或只返回单一模型的 Tela 服务导入一次，保留原作品引擎标识。模型无法确认时，请在供应商页手动添加。旧环境变量不能直接给新任务提供引擎。已导入的供应商被删除后不会自动重建。Docker Desktop 访问宿主机可用 host.docker.internal。
 
-Both adapters use POST /v1/videos, poll GET /v1/videos/{id}, and read MP4 bytes from /content under the same job. The optional status check uses GET /v1/models. The tela adapter accepts ordered images, video, and audio data URIs. The text-video-json adapter sends prompt, size, seconds, seed and an optional model, rejecting reference inputs and sound. It is an example contract for compatible services. Optional engine grid configuration, for example `"grid":{"fps":30,"minimum":30,"maximum":300,"step":15}`, describes the installed backend. The default grid is 24 fps and 9 through 721 frames in steps of 8. Motion input uses 24 fps. The grid describes native output and does not retime footage. Other job lifecycles or sampling protocols require an adapter. The server validates the grid before enqueue and again before dispatch.
-
-Short video pages use shared theme styles. Unsaved drafts are recoverable within the same browser tab. Named reference sets copy selected images and voice audio between projects only after confirmation. Review private assets and chat histories before sharing. Timeline output settings are per project. Short edges of 720 or 1080 and rates of 24, 25 or 30 fps are supported. Clip captions follow the edit revision and appear in playback, SRT downloads and burned MP4 renders. Older readers may reject revisions containing custom captions. They are not included in editing drafts. The settings page retains the provider and assistant configuration.
+Add a custom provider, enter the base URL and optional key, then select Tela for the video model. Reference shoots retain frame-level plans, ordered references and original audio. The app calls Tela directly.
 
 ## English workflow
 
@@ -223,7 +224,7 @@ Back up the entire data root, including the database, `studio-library` and the l
 
 Open Usage from the navigation or activity indicator for queued jobs, generated media, AI sessions and analytics. The home page covers all videos. Inside a video the initial scope is that video. Choose Review candidate on a completed studio render in the queue to open that version. Unknown prices do not imply free use.
 
-Use the gallery to search, sort, rename, copy and transfer projects. Favorites and archives are local to the account and browser. Deletion affects the project itself. Check the trash retention period before removing anything. A copy uses an archive in browser memory. Review private content before sharing. Filter tasks by status or work. Stopping a request may leave the engine running. Check local services and choose a default engine for new drafts in model settings.
+Use the gallery to search, sort, rename, copy and transfer projects. Favorites and archives are local to the account and browser. Deletion affects the project itself. Check the trash retention period before removing anything. A copy uses an archive in browser memory. Review private content before sharing. Filter tasks by status or work. Stopping a request may leave the engine running. Check the video connection and choose a default engine for new drafts under Default models.
 
 Choose default face and body images in the character profile. Project files accept videos up to 1 GiB and images or audio up to 128 MiB. Extract a frame or audio, crop, trim or convert frame rates into new files. Selections are limited to five minutes. Compare two candidates, listen and step through them, then save timestamped notes. Technical checks and estimated beats still require human review. Choosing a processed result creates a version.
 
@@ -271,7 +272,7 @@ Videos and each asset type have separate categories. Names can repeat across typ
 ### Advanced configuration
 
 - Choose a provider and channel in Settings. Changes in the credential dialog take effect independently. The page footer saves or discards pending edits such as a billing multiplier. Discarding the form does not undo changes already saved in a dialog.
-- Search installed models by name, ID, or endpoint and filter by enabled status. Activate a credential before remote discovery on built-in providers, or add models manually. On narrow screens, expand a custom provider model to edit its endpoint and capabilities.
+- Search installed models by name, ID, or endpoint and filter by enabled status. For OpenAI, select the signed-in Codex connection or API key before refreshing the model list. On narrow screens, expand a custom provider model to edit its endpoint and capabilities.
 - Use Default models for global choices. In a work’s settings, override individual channels or keep the global defaults.
 - On a phone, switch project memory files with the picker above the editor. In the file browser, use the back arrow in the detail view to return to the directory tree.
 
@@ -287,4 +288,4 @@ Run the project's documented gate and the focused tests in tests/unit/test_short
 
 外部客户端直接连接实例 /mcp，服务名 shortstudio。新令牌以 shortstudio- 开头，已有令牌仍可使用。当前可用能力以 tools/list 为准。作品、草稿、任务、版本、时间线和交付结果与界面共用。禁止将密钥写入提示词或仓库。
 
-设置中的本机供应商与默认模型用于短视频编辑器，默认选择按账号保存。通用云端模型仍使用原有凭据。SHORT_CODEX_IMAGES=1 可启用 Codex OAuth 图片适配器，需容器内已安装并登录支持图片工具的 Codex。检测工具不会实际生成或验证剩余额度。OAuth 使用独立 Docker 卷挂载至 /root/.codex，迁移旧实例前先安全转移登录状态，不把凭据放入镜像。不要删除该卷。
+短视频偏好按账号存入系统设置。旧 studio-models.json 只作首次迁移，显式关闭的能力仍关闭。Codex 使用已登录账号及其原有状态目录，容器部署需保留 /root/.codex 的挂载卷。旧实例可用 SHORT_CODEX_IMAGES=1 和 SHORT_CODEX_TEXT=1 分别标识曾启用的订阅功能，只在原本地账号仅有一个已绑定 Codex 连接时导入。不要删除登录卷。

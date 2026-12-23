@@ -23,6 +23,7 @@ from lib.agent.protocols import (
     normalize_wire_protocol,
     state_namespace_for_credential,
 )
+from lib.agent.subscription_models import AUTO, IMAGE, enabled_models
 from lib.billing.multipliers import get_provider_multiplier
 from lib.catalog import query as catalog
 from lib.catalog.builtin_models import disabled_builtin_models
@@ -168,6 +169,7 @@ class AgentDirectConnectionOption:
     model: str | None
     cli_path: str | None
     is_active: bool
+    subscription_models: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -459,6 +461,11 @@ async def list_agent_model_options(
 ) -> AgentModelOptions:
     """Enumerate all direct connections and unified API provider text models eligible for Agent sessions."""
     conns = await AgentConnectionRepository(session).list_for_user(user_id=user_id)
+    available = {
+        conn.id: tuple(key for key in await enabled_models(session, conn) if key != IMAGE)
+        for conn in conns
+        if conn.engine_kind == "codex" and conn.auth_mode == "oauth" and conn.account_ref
+    }
     direct = tuple(
         AgentDirectConnectionOption(
             id=conn.id,
@@ -472,9 +479,10 @@ async def list_agent_model_options(
             model=conn.model,
             cli_path=conn.cli_path,
             is_active=bool(conn.is_active),
+            subscription_models=available.get(conn.id),
         )
         for conn in conns
-        if enabled_drivers is None or conn.engine_kind in enabled_drivers
+        if (enabled_drivers is None or conn.engine_kind in enabled_drivers) and available.get(conn.id, (AUTO,))
     )
 
     active_creds = await CredentialRepository(session).get_active_credentials_bulk()
@@ -646,6 +654,17 @@ async def _resolve_custom_binding_from_provider(
     return binding, pricing
 
 
+async def _check_subscription_model(session, conn, model):
+    if conn and conn.engine_kind == "codex" and conn.auth_mode == "oauth" and conn.account_ref:
+        from lib.agent.subscription_models import inventory
+
+        if model == IMAGE or (
+            (model or AUTO) in await inventory(session, conn)
+            and (model or AUTO) not in await enabled_models(session, conn)
+        ):
+            raise InvalidAgentConnectionSelectionError("订阅模型已停用，请重新选择")
+
+
 async def resolve_session_runtime_source(
     session: AsyncSession,
     *,
@@ -730,6 +749,7 @@ async def resolve_session_runtime_source(
     resolved_engine = conn.engine_kind if conn is not None else (engine_kind or "claude_code")
     billing_mode = _normalize_billing(conn.billing_mode, default="subscription") if conn is not None else "metered"
     resolved_model = model or (conn.model if conn is not None else None)
+    await _check_subscription_model(session, conn, resolved_model)
     pricing = AgentPricing(
         provider_id=None,
         source_kind="direct",
@@ -1354,6 +1374,7 @@ async def resolve_switch_target(
     else:
         target_model = current.model
 
+    await _check_subscription_model(session, conn, target_model)
     model_changed = target_model != current.model
     target_effort = (
         normalize_agent_reasoning_effort(reasoning_effort) if reasoning_effort_provided else current.reasoning_effort

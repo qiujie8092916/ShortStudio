@@ -39,6 +39,8 @@ async def discover_models(
     Returns:
         list of dict: model_id, display_name, endpoint, is_default, is_enabled
     """
+    if discovery_format == "tela":
+        return await _discover_openai(base_url, api_key, protocol="tela")
     if discovery_format == "openai":
         return await _discover_openai(base_url, api_key)
     if discovery_format == "google":
@@ -50,7 +52,7 @@ async def discover_models(
     )
 
 
-async def _discover_openai(base_url: str | None, api_key: str) -> list[dict]:
+async def _discover_openai(base_url: str | None, api_key: str, *, protocol: str = "openai") -> list[dict]:
     def _sync():
         with open_openai_probe_client(
             api_key=api_key,
@@ -61,7 +63,7 @@ async def _discover_openai(base_url: str | None, api_key: str) -> list[dict]:
         ) as client:
             raw_models = client.models.list(extra_headers=openai_probe_extra_headers(api_key))
             models = sorted(raw_models, key=lambda m: m.id)
-            return _build_result_list([m.id for m in models], "openai")
+            return _build_result_list([m.id for m in models], protocol)
 
     return await asyncio.to_thread(_sync)
 
@@ -158,6 +160,8 @@ def match_discovered_model(
     还没有调用端点，先不限媒体类型对应条目；两栖模型这样对应不上，再按 ``media_type`` 取，没给时按名字推断的
     媒体类型取。对应上条目的，在条目的媒体类型内选端点；对应不上的，按名字同时推断媒体类型与端点。
     """
+    if discovery_format == "tela":
+        return catalog.find_entry(model_id, media_type="video"), "tela"
     entry = catalog.find_entry(model_id) or catalog.find_entry(
         model_id, media_type=media_type or infer_media_type(model_id, discovery_format)
     )
@@ -196,7 +200,7 @@ def _build_result_list(
                 "is_enabled": True,
                 "max_output_tokens": (output_limits or {}).get(model_id) if media == "text" else None,
                 "matched_entry": matched_entry_summary(model_id, media) if entry is not None else None,
-                "recognized": entry is not None,
+                "recognized": discovery_format == "tela" or entry is not None,
                 "endpoint_by_media_type": {m: infer_endpoint(model_id, discovery_format, m) for m in MEDIA_TYPES},
             }
         )

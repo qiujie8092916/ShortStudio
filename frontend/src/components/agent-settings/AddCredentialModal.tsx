@@ -42,6 +42,7 @@ function initialOAuthChoice(initial?: Partial<CreateAgentConnectionRequest>): OA
 }
 
 interface Props {
+  fixedConnection?: boolean;
   open: boolean;
   mode?: "create" | "edit";
   initial?: Partial<CreateAgentConnectionRequest>;
@@ -50,6 +51,7 @@ interface Props {
 }
 
 export function AddCredentialModal({
+  fixedConnection = false,
   open,
   mode = "create",
   initial,
@@ -200,7 +202,7 @@ export function AddCredentialModal({
     }
   };
 
-  const handleStartOAuth = (loginMode: "browser" | "remote_callback") => {
+  const handleStartOAuth = (loginMode: "browser" | "remote_callback" | "device_code") => {
     setOauthLogin(null);
     setOauthCallbackInput("");
     return submitLoginAction(() => API.startAgentOAuthLogin({ ...oauthScope, mode: loginMode }));
@@ -330,11 +332,13 @@ export function AddCredentialModal({
       <DialogContent size="lg">
         <DialogHeader>
           <DialogTitle>{mode === "edit" ? t("edit_credential_title") : t("add_credential")}</DialogTitle>
-          <DialogDescription>{t("agent_provider_dialog_desc")}</DialogDescription>
+          <DialogDescription>
+            {fixedConnection ? t(isLocalAcp ? "agent_auth_mode_local_acp" : "agent_auth_mode_oauth") : t("agent_provider_dialog_desc")}
+          </DialogDescription>
         </DialogHeader>
         <DialogBody>
           <div className="flex flex-col gap-5">
-            {mode === "create" && (
+            {!fixedConnection && mode === "create" && (
               <div className="flex flex-col gap-1.5">
                 <span className="text-sm font-medium">{t("agent_auth_mode_label")}</span>
                 <ToggleGroup
@@ -362,7 +366,7 @@ export function AddCredentialModal({
             )}
 
             <div className="flex flex-col gap-4 rounded-lg border border-border bg-muted/30 p-4">
-              {!isLocalAcp && mode === "create" && (
+              {!fixedConnection && !isLocalAcp && mode === "create" && (
                 <div className="flex flex-col gap-1.5">
                   <span className="text-sm font-medium">{t("agent_subscription_engine_label")}</span>
                   <ToggleGroup
@@ -500,6 +504,12 @@ export function AddCredentialModal({
                         >
                           {t("agent_oauth_login_browser")}
                         </Button>
+                        {isCodexOAuth && (
+                          <Button type="button" size="xs" variant="outline" disabled={oauthBusy}
+                            onClick={() => void handleStartOAuth("device_code")}>
+                            {t("agent_oauth_login_device")}
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           size="xs"
@@ -539,7 +549,7 @@ export function AddCredentialModal({
                           </a>
                         </div>
                       )}
-                      <div className="flex items-center gap-2">
+                      {oauthLogin.mode !== "device_code" && <div className="flex items-center gap-2">
                         <Input
                           mono
                           value={oauthCallbackInput}
@@ -556,7 +566,7 @@ export function AddCredentialModal({
                         >
                           {t("agent_oauth_submit_callback")}
                         </Button>
-                      </div>
+                      </div>}
                     </div>
                   )}
                 </>

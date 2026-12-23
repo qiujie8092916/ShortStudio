@@ -222,7 +222,7 @@ async def _apply_snapshot(
 
     换图即原地覆盖同一路径：字段值不变，前端靠资产指纹 cache-bust。
     """
-    _, relative = _snapshot_target(project_path, shot_id)
+    _, relative = await asyncio.to_thread(_snapshot_target, project_path, shot_id)
 
     try:
         png_bytes = await asyncio.to_thread(normalize_storyboard_upload, content)
@@ -315,7 +315,7 @@ async def clear_end_frame(
     project_path = await run_sync_transaction(
         lambda: _locate_shot(project_name, script_file, shot_id, projects=projects)
     )
-    target, _ = _snapshot_target(project_path, shot_id)
+    target, _ = await asyncio.to_thread(_snapshot_target, project_path, shot_id)
     had_remote = await run_sync_transaction(
         lambda: _clear_snapshot_and_field(
             project_name,

@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     )
     from lib.asset_library.generation_inputs import ReferenceAssetChoice, ReferenceImageSource
     from lib.backends.audio_backends.base import AudioBackend
-    from lib.backends.image_backends.base import ImageBackend
+    from lib.backends.image_backends.base import ImageBackend, ImageGenerationRequest, ImageGenerationResult
     from lib.capabilities.kernel import CapabilitySnapshot
     from lib.config.resolver import ConfigResolver
     from lib.db.engine import AsyncSessionFactory
@@ -334,6 +334,33 @@ class MediaGenerator:
         self.versions = VersionManager(project_path)
 
         self.ledger = Ledger()
+
+    @staticmethod
+    async def generate_asset_image(
+        backend: ImageBackend,
+        request: ImageGenerationRequest,
+        *,
+        provider_id: str,
+        user_id: str,
+        ledger: Ledger,
+        billing_mode: str | None = None,
+    ) -> ImageGenerationResult:
+        """生成独立文生图素材。工作台在上传时归档，不创建分镜或角色版本。"""
+        if request.reference_images:
+            raise ValueError("独立文生图不支持参考图")
+        async with ledger.record(
+            project_name=request.project_name or "",
+            call_type="image",
+            provider=provider_id,
+            model=backend.model,
+            user_id=user_id,
+            prompt=request.prompt,
+            aspect_ratio=request.aspect_ratio,
+            billing_mode=billing_mode,
+        ) as call:
+            result = await backend.generate(request)
+            call.success(result)
+            return result
 
     @staticmethod
     def _prepare_video_output(

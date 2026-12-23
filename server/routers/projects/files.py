@@ -68,7 +68,7 @@ from lib.material.project_media import (
     remove_unversioned_media,
 )
 from lib.material.storage import normalize_media_extension
-from lib.material.work_files import ensure_work_file, hold_work_file
+from lib.material.work_files import ensure_work_file, register_work_files
 from lib.project.asset_rename import (
     bind_original_image_paths,
     owns_named_file,
@@ -411,8 +411,7 @@ async def serve_project_file(
 
         thumbnail_width = snap_thumbnail_width(request.query_params.get("w"))
         project_manager, project_dir, resolved_path, relative_parts = await asyncio.to_thread(_resolve)
-        holds.enter_context(hold_work_file(resolved_path))
-        holds.enter_context(hold_work_file(project_dir.joinpath(*relative_parts)))
+        await register_work_files(holds, [resolved_path, project_dir.joinpath(*relative_parts)])
         if is_public_media_path(relative_parts):
             await ensure_work_file(project_dir, "/".join(relative_parts), follow_replacement=True)
         file_path, stat_result, media_type = await asyncio.to_thread(
@@ -461,8 +460,7 @@ async def serve_global_asset(
         return path, stat_result, guess_media_type(path)
 
     data_root, resolved_path = await asyncio.to_thread(_resolve)
-    holds.enter_context(hold_work_file(resolved_path))
-    holds.enter_context(hold_work_file(data_root / GLOBAL_ASSETS_DIRNAME / asset_type / filename))
+    await register_work_files(holds, [resolved_path, data_root / GLOBAL_ASSETS_DIRNAME / asset_type / filename])
     await ensure_global_image(data_root, f"{GLOBAL_ASSETS_DIRNAME}/{asset_type}/{filename}")
     path, stat_result, media_type = await asyncio.to_thread(_sync, resolved_path)
 

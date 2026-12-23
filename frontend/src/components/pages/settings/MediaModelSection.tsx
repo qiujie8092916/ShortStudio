@@ -1,4 +1,4 @@
-import { Services } from "@/components/shorts/Services";
+import { StudioModelDefaults } from "@/components/shorts/StudioModelDefaults";
 import { FormHeading } from "@/components/shared/page-shell/FormSurface";
 import {ChannelPanel} from "@/components/shared/page-shell/FormSurface";
 
@@ -154,7 +154,7 @@ export function MediaModelSection() {
 
   const fetchConfig = useCallback(async () => {
     const [res, catalog, custom, autoBackends, changes] = await Promise.all([
-      API.getSystemConfig(),
+      API.getSystemConfig({studio:true}),
       getProviderModels().catch(fallbackOnNonAbort("media-model-section:provider-models", [] as ProviderInfo[])),
       getCustomProviderModels().catch(fallbackOnNonAbort("media-model-section:custom-provider-models", [] as CustomProviderInfo[])),
       API.getAutoBackends().catch(fallbackOnNonAbort("media-model-section:auto-backends", null)),
@@ -189,12 +189,16 @@ export function MediaModelSection() {
         patch.narration_voice = fields.narration_voice;
         patch.narration_speed = fields.narration_speed;
       }
-      const res = await API.updateSystemConfig(patch);
+      if (["default_text_backend", "default_image_backend", "text_backend_complex", "default_image_backend_t2i"].some(k => k in patch)) {
+        await API.updateSystemConfig(patch, true);
+      } else {
+        await API.updateSystemConfig(patch);
+      }
       useAppStore.getState().invalidateCapabilities();
-      await fetchConfig();
+      const updated = await fetchConfig();
       void reloadCandidates();
       void useConfigStatusStore.getState().refresh();
-      return fieldsFrom(res.settings);
+      return fieldsFrom(updated);
     },
     [fetchConfig, reloadCandidates],
   );
@@ -310,7 +314,7 @@ export function MediaModelSection() {
           ...bucketLabels.t2i,
           bucket: "t2i",
           value: currentImageT2I,
-          options: candidates?.image.buckets.t2i ?? [],
+          options: [...(candidates?.image.buckets.t2i ?? []), ...imageBackends.filter(v => v.startsWith("codex:"))],
           filtered: candidates?.image.filtered.t2i,
           effective: currentImage || undefined,
           auto: auto?.t2i,
@@ -389,8 +393,7 @@ export function MediaModelSection() {
         <p className="text-sm text-muted-foreground">{t("model_selection_desc")}</p>
       </header>
       <ConfigIssueNotice issues={issues} />
-      <Services compact />
-      <h3 className="text-sm font-semibold">其他供应商 · 通用模型</h3>
+      <StudioModelDefaults />
 
       <ChannelPanel channel="video" title={t("default_models_channel_video")}>
         {videoBackends.length > 0 ? (
@@ -486,7 +489,7 @@ export function MediaModelSection() {
       </ChannelPanel>
 
       <ChannelPanel channel="image" title={t("default_models_channel_image")}>
-        {imageBackends.length > 0 ? (
+        {imageBackends.length > 0 || currentImage || currentImageT2I ? (
           <LayeredModelFields
             defaultLabel={t("default_image_model")}
             defaultValue={currentImage}
@@ -508,7 +511,7 @@ export function MediaModelSection() {
       </ChannelPanel>
 
       <ChannelPanel channel="text" title={t("default_models_channel_text")} description={t("text_models_desc")}>
-        {textBackends.length > 0 ? (
+        {textBackends.length > 0 || textTierValue.default || textTierValue.complex ? (
           <TextTierFields
             value={textTierValue}
             onChange={(next) =>

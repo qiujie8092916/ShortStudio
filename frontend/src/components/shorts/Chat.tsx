@@ -489,7 +489,7 @@ export function Chat({
               tr(" · 仅文字及最近 5 轮") +
               (plan.motion || plan.voice || pictures(plan).length ? tr("，不发送图片、视频和音频") : "")
             ) : (
-              <StudioLink className="text-primary underline" href="/settings?section=capabilities">
+              <StudioLink className="text-primary underline" href="/settings?section=default-models">
                 {tr("连接文字助手")}
               </StudioLink>
             )}

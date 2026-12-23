@@ -403,7 +403,7 @@ async def _extract_provider(task: dict[str, Any]) -> str:
     raw_payload = task.get("payload")
     payload = raw_payload if isinstance(raw_payload, dict) else {}
     if task.get("task_type") == "reference_video" and payload.get("short_render"):
-        return "local-shorts"
+        return payload.get("short_provider") or "local-shorts"
     if task.get("task_type") == "reference_video" and isinstance(task.get("script_file"), str):
         payload = {**payload, "script_file": task["script_file"]}
     is_video = task.get("media_type") == "video" or task.get("task_type") in ("video", "reference_video")

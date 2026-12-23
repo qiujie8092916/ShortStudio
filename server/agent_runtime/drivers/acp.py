@@ -1478,7 +1478,7 @@ class AcpSessionHandle(SubprocessSessionHandleBase):
 @dataclass
 class _AcpOAuthLoginProcess:
     login_id: str
-    mode: Literal["browser", "remote_callback"]
+    mode: Literal["browser", "remote_callback", "device_code"]
     cli_path: str
     state_dir: str | None
     process: asyncio.subprocess.Process | None = None
@@ -1718,7 +1718,7 @@ class AcpEngineDriver:
     async def start_oauth_login(
         self,
         *,
-        mode: Literal["browser", "remote_callback"] = "browser",
+        mode: Literal["browser", "remote_callback", "device_code"] = "browser",
         cli_path: str | None = None,
         state_dir: str | None = None,
     ) -> OAuthLoginStart:

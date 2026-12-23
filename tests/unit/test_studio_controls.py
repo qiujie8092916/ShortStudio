@@ -13,8 +13,8 @@ from server.services import short_assets, shorts
 
 def test_render_errors_drop_gateway_pages_and_keep_validation_messages():
     for status in (400, 503):
-        assert "html" not in shorts._render_error(httpx.Response(status, text="<html>gateway</html>"))
-    assert shorts._render_error(httpx.Response(422, json={"error": {"message": "invalid size"}})) == "invalid size"
+        assert "html" not in shorts.tela._render_error(httpx.Response(status, text="<html>gateway</html>"))
+    assert shorts.tela._render_error(httpx.Response(422, json={"error": {"message": "invalid size"}})) == "invalid size"
 
 
 def test_profiles_are_explicit_and_old_default_is_kept():

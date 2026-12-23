@@ -47,7 +47,7 @@ function groupByVendor(providers: readonly ProviderInfo[]): Map<string, DynamicV
       channels: items.map((item) => ({
         providerId: item.id,
         tabLabel: item.plan_label || item.display_name,
-        credentialCount: item.credential_count,
+        credentialCount: item.credential_count + (item.subscription_count ?? 0),
       })),
     });
   }
@@ -96,7 +96,7 @@ export function buildPresetRailEntries(
       railItemId: presetRailId(provider.id),
       iconProviderId: provider.vendor_icon || provider.id,
       displayName: provider.display_name,
-      credentialCount: provider.credential_count,
+      credentialCount: provider.credential_count + (provider.subscription_count ?? 0),
       targetProviderId: provider.id,
     });
   }

@@ -54,6 +54,7 @@ const RECORDINGS: Recording[] = [
   { file: "comfyui-audio-aspect-infer", method: "POST", path: "/api/v1/custom-endpoints/comfyui/infer", json: COMFYUI_AUDIO_ASPECT },
   { file: "auth-status", method: "GET", path: "/api/v1/auth/status", anonymous: true },
   LOGIN,
+  { file: "studio-system-config", method: "GET", path: "/api/v1/system/config?studio=true" },
   { file: "system-config", method: "GET", path: "/api/v1/system/config" },
   { file: "providers", method: "GET", path: "/api/v1/providers" },
   { file: "custom-providers", method: "GET", path: "/api/v1/custom-providers" },
@@ -308,11 +309,8 @@ async function record(perturb: boolean): Promise<Map<string, string>> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     SHORT_VIDEO_ENGINES: JSON.stringify({
-      local: { label: "测试视频引擎", url: `http://127.0.0.1:${address.port}`, grid: { minimum: 8, step: 8 } },
+      local: { label: "测试视频引擎", model: "fixture-h3", url: `http://127.0.0.1:${address.port}`, grid: { minimum: 8, step: 8 } },
     }),
-    SHORT_TEXT_URL: "",
-    SHORT_TEXT_KEY: "",
-    SHORT_TEXT_LABEL: "",
     ARCREEL_DATA_DIR: dataDir,
     ARCREEL_SKIP_CATALOG_SYNC: "1",
     AUTH_ENABLED: "true",
@@ -385,9 +383,8 @@ async function record(perturb: boolean): Promise<Map<string, string>> {
         if (/^[a-f0-9]{64}$/.test(overview.draft_scope)) overview.draft_scope = "0".repeat(64);
       }
       if (recording.file === "short-services-status") {
-        const services = body as { free: number; scope: string };
+        const services = body as { free: number };
         if (Number.isFinite(services.free)) services.free = 64 * 1024 ** 3;
-        if (/^[a-f0-9]{64}$/.test(services.scope)) services.scope = "0".repeat(64);
       }
       const recorded: RecordedResponse = {
         method: recording.method,

@@ -137,6 +137,22 @@ export const providersApi = {
     });
   },
 
+  async listOpenAISubscriptions(signal?: AbortSignal): Promise<{id:number;name:string}[]> {
+    return apiTransport.request("/providers/openai/subscriptions", {signal});
+  },
+
+  async subscriptionModels(
+    id: number,
+    action?: "refresh" | {model_id:string; enabled:boolean},
+    signal?: AbortSignal,
+  ): Promise<ProviderModelsResponse> {
+    return apiTransport.request(`/providers/openai/subscriptions/${id}/models`, {
+      method: action ? "POST" : "GET",
+      body: action && action !== "refresh" ? JSON.stringify(action) : undefined,
+      signal,
+    });
+  },
+
   async listProviderModels(
     id: string,
     options: { signal?: AbortSignal } = {}

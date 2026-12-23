@@ -305,7 +305,7 @@ async def execute_reference_video_task(
     if payload.get("short_render"):
         from server.services.shorts import execute_short
 
-        ensure_dispatch_provider(claimed_provider_id, "local-shorts")
+        ensure_dispatch_provider(claimed_provider_id, payload.get("short_provider") or "local-shorts")
         return await execute_short(project_name, resource_id, payload, task_id=task_id, user_id=user_id)
 
     payload_script_file = payload.get("script_file")
