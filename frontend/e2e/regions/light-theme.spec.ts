@@ -1,4 +1,5 @@
 import { defineRegionScenarios } from "../support/scenarios.ts";
+import { expect } from "../support/test.ts";
 
 defineRegionScenarios("浅色主题", [
   {
@@ -33,6 +34,8 @@ defineRegionScenarios("浅色主题", [
       await page.getByRole("menuitem", { name: "导出工程" }).click();
       await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();
       await page.getByRole("dialog", { name: "选择导出范围" }).waitFor();
+      // The closing confirmation still occupies the portal during its exit animation.
+      await expect(page.locator('[data-slot="dialog-content"]')).toHaveCount(1);
     },
   },
 ], { spec: "light-theme.spec.ts" });

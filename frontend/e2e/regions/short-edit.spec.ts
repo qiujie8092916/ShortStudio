@@ -28,6 +28,10 @@ const take = {
 const takes: ApiOverrides = {
   [`GET ${api}/versions`]: { status: 200, body: [take] },
   [`POST ${api}/playback?path=${video}`]: playback,
+  [`POST ${api}/playback?path=${video}&quality=poster`]: {
+    status: 200,
+    body: { url: "/favicon-32x32.png" },
+  },
 };
 const ready = async (page: Page) => {
   await expect(page.getByRole("heading", { name: "还没有剪辑时间线" })).toBeVisible();
