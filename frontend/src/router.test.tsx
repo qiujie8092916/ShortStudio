@@ -348,19 +348,19 @@ describe("AppRoutes", () => {
   it("ConfigStatusLoader 挂载后拉取配置状态,未初始化时按退避重试", async () => {
     vi.useFakeTimers();
     useConfigStatusStore.setState(useConfigStatusStore.getInitialState(), true);
-    vi.spyOn(API, "getProviders").mockRejectedValue(new Error("backend not ready"));
-    vi.spyOn(API, "listCustomProviders").mockRejectedValue(new Error("backend not ready"));
+    vi.spyOn(API, "getAutoBackends").mockRejectedValue(new Error("backend not ready"));
     vi.spyOn(API, "getSystemConfig").mockRejectedValue(new Error("backend not ready"));
 
     renderAt("/app/projects");
 
     await vi.advanceTimersByTimeAsync(0);
-    expect(API.getProviders).toHaveBeenCalledTimes(1);
+    expect(API.getSystemConfig).toHaveBeenCalledTimes(1);
+    expect(API.getSystemConfig).toHaveBeenCalledWith({ studio: true });
 
     await vi.advanceTimersByTimeAsync(800);
-    expect(API.getProviders).toHaveBeenCalledTimes(2);
+    expect(API.getSystemConfig).toHaveBeenCalledTimes(2);
 
     await vi.advanceTimersByTimeAsync(1600);
-    expect(API.getProviders).toHaveBeenCalledTimes(3);
+    expect(API.getSystemConfig).toHaveBeenCalledTimes(3);
   });
 });

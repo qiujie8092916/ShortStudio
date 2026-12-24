@@ -7,7 +7,7 @@
       "episode": 1,
       "unit": "E1U1",
       "prompt": "海边日落",
-      "engine": "local",
+      "engine": "",
       "size": "720x1280",
       "frames": 120,
       "fps": 24,

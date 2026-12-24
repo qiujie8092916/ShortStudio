@@ -8,7 +8,7 @@ from server.services import preview_cache as cache
 
 @pytest.mark.parametrize("quality", ["poster", "540", "720"])
 def test_preview_is_separate_and_reusable(tmp_path, monkeypatch, quality):
-    monkeypatch.setattr(cache, "_CACHE", tmp_path / "cache")
+    monkeypatch.setattr(cache, "cache_directory", lambda: tmp_path / "cache")
     file = tmp_path / "source.mp4"
     subprocess.run(
         [
@@ -34,7 +34,7 @@ def test_preview_is_separate_and_reusable(tmp_path, monkeypatch, quality):
     out = cache.target(file, quality)
     cache._JOBS[out].result(timeout=30)
     assert cache.prepare(file, quality) == "ready"
-    assert out.parent == cache._CACHE
+    assert out.parent == tmp_path / "cache"
     assert out.stat().st_size > 0
     assert file.read_bytes() == original
     assert file.stat().st_mtime_ns == stamp
@@ -56,8 +56,8 @@ def test_private_range_and_revalidation(tmp_path, monkeypatch):
     monkeypatch.setattr(shorts, "get_token_secret", lambda: "offline-test-only-" * 3)
     monkeypatch.setattr(shorts.svc, "root", lambda _: tmp_path)
     monkeypatch.setattr(shorts.svc, "media", lambda root, name: root / name)
-    monkeypatch.setattr(cache, "_CACHE", tmp_path / "cache")
-    cache._CACHE.mkdir()
+    monkeypatch.setattr(cache, "cache_directory", lambda: tmp_path / "cache")
+    cache.cache_directory().mkdir()
     source = tmp_path / "input.mp4"
     source.write_bytes(b"original")
     cache.target(source, "540").write_bytes(b"preview")

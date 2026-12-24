@@ -3,6 +3,16 @@
   "path": "/api/v1/asset-library/bindings",
   "status": 200,
   "body": {
-    "credentials": []
+    "credentials": [
+      {
+        "credential_type": "custom",
+        "credential_id": 1,
+        "provider": "custom-1",
+        "name": "测试视频引擎",
+        "api_key_masked": null,
+        "endpoint": "http://127.0.0.1:18080",
+        "binding": null
+      }
+    ]
   }
 }

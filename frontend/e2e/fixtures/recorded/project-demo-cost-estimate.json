@@ -10,8 +10,8 @@
         "model": "unknown"
       },
       "video": {
-        "provider": "unknown",
-        "model": "unknown"
+        "provider": "custom-1",
+        "model": "fixture-h3"
       },
       "audio": {
         "provider": "unknown",
@@ -33,28 +33,31 @@
               "unit_id": "E1U1",
               "declared_capability": "i2v",
               "hydrated_capability": "i2v",
-              "provider_id": null,
-              "model_id": null,
+              "provider_id": "custom-1",
+              "model_id": "fixture-h3",
               "planned_duration": 5,
               "duration_input": 5,
-              "request_duration": null,
+              "request_duration": 8,
               "problems": [
                 {
-                  "code": "reference_capability_unavailable",
+                  "code": "reference_duration_confirmation_required",
                   "blocking": true,
                   "unit_id": "E1U1",
                   "locations": [
                     {
                       "path": [
-                        "text"
+                        "duration_seconds"
                       ],
                       "line": null
                     }
                   ],
                   "params": {
-                    "capability": "i2v"
+                    "script_duration": 5,
+                    "duration_input": 5,
+                    "request_duration": 8,
+                    "adjustment": "up"
                   },
-                  "action": "configure_video_model"
+                  "action": "confirm_duration"
                 }
               ],
               "capability": "i2v"
@@ -96,7 +99,15 @@
       }
     },
     "unpriced": {
-      "estimate": [],
+      "estimate": [
+        {
+          "call_type": "video",
+          "provider": "custom-1",
+          "provider_name": "测试视频引擎",
+          "model": "fixture-h3",
+          "count": 1
+        }
+      ],
       "actual": []
     },
     "missing_local_calls": false

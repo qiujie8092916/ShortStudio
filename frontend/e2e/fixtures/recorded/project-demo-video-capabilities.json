@@ -1,8 +1,59 @@
 {
   "method": "GET",
   "path": "/api/v1/projects/demo/video-capabilities",
-  "status": 422,
+  "status": 200,
   "body": {
-    "detail": "无法解析项目 'demo' 的视频模型能力，请检查供应商配置"
+    "provider_id": "custom-1",
+    "model": "fixture-h3",
+    "supported_durations": [
+      4,
+      8
+    ],
+    "max_duration": 8,
+    "max_reference_images": 6,
+    "text_to_video": true,
+    "first_frame": true,
+    "last_frame": false,
+    "generate_audio": true,
+    "requested_generate_audio": true,
+    "max_reference_audio_count": 0,
+    "reference_audio_per_image": false,
+    "source": "custom",
+    "duration_endpoint_fixed": false,
+    "duration_endpoint_fixed_reason": null,
+    "default_duration": null,
+    "episode_target_duration": null,
+    "content_mode": "ad",
+    "generation_mode": "reference_video",
+    "voice_consistency": "soft",
+    "duration_constraints": {
+      "resolution": null,
+      "uses_reference_images": true,
+      "allowed": [
+        4,
+        8
+      ],
+      "excluded": {},
+      "planning": [
+        4,
+        8
+      ]
+    },
+    "end_frame_unit_durations": {
+      "without_end_frame": [
+        4,
+        8
+      ],
+      "with_end_frame": [],
+      "excluded": {},
+      "problem": {
+        "code": "video_last_frame_unsupported",
+        "params": {
+          "provider": "custom-1",
+          "model": "fixture-h3"
+        },
+        "action": "fix_input"
+      }
+    }
   }
 }

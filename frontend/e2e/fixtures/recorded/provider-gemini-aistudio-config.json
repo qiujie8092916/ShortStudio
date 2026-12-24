@@ -76,6 +76,8 @@
       }
     ],
     "supports_base_url": true,
+    "subscription_engine": "acp",
+    "subscription_count": 0,
     "secret_fields": [
       {
         "key": "api_key",

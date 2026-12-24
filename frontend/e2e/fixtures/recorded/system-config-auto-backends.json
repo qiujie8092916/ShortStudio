@@ -5,8 +5,8 @@
   "body": {
     "t2i": null,
     "i2i": null,
-    "i2v": null,
-    "r2v": null,
+    "i2v": "custom-1/fixture-h3",
+    "r2v": "custom-1/fixture-h3",
     "text": null,
     "audio": null
   }

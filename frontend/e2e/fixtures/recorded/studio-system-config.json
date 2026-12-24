@@ -26,12 +26,18 @@
       "market_github_proxy_prefix": ""
     },
     "options": {
-      "video_backends": [],
+      "video_backends": [
+        "custom-1/fixture-h3"
+      ],
       "image_backends": [],
       "text_backends": [],
       "audio_backends": [],
-      "provider_names": {},
-      "model_names": {}
+      "provider_names": {
+        "custom-1": "测试视频引擎"
+      },
+      "model_names": {
+        "custom-1/fixture-h3": "fixture-h3"
+      }
     }
   }
 }

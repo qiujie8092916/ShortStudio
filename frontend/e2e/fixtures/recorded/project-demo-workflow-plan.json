@@ -310,25 +310,37 @@
         "state": "blocked",
         "required": true,
         "action": {
-          "type": "configure_provider",
+          "type": "confirm_request_duration",
           "args": {
             "admission": {
-              "decision": "blocked",
+              "decision": "confirmation_required",
               "operation": "generate_videos",
               "selection": "missing_only",
               "units": [
                 {
                   "unit_id": "E1U1",
                   "admitted": false,
-                  "request_duration_seconds": null,
-                  "request_cost": null,
+                  "request_duration_seconds": 8,
+                  "request_cost": {
+                    "amount": null,
+                    "currency": null,
+                    "provider_id": "custom-1",
+                    "model_id": "fixture-h3",
+                    "request_duration_seconds": 8,
+                    "unpriced_reason": "no_entry",
+                    "billing_mode": "metered",
+                    "api_equivalent_amount": null
+                  },
                   "problems": [
                     {
-                      "code": "reference_capability_unavailable",
-                      "detail": "reference_capability_unavailable",
-                      "action": "configure_provider",
+                      "code": "reference_duration_confirmation_required",
+                      "detail": "reference_duration_confirmation_required",
+                      "action": "confirm_request_duration",
                       "params": {
-                        "capability": "i2v"
+                        "script_duration": 5,
+                        "duration_input": 5,
+                        "request_duration": 8,
+                        "adjustment": "up"
                       }
                     }
                   ],
@@ -339,42 +351,71 @@
                     "unit_id": "E1U1",
                     "declared_capability": "i2v",
                     "hydrated_capability": "i2v",
-                    "provider_id": null,
-                    "model_id": null,
+                    "provider_id": "custom-1",
+                    "model_id": "fixture-h3",
                     "planned_duration": 5,
                     "duration_input": 5,
-                    "request_duration": null,
+                    "request_duration": 8,
                     "problems": [
                       {
-                        "code": "reference_capability_unavailable",
+                        "code": "reference_duration_confirmation_required",
                         "blocking": true,
                         "unit_id": "E1U1",
                         "locations": [
                           {
                             "path": [
-                              "text"
+                              "duration_seconds"
                             ],
                             "line": null
                           }
                         ],
                         "params": {
-                          "capability": "i2v"
+                          "script_duration": 5,
+                          "duration_input": 5,
+                          "request_duration": 8,
+                          "adjustment": "up"
                         },
-                        "action": "configure_video_model"
+                        "action": "confirm_duration"
                       }
-                    ]
+                    ],
+                    "request_cost": {
+                      "amount": null,
+                      "currency": null,
+                      "provider_id": "custom-1",
+                      "model_id": "fixture-h3",
+                      "request_duration_seconds": 8,
+                      "unpriced_reason": "no_entry",
+                      "billing_mode": "metered",
+                      "api_equivalent_amount": null
+                    }
                   },
                   "withheld": false
                 }
               ],
-              "confirmation": null
+              "confirmation": {
+                "tiers": [
+                  {
+                    "request_duration_seconds": 8,
+                    "unit_count": 1,
+                    "unit_ids": [
+                      "E1U1"
+                    ],
+                    "cost_amount": null,
+                    "cost_currency": null,
+                    "unpriced_count": 1,
+                    "subscription_count": 0,
+                    "api_equivalent_amount": null,
+                    "api_equivalent_currency": null
+                  }
+                ]
+              }
             }
           },
           "requested_ids": [
             "E1U1"
           ],
-          "requires_confirmation": false,
-          "reason": "reference_capability_unavailable"
+          "requires_confirmation": true,
+          "reason": "reference_duration_confirmation_required"
         },
         "requested_ids": [
           "E1U1"
@@ -389,22 +430,34 @@
         "problems": [],
         "tasks": [],
         "admission": {
-          "decision": "blocked",
+          "decision": "confirmation_required",
           "operation": "generate_videos",
           "selection": "missing_only",
           "units": [
             {
               "unit_id": "E1U1",
               "admitted": false,
-              "request_duration_seconds": null,
-              "request_cost": null,
+              "request_duration_seconds": 8,
+              "request_cost": {
+                "amount": null,
+                "currency": null,
+                "provider_id": "custom-1",
+                "model_id": "fixture-h3",
+                "request_duration_seconds": 8,
+                "unpriced_reason": "no_entry",
+                "billing_mode": "metered",
+                "api_equivalent_amount": null
+              },
               "problems": [
                 {
-                  "code": "reference_capability_unavailable",
-                  "detail": "reference_capability_unavailable",
-                  "action": "configure_provider",
+                  "code": "reference_duration_confirmation_required",
+                  "detail": "reference_duration_confirmation_required",
+                  "action": "confirm_request_duration",
                   "params": {
-                    "capability": "i2v"
+                    "script_duration": 5,
+                    "duration_input": 5,
+                    "request_duration": 8,
+                    "adjustment": "up"
                   }
                 }
               ],
@@ -415,35 +468,64 @@
                 "unit_id": "E1U1",
                 "declared_capability": "i2v",
                 "hydrated_capability": "i2v",
-                "provider_id": null,
-                "model_id": null,
+                "provider_id": "custom-1",
+                "model_id": "fixture-h3",
                 "planned_duration": 5,
                 "duration_input": 5,
-                "request_duration": null,
+                "request_duration": 8,
                 "problems": [
                   {
-                    "code": "reference_capability_unavailable",
+                    "code": "reference_duration_confirmation_required",
                     "blocking": true,
                     "unit_id": "E1U1",
                     "locations": [
                       {
                         "path": [
-                          "text"
+                          "duration_seconds"
                         ],
                         "line": null
                       }
                     ],
                     "params": {
-                      "capability": "i2v"
+                      "script_duration": 5,
+                      "duration_input": 5,
+                      "request_duration": 8,
+                      "adjustment": "up"
                     },
-                    "action": "configure_video_model"
+                    "action": "confirm_duration"
                   }
-                ]
+                ],
+                "request_cost": {
+                  "amount": null,
+                  "currency": null,
+                  "provider_id": "custom-1",
+                  "model_id": "fixture-h3",
+                  "request_duration_seconds": 8,
+                  "unpriced_reason": "no_entry",
+                  "billing_mode": "metered",
+                  "api_equivalent_amount": null
+                }
               },
               "withheld": false
             }
           ],
-          "confirmation": null
+          "confirmation": {
+            "tiers": [
+              {
+                "request_duration_seconds": 8,
+                "unit_count": 1,
+                "unit_ids": [
+                  "E1U1"
+                ],
+                "cost_amount": null,
+                "cost_currency": null,
+                "unpriced_count": 1,
+                "subscription_count": 0,
+                "api_equivalent_amount": null,
+                "api_equivalent_currency": null
+              }
+            ]
+          }
         },
         "contracts": {
           "script_edit": null,
@@ -471,25 +553,37 @@
     "blockers": [],
     "problems": [],
     "next_action": {
-      "type": "configure_provider",
+      "type": "confirm_request_duration",
       "args": {
         "admission": {
-          "decision": "blocked",
+          "decision": "confirmation_required",
           "operation": "generate_videos",
           "selection": "missing_only",
           "units": [
             {
               "unit_id": "E1U1",
               "admitted": false,
-              "request_duration_seconds": null,
-              "request_cost": null,
+              "request_duration_seconds": 8,
+              "request_cost": {
+                "amount": null,
+                "currency": null,
+                "provider_id": "custom-1",
+                "model_id": "fixture-h3",
+                "request_duration_seconds": 8,
+                "unpriced_reason": "no_entry",
+                "billing_mode": "metered",
+                "api_equivalent_amount": null
+              },
               "problems": [
                 {
-                  "code": "reference_capability_unavailable",
-                  "detail": "reference_capability_unavailable",
-                  "action": "configure_provider",
+                  "code": "reference_duration_confirmation_required",
+                  "detail": "reference_duration_confirmation_required",
+                  "action": "confirm_request_duration",
                   "params": {
-                    "capability": "i2v"
+                    "script_duration": 5,
+                    "duration_input": 5,
+                    "request_duration": 8,
+                    "adjustment": "up"
                   }
                 }
               ],
@@ -500,42 +594,71 @@
                 "unit_id": "E1U1",
                 "declared_capability": "i2v",
                 "hydrated_capability": "i2v",
-                "provider_id": null,
-                "model_id": null,
+                "provider_id": "custom-1",
+                "model_id": "fixture-h3",
                 "planned_duration": 5,
                 "duration_input": 5,
-                "request_duration": null,
+                "request_duration": 8,
                 "problems": [
                   {
-                    "code": "reference_capability_unavailable",
+                    "code": "reference_duration_confirmation_required",
                     "blocking": true,
                     "unit_id": "E1U1",
                     "locations": [
                       {
                         "path": [
-                          "text"
+                          "duration_seconds"
                         ],
                         "line": null
                       }
                     ],
                     "params": {
-                      "capability": "i2v"
+                      "script_duration": 5,
+                      "duration_input": 5,
+                      "request_duration": 8,
+                      "adjustment": "up"
                     },
-                    "action": "configure_video_model"
+                    "action": "confirm_duration"
                   }
-                ]
+                ],
+                "request_cost": {
+                  "amount": null,
+                  "currency": null,
+                  "provider_id": "custom-1",
+                  "model_id": "fixture-h3",
+                  "request_duration_seconds": 8,
+                  "unpriced_reason": "no_entry",
+                  "billing_mode": "metered",
+                  "api_equivalent_amount": null
+                }
               },
               "withheld": false
             }
           ],
-          "confirmation": null
+          "confirmation": {
+            "tiers": [
+              {
+                "request_duration_seconds": 8,
+                "unit_count": 1,
+                "unit_ids": [
+                  "E1U1"
+                ],
+                "cost_amount": null,
+                "cost_currency": null,
+                "unpriced_count": 1,
+                "subscription_count": 0,
+                "api_equivalent_amount": null,
+                "api_equivalent_currency": null
+              }
+            ]
+          }
         }
       },
       "requested_ids": [
         "E1U1"
       ],
-      "requires_confirmation": false,
-      "reason": "reference_capability_unavailable"
+      "requires_confirmation": true,
+      "reason": "reference_duration_confirmation_required"
     },
     "next_alternatives": []
   }

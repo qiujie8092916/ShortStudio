@@ -175,7 +175,7 @@ const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{
 const SIZE_KEYS = new Set(["size", "total_size"]);
 const FIXED_SIZE = 4096;
 
-function createNormalizer(dataDir: string): (value: unknown) => unknown {
+function createNormalizer(dataDir: string, engineUrl: string): (value: unknown) => unknown {
   const versionAliases = new Map<string, string>();
   const uuidAliases = new Map<string, string>();
   const fixedUuid = (value: string): string => {
@@ -188,6 +188,7 @@ function createNormalizer(dataDir: string): (value: unknown) => unknown {
   };
   const normalize = (value: unknown, parentKey?: string): unknown => {
     if (typeof value === "string") {
+      if (value === engineUrl) return "http://127.0.0.1:18080";
       if (ISO_TIMESTAMP.test(value)) return FIXED_NOW;
       if ((parentKey === "task_id" || parentKey === "batch_id" || parentKey === "new_id") && /^[0-9a-f]{32}$/.test(value)) return fixedUuid(value).replaceAll("-", "");
       if (UUID.test(value)) return fixedUuid(value);
@@ -370,7 +371,7 @@ async function record(perturb: boolean): Promise<Map<string, string>> {
     await request(baseUrl, token, { method: "DELETE", path: "/api/v1/projects/deleted-demo" });
     for (const asset of LIBRARY_ASSETS) await postForm(baseUrl, token, "/api/v1/assets", asset);
 
-    const normalize = createNormalizer(dataDir);
+    const normalize = createNormalizer(dataDir, `http://127.0.0.1:${address.port}`);
     const files = new Map<string, string>();
     async function recordResponse(recording: Recording) {
       const { status, body } = await request(baseUrl, token, recording);

@@ -4,6 +4,10 @@
   "status": 200,
   "body": {
     "defaults": {
+      "text_source": "configured",
+      "complex_source": "configured",
+      "t2i_source": "configured",
+      "image_source": "configured",
       "video": "",
       "text": true,
       "image": true
@@ -12,6 +16,7 @@
       {
         "ready": true,
         "adapter": "tela",
+        "host": "127.0.0.1",
         "key": "local",
         "name": "测试视频引擎",
         "fps": 24,

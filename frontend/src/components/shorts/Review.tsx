@@ -25,7 +25,7 @@ import { MediaFacts } from "./PrepareMedia";
 import { useLoad } from "./studio";
 import { tr } from "@/i18n/studioText";
 import { useNowTick } from "@/hooks/useNowTick";
-import { useState, useRef, useEffect, useLayoutEffect } from "react";
+import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect } from "react";
 import {
   Film,
   Play,
@@ -563,10 +563,11 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
       options.lower(true);
     }
   }
+  const resumeAfterDowngrade = useEffectEvent(() => void start());
   useEffect(() => {
     if (!ready || !autoResume.current) return;
     autoResume.current = false;
-    void start();
+    resumeAfterDowngrade();
   }, [ready]);
   function resume() {
     if (!waiting.current || !videos().every(v => v.readyState >= 3 || v.ended)) return;

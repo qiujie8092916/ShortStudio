@@ -15,18 +15,28 @@
       }
     },
     "video": {
-      "default": [],
+      "default": [
+        "custom-1/fixture-h3"
+      ],
       "buckets": {
-        "i2v": [],
-        "r2v": []
+        "i2v": [
+          "custom-1/fixture-h3"
+        ],
+        "r2v": [
+          "custom-1/fixture-h3"
+        ]
       },
       "filtered": {
         "i2v": [],
         "r2v": []
       }
     },
-    "provider_names": {},
-    "model_names": {},
+    "provider_names": {
+      "custom-1": "测试视频引擎"
+    },
+    "model_names": {
+      "custom-1/fixture-h3": "fixture-h3"
+    },
     "lifecycle": {
       "gemini-aistudio/veo-3.1-generate-preview": {
         "status": "discontinued",

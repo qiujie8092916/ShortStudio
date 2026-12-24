@@ -11,16 +11,17 @@
         "note": null,
         "generated_assets": {},
         "episode": 1,
-        "edit_revision": "30449541ef131fc8399afcbe42b4b1865aff27b537ec6f59ccc1f5500f407de1"
+        "edit_revision": "ba4ffa56be3c520815a87583643f7778a967d164c41863185cec098f09c516bb"
       }
     ],
+    "project_image_model": false,
     "drafts": {
       "E1U1": {
         "plan": {
           "episode": 1,
           "unit": "E1U1",
           "prompt": "海边日落",
-          "engine": "local",
+          "engine": "",
           "size": "720x1280",
           "frames": 120,
           "fps": 24,

@@ -4,7 +4,8 @@
   "status": 200,
   "body": {
     "preferred_engine": "",
-    "images_enabled": false,
+    "images_enabled": true,
+    "image_configured": true,
     "projects": [
       {
         "name": "demo",

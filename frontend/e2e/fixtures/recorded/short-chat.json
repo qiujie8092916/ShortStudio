@@ -3,7 +3,7 @@
   "path": "/api/v1/shorts/demo/text-chat",
   "status": 200,
   "body": {
-    "provider": "",
+    "provider": "默认文本模型",
     "threads": [],
     "new_id": "00000000000040008000000000000004"
   }

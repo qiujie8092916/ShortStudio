@@ -4,6 +4,7 @@
   "status": 200,
   "body": {
     "ready": true,
-    "adapter": "tela"
+    "adapter": "tela",
+    "host": "127.0.0.1"
   }
 }

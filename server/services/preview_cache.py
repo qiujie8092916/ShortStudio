@@ -14,7 +14,10 @@ from lib.infra.ffmpeg import ffmpeg_executable, local_file_input
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio-preview")
 _LOCK = threading.Lock()
 _JOBS: dict[Path, Future] = {}
-_CACHE = Path(tempfile.gettempdir()) / "shortstudio-preview-v1"
+
+
+def cache_directory() -> Path:
+    return Path(tempfile.gettempdir()) / "shortstudio-preview-v1"
 
 
 def key(file: Path, quality: str) -> str:
@@ -25,22 +28,23 @@ def key(file: Path, quality: str) -> str:
 def target(file: Path, quality: str) -> Path:
     if quality == "original":
         return file
-    return _CACHE / (key(file, quality) + (".jpg" if quality == "poster" else ".mp4"))
+    return cache_directory() / (key(file, quality) + (".jpg" if quality == "poster" else ".mp4"))
 
 
 def _prune():
     # Keep recently granted files available for the lifetime of their playback cookie.
-    entries = sorted((p.stat().st_mtime, p.stat().st_size, p) for p in _CACHE.iterdir() if p.is_file())
+    entries = sorted((p.stat().st_mtime, p.stat().st_size, p) for p in cache_directory().iterdir() if p.is_file())
     total = sum(size for _, size, _ in entries)
     for modified, size, path in entries:
         if total <= 2048 * 1024**2 or modified > time.time() - 1900:
             break
+        # hard-delete: derived -- Only evict regenerable previews outside project storage.
         path.unlink(missing_ok=True)
         total -= size
 
 
 def _encode(file: Path, quality: str, output: Path):
-    _CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cache_directory().mkdir(mode=0o700, parents=True, exist_ok=True)
     temp = output.with_stem(uuid.uuid4().hex)
     width = {"poster": 160, "540": 540, "720": 720}[quality]
     height = width * 16 // 9
@@ -101,6 +105,7 @@ def _encode(file: Path, quality: str, output: Path):
         with _LOCK:
             _prune()
     finally:
+        # hard-delete: temp -- Discard the encoder's unpublished temporary output.
         temp.unlink(missing_ok=True)
 
 
