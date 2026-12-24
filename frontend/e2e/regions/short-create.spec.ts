@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { recorded } from "../support/recorded.ts";
 import { defineRegionScenarios, defineViewportContracts } from "../support/scenarios.ts";
 import { expect } from "../support/test.ts";
 
@@ -41,6 +42,12 @@ defineRegionScenarios("作品创作", [
   },
   {
     name: "切换 AI 会话后保留未保存的长描述", path, ready, viewports: "both", a11y: true,
+    api: {
+      "GET /api/v1/shorts/demo/text-chat": {
+        status: 200,
+        body: { ...recorded<Record<string, unknown>>("short-chat.json"), provider: "" },
+      },
+    },
     act: async (page) => {
       await write(page);
       await page.getByRole("tab", { name: "AI 会话" }).click();

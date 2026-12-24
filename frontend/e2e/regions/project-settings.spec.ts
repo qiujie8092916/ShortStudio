@@ -52,7 +52,9 @@ function staleImageQualityOverrides(): ApiOverrides {
         ),
       },
     },
-    "GET /api/v1/projects/demo/video-capabilities?resolution=&uses_reference_images=false":
+    "GET /api/v1/projects/demo/video-capabilities?resolution=&uses_reference_images=true&video_backend=custom-1%2Ffixture-h3":
+      RECORDED.get("GET /api/v1/projects/demo/video-capabilities")!,
+    "GET /api/v1/projects/demo/video-capabilities?resolution=&uses_reference_images=false&video_backend=custom-1%2Ffixture-h3":
       RECORDED.get("GET /api/v1/projects/demo/video-capabilities")!,
     ...projectWith({
       default_image_backend: QUALITY_MODEL,

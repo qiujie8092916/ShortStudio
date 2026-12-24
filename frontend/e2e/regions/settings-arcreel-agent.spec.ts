@@ -31,7 +31,7 @@ const MANY_AGENT_CONNECTIONS: ApiOverrides = {
 };
 
 async function sectionReady(page: Page) {
-  await page.getByRole("heading", { name: "智能体接入" }).waitFor();
+  await expect(page.getByRole("region", { name: "本地 ACP 命令" })).toBeVisible();
 }
 
 defineRegionScenarios("全局设置 · ShortStudio Agent", [
@@ -42,7 +42,8 @@ defineRegionScenarios("全局设置 · ShortStudio Agent", [
     ready: async (page) => {
       await sectionReady(page);
       await expect(page.getByRole("note", { name: "ShortStudio Agent 尚未配置" })).toBeVisible();
-      await page.getByText(/还没有智能体接入/).waitFor();
+      await expect(page.getByRole("note", { name: "ShortStudio Agent 尚未配置" })).toContainText("还没有生效的智能体接入");
+      await expect(page.getByRole("region", { name: "本地 ACP 命令" }).getByRole("listitem")).toHaveCount(0);
     },
   },
   {
@@ -66,7 +67,7 @@ defineRegionScenarios("全局设置 · ShortStudio Agent", [
     },
   },
   {
-    name: "添加智能体接入对话框切换到本地 ACP 后，内容可滚动到底，底部按钮始终可见",
+    name: "添加智能体接入直接打开本地 ACP，内容可滚动到底，底部按钮始终可见",
     viewports: "both",
     a11y: true,
     path: PATH,
@@ -80,10 +81,10 @@ defineRegionScenarios("全局设置 · ShortStudio Agent", [
     act: async (page) => {
       await page.getByRole("button", { name: "添加接入" }).click();
       const dialog = page.getByRole("dialog", { name: "添加接入" });
-      await dialog.getByTestId("auth-mode-local-acp").click();
+      await expect(dialog.getByTestId("auth-mode-oauth")).toHaveCount(0);
       await expect(dialog.getByTestId("acp-command-input")).toBeVisible();
       const last = dialog.getByLabel("默认模型");
-      await last.scrollIntoViewIfNeeded();
+      await last.evaluate((input) => input.scrollIntoView({ block: "center" }));
       await expect(last).toBeInViewport({ ratio: 1 });
       await expect(dialog.getByRole("button", { name: "取消" })).toBeInViewport({ ratio: 1 });
       await expect(dialog.getByRole("button", { name: "添加", exact: true })).toBeInViewport({ ratio: 1 });

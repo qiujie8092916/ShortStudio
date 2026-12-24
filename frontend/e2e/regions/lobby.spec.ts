@@ -29,7 +29,7 @@ defineRegionScenarios("作品首页", [
     name: "空状态提供新作品与导入工程入口", path, api: { "GET /api/v1/shorts": { status: 200, body: { ...overview, projects: [] } } },
     ready: async page => {
       await expect(page.getByText(/开始第一条视频/)).toBeVisible();
-      for (const name of ["新作品", "导入工程", "打开示例", "导入视频", "AI 能力"]) await expect(page.getByRole("button", { name, exact: true })).toBeEnabled();
+      for (const name of ["新作品", "导入工程", "打开示例", "导入视频", "默认模型"]) await expect(page.getByRole("button", { name, exact: true })).toBeEnabled();
     },
   },
   {
