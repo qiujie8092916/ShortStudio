@@ -53,6 +53,7 @@ import {
   type Version,
 } from "./model";
 import { useReviewTrack } from "./useReviewTrack";
+import { PreviewOptions, usePreviewOptions } from "./PreviewOptions";
 import { media, post, type Studio } from "./studio";
 
 export function Review({
@@ -478,18 +479,29 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState("1"),
     [sound, setSound] = useState(comparison ? "ref" : "take");
-  const reference = useReviewTrack(s.project, comparison);
-  const clip = useReviewTrack(s.project, path);
+  const options = usePreviewOptions();
+  const showRef = !!comparison && (view !== "take" || sound === "ref");
+  const showTake = view !== "ref" || sound === "take";
+  const reference = useReviewTrack(s.project, showRef ? comparison : undefined, options.quality, options.full);
+  const clip = useReviewTrack(s.project, showTake ? path : undefined, options.quality, options.full);
+  const waiting = useRef(false);
+  const [buffering, setBuffering] = useState(false);
+  const stalls = useRef(0);
+  const autoResume = useRef(false);
+  const resumeAt = useRef(0);
   const operation = useRef(0);
   const [playError, setPlayError] = useState(false);
-  const master = comparison && !other ? a : b;
+  const master = showRef && (!showTake || !path || !other) ? a : b;
   const fps =
     comparison && !other
       ? 24
       : selected?.measured_fps || selected?.plan.fps || (shot && s.desk.drafts[shot.unit_id]?.plan.fps) || 24;
-  const ready = (!comparison || reference.ready) && (!path || clip.ready) && length > 0;
+  const ready = (!reference.path || reference.ready) && (!clip.path || clip.ready) && length > 0;
   const videos = () => [a.current, b.current].filter((v): v is HTMLVideoElement => !!v?.src);
   function stop() {
+    autoResume.current = false;
+    waiting.current = false;
+    setBuffering(false);
     operation.current++;
     videos().forEach((v) => v.pause());
     setPlaying(false);
@@ -500,7 +512,8 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
     videos().forEach((v) => {
       if (Number.isFinite(v.duration)) v.currentTime = Math.min(v.duration, Math.max(0, value));
     });
-    setTime(master.current?.currentTime || 0);
+    resumeAt.current = master.current?.currentTime || 0;
+    setTime(resumeAt.current);
   }
   useLayoutEffect(() => {
     const elements = [a.current, b.current];
@@ -513,16 +526,74 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
   useEffect(() => {
     for (const v of videos()) v.playbackRate = Number(speed);
   }, [speed, clip.url, reference.url]);
+  useEffect(() => {
+    const primary = master.current;
+    const follower = master === a ? b.current : a.current;
+    if (!playing || buffering || !primary || !follower) return;
+    const rate = Number(speed);
+    let frame = 0;
+    function align() {
+      if (!primary || !follower || waiting.current) return;
+      if (!primary.paused && !follower.paused && !primary.seeking && !follower.seeking &&
+          primary.currentTime < follower.duration) {
+        const drift = primary.currentTime - follower.currentTime;
+        if (Math.abs(drift) > 0.12) follower.currentTime = primary.currentTime;
+        const correction = Math.abs(drift) > 0.04 && Math.abs(drift) <= 0.12 ? Math.sign(drift) * 0.05 : 0;
+        const next = Math.max(0.25, rate * (1 + correction));
+        if (follower.playbackRate !== next) follower.playbackRate = next;
+      }
+      frame = primary.requestVideoFrameCallback?.(align) ?? requestAnimationFrame(align);
+    }
+    align();
+    return () => {
+      if (primary.cancelVideoFrameCallback) primary.cancelVideoFrameCallback(frame);
+      else cancelAnimationFrame(frame);
+      follower.playbackRate = rate;
+    };
+  }, [playing, buffering, master, speed, reference.url, clip.url]);
+  function hold() {
+    if (!playing || waiting.current) return;
+    waiting.current = true;
+    setBuffering(true);
+    operation.current++;
+    videos().forEach(v => v.pause());
+    if (++stalls.current >= 3 && options.choice === "auto" && options.quality === "720" && !options.full) {
+      stop();
+      autoResume.current = true;
+      options.lower(true);
+    }
+  }
+  useEffect(() => {
+    if (!ready || !autoResume.current) return;
+    autoResume.current = false;
+    void start();
+  }, [ready]);
+  function resume() {
+    if (!waiting.current || !videos().every(v => v.readyState >= 3 || v.ended)) return;
+    waiting.current = false;
+    setBuffering(false);
+    const position = master.current?.currentTime ?? 0;
+    for (const v of videos()) {
+      if (!v.ended && Math.abs(v.currentTime - position) > 0.04) v.currentTime = position;
+    }
+    void start();
+  }
   async function play() {
     const v = master.current;
     if (!v || !ready) return;
     if (playing || !v.paused) return stop();
-    seek(v.ended ? 0 : v.currentTime);
+    if (v.ended) seek(0);
+    else for (const track of videos()) {
+      if (Math.abs(track.currentTime - v.currentTime) > 0.04) track.currentTime = Math.min(track.duration, v.currentTime);
+    }
+    await start();
+  }
+  async function start() {
     const current = operation.current;
     setPlayError(false);
     setPlaying(true);
     try {
-      await Promise.all(videos().map((x) => x.play()));
+      await Promise.all(videos().filter(x => !x.ended).map((x) => x.play()));
     } catch {
       // A seek, a second click, or a different clip supersedes pending play promises.
       // A rejection from a live request still needs an actionable error.
@@ -556,7 +627,8 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
           src={item.url}
           preload="auto"
           onLoadedData={() => item.loaded()}
-          onCanPlay={() => item.loaded()}
+          onWaiting={(e) => { if (!e.currentTarget.paused) hold(); }}
+          onCanPlay={() => { item.loaded(); resume(); }}
           aria-label={ref ? (other ? tr("对比版本") : tr("动作参考")) : tr("作品画面")}
           muted={sound !== (ref ? "ref" : "take")}
           playsInline
@@ -570,11 +642,15 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
           }}
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
+            if (resumeAt.current > 0) v.currentTime = Math.min(v.duration, resumeAt.current);
             if (v === master.current) setLength(v.duration);
             if (!ref) setSize(v.videoWidth + "×" + v.videoHeight + " · " + v.duration.toFixed(3) + " s");
           }}
           onTimeUpdate={(e) => {
-            if (e.currentTarget === master.current) setTime(e.currentTarget.currentTime);
+            if (e.currentTarget === master.current) {
+              resumeAt.current = e.currentTarget.currentTime;
+              setTime(resumeAt.current);
+            }
           }}
           onEnded={(e) => {
             if (e.currentTarget === master.current) stop();
@@ -588,7 +664,7 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
             role={item.problem ? "alert" : "status"}
           >
             <Film className="size-9 opacity-60" />
-            {item.problem || (item.path ? tr("正在加载…") : tr("写下创作描述生成视频，或导入已有视频"))}
+            {item.problem || item.status || (item.path ? tr("正在加载…") : tr("写下创作描述生成视频，或导入已有视频"))}
             {(item.slow || item.problem) && (
               <Button
                 variant="secondary"
@@ -617,8 +693,8 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
   return (
     <div className="st-review-player">
       <div className="mx-3 flex min-h-52 min-w-0 flex-1 gap-1 overflow-hidden rounded-xl bg-stage">
-        {!!comparison && video(true)}
-        {video(false)}
+        {showRef && video(true)}
+        {showTake && video(false)}
       </div>
       {playError && (
         <p role="alert" className="px-3 text-sm text-destructive">
@@ -626,6 +702,8 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
         </p>
       )}
       <div className="min-w-0 space-y-1 px-3 py-1">
+        <PreviewOptions options={options} change={stop} />
+        {buffering && <span role="status">{tr("同步缓冲中…")}</span>}
         {comparison && path && (
           <div className="flex flex-wrap items-center gap-1">
             {(
@@ -640,7 +718,13 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
                 size="xs"
                 variant={view === id ? "secondary" : "ghost"}
                 aria-pressed={view === id}
-                onClick={() => setView(id)}
+                onClick={() => {
+                  stop();
+                  setView(id);
+                  if (id !== "both" && sound !== "none") setSound(id);
+                  if (id === "ref" && a.current) setLength(a.current.duration);
+                  if (id === "take" && b.current) setLength(b.current.duration);
+                }}
               >
                 {label}
               </Button>
@@ -721,7 +805,7 @@ export function Player({ s, other }: { s: Studio; other?: Version }) {
             className="bg-card text-xs"
             aria-label={tr("监听")}
             value={sound}
-            onChange={(e) => setSound(e.target.value)}
+            onChange={(e) => { stop(); setSound(e.target.value); }}
           >
             {comparison && <option value="ref">{tr(other ? "听对比版" : "听原声")}</option>}
             <option value="take">{tr("听候选")}</option>

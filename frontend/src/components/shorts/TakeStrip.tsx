@@ -19,21 +19,14 @@ export function VideoPoster({ project, path }: { project: string; path: string }
     io.observe(el);
     return () => io.disconnect();
   }, []);
-  const { url } = useMedia(project, seen ? path : undefined);
+  const { url } = useMedia(project, seen ? path : undefined, 0, "poster");
   return (
     <span
       ref={ref}
       className="grid h-full min-h-8 w-full place-items-center overflow-hidden rounded bg-black/70"
     >
       {url ? (
-        <video
-          className="size-full object-cover"
-          aria-hidden
-          muted
-          playsInline
-          preload="metadata"
-          src={url + "#t=0.04"}
-        />
+        <img className="size-full object-cover" alt="" loading="lazy" fetchPriority="low" src={url} />
       ) : (
         <Film className="size-4 text-white/65" />
       )}

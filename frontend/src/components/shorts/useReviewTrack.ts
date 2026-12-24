@@ -4,9 +4,9 @@ import { useMedia } from "./studio";
 
 // Each side owns its playback grant and decoder. A failed track must not
 // dismount its healthy partner or renew the partner's access unnecessarily.
-export function useReviewTrack(project: string, path?: string) {
+export function useReviewTrack(project: string, path?: string, quality = "original", full = false) {
   const [attempt, setAttempt] = useState(0);
-  const { url, captions, error } = useMedia(project, path, attempt);
+  const { url, captions, error, status } = useMedia(project, path, attempt, quality, full);
   const [decoded, setDecoded] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [slow, setSlow] = useState(false);
@@ -18,7 +18,7 @@ export function useReviewTrack(project: string, path?: string) {
     return () => window.clearTimeout(timer);
   }, [path, attempt, ready, problem]);
   return {
-    path, url, captions, ready, problem, slow,
+    path, url, captions, ready, problem, slow, status,
     loaded() {
       setDecoded(url);
       setSlow(false);

@@ -31,6 +31,8 @@ type Delivery = {
   clips?: EditClip[];
   episode?: number;
 };
+import { PreviewOptions, usePreviewOptions } from "./PreviewOptions";
+
 export function DeliveryHistory({ s, small = false }: { s: Studio; small?: boolean }) {
   const [open, set] = useState(false);
   return (
@@ -65,7 +67,8 @@ function Records({ s }: { s: Studio }) {
   const [selected, set] = useState("");
   const [failure, fail] = useState("");
   const [active, start] = useState("");
-  const preview = useMedia(s.project, selected || undefined);
+  const options = usePreviewOptions();
+  const preview = useMedia(s.project, selected || undefined, 0, options.quality, options.full);
   if (error) return <p role="alert">{error}</p>;
   if (!data) return <p>{tr("正在加载…")}</p>;
   if (!data.length) return <p>{tr("暂无导出记录")}</p>;
@@ -154,6 +157,8 @@ function Records({ s }: { s: Studio }) {
                 </Button>
               )}
             </div>
+            {selected === row.file && <PreviewOptions options={options} />}
+            {selected === row.file && preview.status && <p role="status">{preview.status}</p>}
             {selected === row.file &&
               (preview.error ? (
                 <p role="alert">{preview.error}</p>

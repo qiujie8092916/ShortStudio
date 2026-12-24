@@ -33,6 +33,39 @@ function mount() {
   return { fail, pause, play, unmount, ref, take, ready, button: screen.getByRole("button", { name: "同步播放" }) };
 }
 
+it("pauses both tracks on waiting and resumes only when both can play", async () => {
+  const { ref, take, ready, button, pause, play } = mount();
+  ready(ref);
+  ready(take);
+  await act(async () => fireEvent.click(button));
+  pause.mockClear();
+  Object.defineProperty(take, "paused", { value: false });
+  Object.defineProperty(ref, "paused", { value: false });
+  fireEvent.waiting(take);
+  expect(pause).toHaveBeenCalledTimes(2);
+  Object.defineProperty(ref, "readyState", { value: 4 });
+  fireEvent.canPlay(ref);
+  expect(play).toHaveBeenCalledTimes(2);
+  Object.defineProperty(take, "readyState", { value: 4 });
+  await act(async () => fireEvent.canPlay(take));
+  expect(play).toHaveBeenCalledTimes(4);
+  fireEvent.waiting(ref);
+  fireEvent.click(button);
+  fireEvent.canPlay(ref);
+  expect(play).toHaveBeenCalledTimes(4);
+});
+
+it("releases the hidden decoder unless its audio is selected", () => {
+  const { ref, take, ready } = mount();
+  ready(ref);
+  ready(take);
+  fireEvent.click(screen.getByRole("button", { name: "作品画面" }));
+  expect(ref).not.toBeInTheDocument();
+  expect(take.muted).toBe(false);
+  fireEvent.change(screen.getByLabelText("监听"), { target: { value: "ref" } });
+  expect(screen.getByLabelText("动作参考")).toBeInTheDocument();
+});
+
 it("waits for both pictures, including the second decoder, before playing", () => {
   const { ref, take, ready, button } = mount();
   ready(ref);

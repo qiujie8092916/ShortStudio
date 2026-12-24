@@ -33,6 +33,7 @@ from server.http.i18n import Translator
 from server.routers.generation import reference_videos as units
 from server.routers.generation import studio_library as asset_routes
 from server.services import (
+    preview_cache,
     shared_characters,
     short_assets,
     short_providers,
@@ -50,12 +51,26 @@ playback_router = APIRouter(prefix="/studio-preview", tags=["Short video"])
 
 
 @router.post("/{project_name}/playback", dependencies=[Depends(reject_embedded_agent)])
-def playback(project_name: str, path: str, request: Request, response: Response, user: CurrentUser):
+def playback(
+    project_name: str,
+    path: str,
+    request: Request,
+    response: Response,
+    user: CurrentUser,
+    quality: Literal["original", "720", "540", "poster"] = "original",
+):
     file = svc.media(svc.root(project_name), path)
     if file.suffix.lower() not in {".mp4", ".webm", ".mov", ".wav", ".m4a", ".mp3"}:
         raise HTTPException(400, "无法读取素材")
     # Scope the temporary HttpOnly capability to exactly one file. Never put auth in URLs.
-    nonce = uuid.uuid4().hex
+    if quality != "original" and file.suffix.lower() not in {".mp4", ".mov", ".webm"}:
+        raise HTTPException(400, "仅视频支持预览转码")
+    stamp = file.stat().st_mtime_ns
+    state = preview_cache.prepare(file, quality)
+    if state != "ready":
+        return {"state": state}
+    identity = f"{user.id}:{project_name}:{path}:{preview_cache.key(file, quality)}"
+    nonce = hashlib.sha256(identity.encode()).hexdigest()[:32]
     url = "/api/v1/studio-preview/" + nonce
     payload = {
         "purpose": "studio_preview",
@@ -63,7 +78,8 @@ def playback(project_name: str, path: str, request: Request, response: Response,
         "file": path,
         "nonce": nonce,
         "exp": int(time.time()) + 1800,
-        "mtime": file.stat().st_mtime_ns,
+        "mtime": stamp,
+        "quality": quality,
     }
     response.set_cookie(
         "studio_play",
@@ -93,7 +109,13 @@ def play(nonce: str, request: Request):
     file = svc.media(svc.root(data["project"]), data["file"])
     if file.stat().st_mtime_ns != data["mtime"]:
         raise HTTPException(409, "请刷新作品")
-    return FileResponse(file, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
+    output = preview_cache.target(file, data.get("quality", "original"))
+    if not output.is_file():
+        raise HTTPException(409, "请刷新预览")
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache", "ETag": f'"{nonce}"'}
+    if getattr(request, "headers", {}).get("if-none-match") == headers["ETag"]:
+        return Response(status_code=304, headers=headers)
+    return FileResponse(output, headers=headers)
 
 
 @router.get("/personal/categories/{area}", dependencies=[Depends(reject_embedded_agent)])

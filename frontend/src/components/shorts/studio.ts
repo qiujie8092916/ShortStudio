@@ -30,33 +30,74 @@ export async function media(project: string, path: string, signal?: AbortSignal)
   await throwIfNotOk(res, tr("无法读取素材"));
   return res.blob();
 }
-type MediaSource = { url?: string; captions?: string; error?: string };
-export function useMedia(project: string, path?: string, attempt = 0): MediaSource {
+// Only reuse a blob after the server has renewed the user's version-specific grant.
+const buffered = new Map<string, Blob>();
+const budget = 96 * 1024 * 1024;
+async function fullPreview(source: string, signal: AbortSignal, retry: boolean) {
+  const cached = buffered.get(source);
+  if (cached && !retry) return cached;
+  const response = await fetch(source, { signal, cache: retry ? "reload" : "default" });
+  await throwIfNotOk(response, tr("无法读取素材"));
+  const blob = await response.blob();
+  if (!signal.aborted && blob.size <= budget) {
+    buffered.set(source, blob);
+    let bytes = Array.from(buffered.values()).reduce((sum, item) => sum + item.size, 0);
+    for (const [key, item] of buffered) {
+      if (bytes <= budget) break;
+      bytes -= item.size;
+      buffered.delete(key);
+    }
+  }
+  return blob;
+}
+
+type MediaSource = { url?: string; captions?: string; error?: string; status?: string };
+export function useMedia(project: string, path?: string, attempt = 0, quality = "original", full = false): MediaSource {
   const [item, setItem] = useState<MediaSource & { key: string }>();
-  const key = JSON.stringify([project, path, attempt]);
+  const key = JSON.stringify([project, path, attempt, quality, full]);
   useEffect(() => {
     if (!path) return;
     const abort = new AbortController();
     let url: string;
     if (/\.(mp4|mov|webm|mp3|m4a|wav)$/i.test(path)) {
-      void requestJson<{ url: string; subtitles_webvtt?: string }>(
-        api(project) + "/playback?path=" + encodeURIComponent(path),
-        {
-          method: "POST",
-          signal: abort.signal,
-        },
-      )
-        .then((result) => {
+      const signal = abort.signal;
+      let timer: ReturnType<typeof setTimeout>;
+      const load = async () => {
+          const endpoint = api(project) + "/playback?path=" + encodeURIComponent(path);
+          const result = await requestJson<{ url: string; state?: string; subtitles_webvtt?: string }>(
+            endpoint + (quality === "original" ? "" : "&quality=" + quality), { method: "POST", signal });
+          if (signal.aborted) return;
+          if (result.state === "pending") {
+            setItem({ key, status: tr("正在准备预览…") });
+            timer = setTimeout(run, 1200);
+            return;
+          }
+          if (!result.url) throw new Error(tr("预览生成失败，请切换原画"));
+          let source = result.url;
+          if (full) {
+            setItem({ key, status: tr("正在完整加载…") });
+            const blob = await fullPreview(source, signal, attempt > 0);
+            if (signal.aborted) return;
+            url = URL.createObjectURL(blob);
+            source = url;
+          }
           if (abort.signal.aborted) return;
           const captions = result.subtitles_webvtt
             ? "data:text/vtt;charset=utf-8," + encodeURIComponent(result.subtitles_webvtt)
             : undefined;
-          setItem({ key, url: result.url, captions });
-        })
-        .catch((e) => {
-          if (!abort.signal.aborted) setItem({ key, error: tr(errMsg(e)) });
+          setItem({ key, url: source, captions });
+      };
+      function run() {
+        void load().catch((e) => {
+          if (!signal.aborted) setItem({ key, error: tr(errMsg(e)) });
         });
-      return () => abort.abort();
+      }
+      run();
+      return () => {
+        abort.abort();
+        clearTimeout(timer);
+        if (url) URL.revokeObjectURL(url);
+      };
     }
     void media(project, path, abort.signal)
       .then((blob) => {
@@ -71,7 +112,7 @@ export function useMedia(project: string, path?: string, attempt = 0): MediaSour
       abort.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [project, path, key]);
+  }, [project, path, key, quality, full, attempt]);
   return item?.key === key ? item : {};
 }
 

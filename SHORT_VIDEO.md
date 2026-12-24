@@ -160,6 +160,12 @@ The optional text service receives the editable message and up to five preceding
 
 Select a clip to reorder, trim, mix source sound, add a transition or place uploaded music. Changes append timeline revisions. Download exports directly from the render card. Call details separate generated duration from the latest exported duration.
 
+### 远程审片
+
+审片和导出记录里的「自动」在本机及常用局域网 IPv4 地址播放原画，域名访问默认使用 720p，弱网或省流模式可降至 540p。首次打开某档画质会等待服务器生成预览。核对画质时请切换「原画」。下载、剪辑和导出始终使用原文件。
+
+网络波动时勾选「完整加载后播放」，等所选视频加载到浏览器后再播放。并排审片时一路缓冲会暂停两路，切换单画面会默认监听当前视频。若选择另一条音轨，会同时加载对应视频。版本封面和轻量预览缓存在容器临时目录，重建容器后按需重新生成。
+
 ## 兼容范围
 
 新作品统一使用单作品格式（内部标识 ad）及参考视频单元（reference_video）。无需先准备参考片。此分支已移除原有的分集规划、剧本规划与确认、宫格生成、分镜图批量生成和对应的编辑界面、助手工具与执行入口。旧工程中的人物、音频、脚本、镜头、版本和用量仍依赖原格式，保留共享的读写与历史记录结构。首页只列出参考视频类作品，其他模式仅提示数量并保留原文件。工作台导入会在写入作品前拒绝其他模式的工程包。未完成的旧规划、分镜图与宫格任务无法在此版本继续。请先使用项目与数据库副本验证兼容性，避免让两个版本同时写入一个数据目录。
@@ -279,6 +285,12 @@ Videos and each asset type have separate categories. Names can repeat across typ
 ### CC Switch imports
 
 Close CC Switch and select .cc-switch/cc-switch.db in settings. Local parsing keeps the database in your browser. Only reviewed and confirmed items are sent. Imported MCP servers start disabled.
+
+### Remote review
+
+Auto uses original quality on localhost and common private IPv4 addresses. Domain access starts at 720p or 540p on slower or metered connections. The first request prepares a temporary preview. Select Original for detail checks. Downloads, editing and exports always use the source files.
+
+Enable full loading to buffer the selected videos before playback. Side-by-side review pauses both tracks when either buffers. Single view uses the visible video's sound unless you select the other track. Posters and preview copies are recreated on demand after container replacement.
 
 ## Validation
 
