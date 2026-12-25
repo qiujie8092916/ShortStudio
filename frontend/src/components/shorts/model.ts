@@ -7,6 +7,7 @@ export function framesFor(seconds: number, spec: Pick<Grid, "minimum" | "maximum
 }
 
 export type Grid = {
+  default_sizes?: Record<string, string>;
   fps: number;
   minimum: number;
   maximum: number;
@@ -288,7 +289,7 @@ export function initialPlan(
       markers: "",
       source: "",
       audio: grid?.audio ? "generate" : "none",
-      size: desk.aspect === "16:9" ? "1280x736" : "736x1280",
+      size: grid?.default_sizes?.[desk.aspect] ?? (desk.aspect === "16:9" ? "1280x736" : "736x1280"),
       frames: grid ? framesFor(shot?.duration_seconds || 5, grid) : 121,
       fps: grid?.fps || 24,
       seed: 42,

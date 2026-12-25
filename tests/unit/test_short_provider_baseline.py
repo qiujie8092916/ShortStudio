@@ -14,6 +14,14 @@ from server.agent_runtime.drivers.codex import account_ref_from_codex_account
 from server.services import short_providers, shorts, studio_images
 
 
+def test_only_h3_ref2va_offers_768p_defaults():
+    model = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+    spec = shorts.capabilities({"adapter": "tela", "model": model})
+    assert spec["default_sizes"] == {"9:16": "768x1344", "16:9": "1344x768"}
+    assert "default_sizes" not in shorts.capabilities({"adapter": "tela", "model": "other"})
+    assert "default_sizes" not in shorts.capabilities({"adapter": "text-video-json", "model": model})
+
+
 @pytest.mark.parametrize("url", ["https://example.test", "https://example.test/v1/"])
 def test_remote_tela_requires_registered_source_and_routes_queue(url):
     config = {"provider": "custom-2", "adapter": "tela", "url": url, "api_key": "old", "model": "h3"}

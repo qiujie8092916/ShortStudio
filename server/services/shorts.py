@@ -110,7 +110,10 @@ def capabilities(config):
     grid = EngineGrid.model_validate(config.get("grid", {}))
     if grid.minimum > grid.maximum:
         raise ValueError("无效的引擎帧数范围")
-    return {**grid.model_dump(), "references": adapter == "tela", "audio": adapter == "tela"}
+    result = {**grid.model_dump(), "references": adapter == "tela", "audio": adapter == "tela"}
+    if adapter == "tela" and config.get("model") == "minimax_h3_ref2va_pruned_int8_convrot.safetensors":
+        result["default_sizes"] = {"9:16": "768x1344", "16:9": "1344x768"}
+    return result
 
 
 def validate_plan(config, plan):

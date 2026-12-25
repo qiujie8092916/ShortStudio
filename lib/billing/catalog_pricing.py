@@ -11,6 +11,7 @@
 """
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 from lib.billing.metering import Cost, Usage, price_requests
 from lib.catalog import query as catalog
@@ -81,6 +82,21 @@ def price_custom_call(
     其余参数同 :func:`price_builtin_call`。
     """
     entry = catalog.find_entry(model, media_type=media_type, binding=catalog.binding_key(entry_binding, media_type))
+    if media_type == "video" and entry and entry.key.ref == "minimax/MiniMax-H3" and entry.price:
+        # Tela 按像素提交。仅在计价副本上对齐目录档位，显式像素定价优先。
+        sizes = {
+            row.when.get("resolution")
+            for meter in entry.price.meters
+            if meter.meter == "output_seconds"
+            for row in meter.rows
+        }
+        if "768p" in sizes:
+            requests = [
+                replace(usage, dimensions={**usage.dimensions, "resolution": "768p"})
+                if (size := usage.dimensions.get("resolution")) in ("768x1344", "1344x768") and size not in sizes
+                else usage
+                for usage in requests
+            ]
     return price_requests(
         entry.price if entry is not None else None,
         requests,

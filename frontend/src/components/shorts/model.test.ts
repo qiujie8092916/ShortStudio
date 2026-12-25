@@ -30,6 +30,18 @@ const desk: Desk = {
 const shot = { episode: 2, unit_id: "E2U1", duration_seconds: 3, text: "Test" };
 const plan = initialPlan(desk, info, 2, shot);
 
+it("uses engine sizes for new shots and preserves an existing high-resolution draft", () => {
+  const grid = { ...info.capabilities.one, default_sizes: { "9:16": "768x1344", "16:9": "1344x768" } };
+  const h3 = { ...info, capabilities: { one: grid } };
+  expect(initialPlan(desk, h3, 2, shot).size).toBe("1344x768");
+  const portrait = { ...desk, aspect: "9:16" };
+  expect(initialPlan(portrait, h3, 1).size).toBe("768x1344");
+  expect(initialPlan(portrait, info, 1).size).toBe("736x1280");
+  const saved = { ...plan, size: "1088x1920" };
+  const work = { ...portrait, drafts: { E2U1: { text: shot.text, plan: saved } } };
+  expect(initialPlan(work, h3, 2, shot).size).toBe("1088x1920");
+});
+
 it("does not silently switch a missing preferred engine to the first available model", () => {
   const unavailable = initialPlan(desk, { ...info, preferred_engine: "removed" }, 2, shot);
   expect(unavailable.engine).toBe("removed");

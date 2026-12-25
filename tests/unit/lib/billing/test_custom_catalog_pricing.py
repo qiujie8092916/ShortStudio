@@ -1,5 +1,6 @@
 """自定义供应商调用按所对应条目的价目表计价（docs/adr/0100、0105、0106）。"""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from arcreel_market_core.video_backend_contract import VideoGenerationRequest
 from lib.billing.catalog_pricing import price_custom_call
 from lib.billing.metering import Priced, Unpriced, UnpricedReason, Usage, token_usage
+from lib.catalog import query as catalog
 from lib.custom_provider.metering import generic_video_usage
 
 _GPT_USAGE = (Usage(quantities=token_usage(input_tokens=200_000, output_tokens=100_000)),)
@@ -71,6 +73,45 @@ def test_a_video_call_on_a_custom_channel_is_charged_per_second_at_the_sent_reso
     )
 
     assert cost == Priced(pytest.approx(2.5), "CNY")
+
+
+@pytest.mark.parametrize("estimate", [True, False])
+@pytest.mark.parametrize("size", ["768x1344", "1344x768", "768p", "1088x1920", "736x1280"])
+def test_h3_pixel_billing_preserves_raw_usage(size, estimate):
+    usage = Usage(quantities={"output_seconds": 10, "input_images": 6}, dimensions={"resolution": size})
+    cost = price_custom_call(
+        model="local-h3",
+        media_type="video",
+        entry_binding="minimax/MiniMax-H3",
+        requests=(usage,),
+        provider_multiplier=1.0,
+        model_multiplier=1.0,
+        estimate=estimate,
+    )
+    assert usage.dimensions == {"resolution": size}
+    if size in ("1088x1920", "736x1280"):
+        assert cost == Unpriced(UnpricedReason.MISSING_RATE)
+    else:
+        assert cost == Priced(pytest.approx(5.2), "CNY")
+
+
+def test_h3_exact_pixel_rate_takes_priority_over_768p(monkeypatch):
+    entry = catalog.find_entry("MiniMax-H3", media_type="video")
+    assert entry
+    assert entry.price
+    meter = next(m for m in entry.price.meters if m.meter == "output_seconds")
+    exact = replace(meter.rows[0], when={"resolution": "768x1344"}, price=1.25)
+    price = replace(entry.price, meters=(replace(meter, rows=(exact, *meter.rows)),))
+    monkeypatch.setattr(catalog, "find_entry", lambda *args, **kwargs: replace(entry, price=price))
+    cost = price_custom_call(
+        model="local-h3",
+        media_type="video",
+        entry_binding="minimax/MiniMax-H3",
+        requests=(Usage(quantities={"output_seconds": 10}, dimensions={"resolution": "768x1344"}),),
+        provider_multiplier=1.0,
+        model_multiplier=1.0,
+    )
+    assert cost == Priced(pytest.approx(12.5), "CNY")
 
 
 def test_custom_video_quote_carries_overridden_capabilities():
