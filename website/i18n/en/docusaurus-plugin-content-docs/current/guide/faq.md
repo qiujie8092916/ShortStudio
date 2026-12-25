@@ -12,4 +12,4 @@ Check Docker, port conflicts and data directory permissions. Use the same settin
 
 ## Missing export or engine {#support}
 
-Check task status and the project's export history. You can edit imported media without a generation engine. Include the diagnostics preview from Settings → About, reproduction steps and expected results when reporting problems. Remove private paths, media, conversations and keys. Keep the sanitized report locally if Issues is unavailable.
+Check whether the production task has finished, then open the project's export history. You can still import and edit clips without configuring a video model. Include the diagnostics preview from Settings → About, reproduction steps and expected results when reporting problems. Remove private paths, media, conversations and keys. Keep the sanitized report locally if Issues is unavailable.
