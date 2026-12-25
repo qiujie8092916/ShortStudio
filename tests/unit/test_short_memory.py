@@ -8,6 +8,23 @@ from server.services import short_memory as guard
 LOCAL = {"url": "http://host.docker.internal:8765/v1", "adapter": "tela"}
 
 
+def test_pressure_hint_is_diagnostic_only(tmp_path):
+    import os
+
+    path = tmp_path / "free"
+    pressure = tmp_path / "free.pressure"
+    path.write_text(str(6 * guard.GIB))
+    pressure.write_text(f"{29 * guard.GIB} {2 * guard.GIB} 3")
+    assert not guard.pressure_hint(path, 14)
+    assert "保留共享缓存" in guard.pressure_hint(path, 30)
+    assert "无需重复提交" in guard.pressure_hint(path, 120)
+    assert guard.available(path) == 6 * guard.GIB
+    os.utime(pressure, (time.time() - 90,) * 2)
+    assert "WSL" not in guard.pressure_hint(path, 35)
+    pressure.write_text("bad")
+    assert "WSL" not in guard.pressure_hint(path, 35)
+
+
 def test_native_buffer():
     assert guard.required_bytes("1088x1920", 417) >= 12 * 2**30 + 430 * 1088 * 1920 * 3
 

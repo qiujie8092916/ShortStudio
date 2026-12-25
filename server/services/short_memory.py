@@ -117,18 +117,45 @@ def sample_file(config):
     return None
 
 
+def pressure_hint(path: Path, elapsed: int) -> str:
+    """Optional host diagnostic. Never add reclaimable pages to available RAM."""
+    if elapsed < 15:
+        return ""
+    hint = f" · 已等待 {elapsed} 秒"
+    try:
+        with path.with_name(path.name + ".pressure").open("rb") as stream:
+            age = time.time() - os.fstat(stream.fileno()).st_mtime
+            ws, cache, state = map(int, stream.read(96).split())
+        if -2 <= age <= 20 and 0 <= ws < 2**60 and 0 <= cache < 2**60:
+            hint += f" · WSL 驻留 {ws / GIB:.1f} GiB"
+            if state == 1:
+                hint += f"，工作台可回收缓存估计 {cache / GIB:.1f} GiB"
+            elif state == 2:
+                hint += "，已请求回收工作台缓存，等待系统复核"
+            elif state == 3:
+                hint += "，工作台缓存不足，保留共享缓存"
+            elif state == 4:
+                hint += "，暂不满足安全回收条件"
+    except OSError, ValueError:
+        pass
+    if elapsed >= 120:
+        hint += " · 请检查主机高内存任务，无需重复提交"
+    return hint
+
+
 async def wait(config, size, frames, report, cancelled, *, deadline=None):
     path = sample_file(config)
     if path is None:
         return
-    deadline = deadline or time.monotonic() + MAX_WAIT
+    started = time.monotonic()
+    deadline = deadline or started + MAX_WAIT
     previous = None
     last = ""
     while True:
         if await asyncio.to_thread(cancelled):
             raise ValueError("已停止等待，未提交引擎")
         if time.monotonic() >= deadline:
-            raise ValueError("等待主机内存超时，未提交引擎，请检查内存和采样服务")
+            raise ValueError(f"等待主机内存超时，未提交引擎。{last or '请检查内存和采样服务'}")
         reading = await asyncio.to_thread(sample, path)
         free = reading[1] if reading else None
         needed = await asyncio.to_thread(required_bytes, size, frames, config, free)
@@ -142,6 +169,8 @@ async def wait(config, size, frames, report, cancelled, *, deadline=None):
         else:
             status = "复核主机内存" if good else "等待主机内存"
             phase = f"{status} · 可用 {free / GIB:.2f} / 需要 {needed / GIB:.2f} GiB"
+            if not good:
+                phase += await asyncio.to_thread(pressure_hint, path, int(time.monotonic() - started))
         if phase != last:
             await asyncio.to_thread(report, phase=phase, progress=0)
             last = phase
