@@ -74,6 +74,24 @@ async def _stop_timed_out_job(client: httpx.AsyncClient, uri: str, remote: str) 
     return TimeoutError(f"本地服务超时，无法确认任务 {remote} 已停止，服务端可能仍在计算")
 
 
+async def _download_completed(client, uri, report, cancelled):
+    # A completed job may still be downloadable after a transient transport failure.
+    attempt = 0
+    while True:
+        if await asyncio.to_thread(cancelled):
+            raise ValueError("已停止下载")
+        try:
+            response = await client.get(uri + "/content")
+            if response.status_code not in (408, 429, 500, 502, 503, 504) or attempt == 2:
+                return response.raise_for_status().content
+        except httpx.TransportError:
+            if attempt == 2:
+                raise
+        await asyncio.to_thread(report, phase="重新下载已生成视频")
+        await asyncio.sleep(2**attempt)
+        attempt += 1
+
+
 async def render(config, payload, target, report, cancelled, *, clock=time.monotonic):
     url = base_url(config["url"]) + "/videos"
     async with await asyncio.to_thread(
@@ -87,6 +105,7 @@ async def render(config, payload, target, report, cancelled, *, clock=time.monot
         if not re.fullmatch("[A-Za-z0-9_-]+", remote):
             raise ValueError("服务返回的任务编号无效")
         uri = url + "/" + remote
+        await asyncio.to_thread(report, remote=remote)
         deadline = clock() + 7200
         while job["status"] in ("queued", "in_progress", "running", "processing", "pending"):
             await asyncio.to_thread(report, remote=remote, phase=job["status"], progress=job.get("progress", 0))
@@ -107,8 +126,13 @@ async def render(config, payload, target, report, cancelled, *, clock=time.monot
                 raise await _stop_timed_out_job(client, uri, remote)
             job = response.raise_for_status().json()
         if job["status"] != "completed" or await asyncio.to_thread(cancelled):
-            raise ValueError(str(job.get("error") or "已放弃结果")[:500])
-        data = (await client.get(uri + "/content")).raise_for_status().content
+            error = str(job.get("error") or "已放弃结果")
+            if "decoded video frames" in error and "host RAM" in error:
+                raise ValueError(f"解码内存不足，未自动重提。此服务无解码断点。{error[:350]}")
+            raise ValueError(error[:500])
+        data = await _download_completed(client, uri, report, cancelled)
+        if await asyncio.to_thread(cancelled):
+            raise ValueError("已停止下载")
         await asyncio.to_thread(target.write_bytes, data)
         await asyncio.to_thread(report, phase="正在检查视频", progress=100)
         probe = await probe_media(target)

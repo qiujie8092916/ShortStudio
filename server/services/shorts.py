@@ -30,6 +30,7 @@ from lib.infra.ffmpeg import ffmpeg_executable, local_file_input
 from lib.infra.media_probe import probe_media
 from lib.infra.path_safety import safe_join
 from lib.project.project_manager import get_project_manager
+from server.services import short_memory
 from server.services.studio_media import EXTENSIONS, project_media
 
 PROVIDER = "local-shorts"
@@ -527,25 +528,50 @@ async def execute_short(project_name, resource_id, payload, *, task_id, user_id)
         raise ValueError("版本已使用或镜头不匹配，请新建版本")
     cancel = path.with_suffix(".cancel")
 
+    memory_path = short_memory.sample_file(config)
+    memory_stats = {}
+
     def report(**changes):
+        if memory_path:
+            short_memory.observe(memory_path, memory_stats, changes, plan.size, plan.frames, config)
         state.update(changes)
         store(path, state)
 
     await asyncio.to_thread(report, task=task_id, started=time.time(), phase="核对素材")
     try:
-        script = await asyncio.to_thread(
-            get_project_manager().load_script_readonly, project_name, payload["script_file"]
-        )
-        unit = next(u for u in script["video_units"] if u["unit_id"] == resource_id)
-        if unit["text"] != state["text"] or state["engine_hash"] != fingerprint(config):
-            raise ValueError("排队期间镜头或引擎已更改，请重新确认")
-        for rel, expected in state["hashes"].items():
-            if await asyncio.to_thread(digest, await asyncio.to_thread(media, project, rel)) != expected:
-                raise ValueError("素材已更改，请重新确认")
         validate_plan(config, plan)
-        body = video_request(config, await prepare(plan, project, ticket))
+        deadline = time.monotonic() + short_memory.MAX_WAIT
+        while True:
+            await short_memory.wait(config, plan.size, plan.frames, report, cancel.exists, deadline=deadline)
+            if "short_provider" in payload and short_memory.sample_file(config):
+                config = (await available_engines())[plan.engine]
+            script = await asyncio.to_thread(
+                get_project_manager().load_script_readonly, project_name, payload["script_file"]
+            )
+            unit = next(u for u in script["video_units"] if u["unit_id"] == resource_id)
+            if unit["text"] != state["text"] or state["engine_hash"] != fingerprint(config):
+                raise ValueError("排队期间镜头或引擎已更改，请重新确认")
+            for rel, expected in state["hashes"].items():
+                if await asyncio.to_thread(digest, await asyncio.to_thread(media, project, rel)) != expected:
+                    raise ValueError("素材已更改，请重新确认")
+            body = video_request(config, await prepare(plan, project, ticket))
+            sample = short_memory.sample_file(config)
+            if not sample:
+                break
+            free = await asyncio.to_thread(short_memory.available, sample)
+            if free is not None and free >= await asyncio.to_thread(
+                short_memory.required_bytes, plan.size, plan.frames, config, free
+            ):
+                options = short_memory.window_options(config, plan.size, plan.frames, free)
+                if options:
+                    body.update(options)
+                    state["tela_execution"] = options
+                break
+            del body
         rel = dest.relative_to(project).as_posix()
         model = config.get("model") if config.get("provider") else config["label"]
+        if await asyncio.to_thread(cancel.exists):
+            raise ValueError("已停止，未提交引擎")
         await asyncio.to_thread(report, phase="提交视频任务")
         async with Ledger().record(
             project_name=project_name,
