@@ -89,6 +89,19 @@ docs/verification-reports/
 *.sqlite-shm
 /studio-data/
 /studio-backups/
+
+# Host-only deployments, local image exports and repository backups
+/deploy/windows-h3/
+/LocalShorts/
+h3-patch-*.tar*
+h3-patch-*.sha256
+h3-main-*.tar*
+h3-main-*.sha256
+h3-history.tar*
+h3-history.sha256
+docker-images-*.txt
+*.bundle
+
 frontend/playwright-report*/
 frontend/blob-report/
 frontend/.playwright/
